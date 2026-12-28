@@ -168,7 +168,7 @@ class Chain:
     def balance(self, address: str) -> int:
         return self.token.functions.balanceOf(address).call()
 
-    def _send(self, call) -> str:
+    def _send(self, call, spare_gas: int = 0) -> str:
         if self.account is None:
             raise ChainError("no account configured")
         try:
@@ -180,6 +180,7 @@ class Chain:
                         "chainId": CHAIN_ID,
                     }
                 )
+                tx["gas"] += spare_gas
                 sent = self.w3.eth.send_raw_transaction(self.account.sign_transaction(tx).raw_transaction)
                 mined = self.w3.eth.wait_for_transaction_receipt(sent, timeout=30)
         except (Web3Exception, ValueError, OSError) as error:
@@ -308,7 +309,9 @@ class NodeMarketChain(MarketChain):
         return Node(seller, version, since, "0x" + bytes(pool).hex()) if version else None
 
     def configure(self, name: str, pool: str, version: int, data: bytes) -> str:
-        return self._send(self.nodes.functions.configure(keccak(text=name), keccak(text=pool), version, data))
+        # Storing the time is cheaper if it did not change. An estimate within the second of the previous version
+        # assumes that, but the transaction may be mined in the next one.
+        return self._send(self.nodes.functions.configure(keccak(text=name), keccak(text=pool), version, data), 10_000)
 
     def fund_offer(self, offer: Offer) -> str:
         if offer.binding is None:

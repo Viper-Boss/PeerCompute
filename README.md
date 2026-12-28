@@ -48,6 +48,8 @@ uv run python scripts/market_nodes.py
 
 How to use it, and where the fee goes / 用法与费用去向: **[市场指南（中文）](docs/market.zh-CN.md)**. Direct trades remain free of any fee / 直接交易仍不收费。
 
+Optional: sellers can register nodes and have their operator checked through World ID, which puts them first among the offers that fit. **Only a local simulation so far; no real identity was ever checked**, and it proves nothing about hardware or models / 可选：卖家可登记节点并通过 World ID 认证，在合格报价中优先显示。**目前仅为本地模拟，从未验证过真实身份**，也不能证明硬件或模型: **[节点与认证（中文）](docs/worldid.zh-CN.md)**
+
 Real models, two computers and all commands / 真实模型、两台电脑及全部命令: **[使用指南（中文）](docs/guide.zh-CN.md)** · [测试报告](docs/test-report-v0.1.1.zh-CN.md)
 
 ### Known limits / 已知局限

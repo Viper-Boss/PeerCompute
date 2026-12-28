@@ -79,16 +79,16 @@ uv run peercompute market withdraw chat
 
 ## 4. 买家
 
-列出当前挂牌，按价格从低到高排列。同价时按卖家地址和名称排序：
+列出当前可购买的挂牌，按价格从低到高排列，同价时顺序固定。可以让[已认证的节点](worldid.zh-CN.md)优先：
 
 ```bash
 uv run peercompute market list
 ```
 
-筛选。`--available` 会询问卖家是否正在接单，不占用对方的订单名额，也看不到名额有多少：
+筛选。默认会询问卖家是否正在接单，不占用对方的订单名额，也看不到名额有多少。加 `--unchecked` 则不询问，全部显示：
 
 ```bash
-uv run peercompute market list --model simulated --max-price 300000 --available
+uv run peercompute market list --model simulated --max-price 300000
 ```
 
 预览费用。只是估算，不签名、不付款、不占名额：
@@ -114,6 +114,8 @@ uv run peercompute market buy 卖家地址/chat --revision 1 --max-spend 250000 
 程序不会自动换卖家。付款后的 `buyer status`、`fetch`、`confirm`、`reject`、`refund`、`result` 和 `orders` 与直接交易相同，会按订单号自动找到对应的合约。
 
 ## 5. 对账
+
+带[节点登记](worldid.zh-CN.md)的订单由第二份市场合约结算，费用规则相同，对账时合并显示。
 
 ```bash
 uv run peercompute market ledger
@@ -161,7 +163,7 @@ uv run python scripts/market_nodes.py
 - **不能证明运行了指定模型**，只校验签名、订单标识和摘要
 - **卖家能看到提示词**
 - **`deployment.json` 必须可信**。程序会核对合约报告的版本、费率、维护地址和测试币，但不核对合约代码本身。文件若被换成恶意合约的地址，这些核对可以被骗过
-- **`--available` 会访问挂牌里的网址**，目前只允许 `http://127.0.0.1:端口`
+- **`market list` 默认会访问挂牌里的网址**，目前只允许 `http://127.0.0.1:端口`
 - 列表和对账每次从第 0 个区块读起，链很长时会变慢
 
 ## 8. 未测试

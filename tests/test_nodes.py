@@ -88,6 +88,13 @@ def test_configurations_have_intervals_that_do_not_overlap(farm):
     assert nodes.read_nodes(farm.chain.node_market()) == nodes.read_nodes(farm.nodes), "same for everybody"
 
 
+def test_configuration_has_gas_to_spare(farm):
+    """Estimated in the same second as the version before, it would otherwise run out of gas in the next one."""
+    config = farm.node.config.model_copy(update={"node": farm.node.config.node.model_copy(update={"gpu_count": 7})})
+    tx, eth = nodes.register(farm.node.chain, config)["tx"], farm.chain.w3.eth
+    assert eth.get_transaction(tx)["gas"] - eth.get_transaction_receipt(tx)["gasUsed"] > 5_000
+
+
 def test_changed_configuration_stops_old_quotes_and_listings(farm):
     farm.node.publish()
     entry = trading.find(farm.board()[0], f"{farm.alice.address}/chat")

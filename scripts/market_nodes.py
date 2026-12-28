@@ -24,12 +24,13 @@ from peercompute.procs import interrupt_on_termination, kill_tree, stop
 
 PRICE, FEE, NET = 250_001, 2_500, 247_501
 SELLERS = ("alice", "bob", "direct")
-SCENARIOS = 9
 
 
 class MarketRun(Run):
     names = ("operator", *SELLERS, "buyer")
     published = None
+    scenarios = 9
+    secret_count = 9  # four keys, three admin tokens, the prompt and the answer
 
     def set_up(self) -> None:
         operator = self.nodes["operator"]
@@ -267,11 +268,11 @@ class MarketRun(Run):
         return {"programs_that_had_to_be_killed": killed, "ports_still_open": sum(map(is_open, ports))}
 
 
-def run(timeout: float) -> dict:
+def run(timeout: float, kind: type[MarketRun] = MarketRun) -> dict:
     report = {"scope": "one computer, loopback only, test tokens, no real model; other networks were not tested",
               "price": PRICE, "fee_percent": 1, "passed": False, "error": None}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as name:
-        nodes = MarketRun(Path(name), timeout)
+        nodes = kind(Path(name), timeout)
         try:
             nodes.run_all()
             report["books"] = nodes.books()
@@ -285,13 +286,13 @@ def run(timeout: float) -> dict:
             logs = "".join(p.read_text(encoding="utf-8") for p in nodes.logs if "buyer" not in p.name)
             public = nodes.published
     report["scenarios"] = nodes.results
-    # Four keys, three admin tokens, the prompt and the answer: all must be known to look for them.
-    report["logs_are_clean"] = len(secrets) == 9 and not any(secret in logs for secret in secrets)
+    # All of them must be known to look for them.
+    report["logs_are_clean"] = len(secrets) == nodes.secret_count and not any(secret in logs for secret in secrets)
     report["listings_are_clean"] = public is not None and not any(s.encode() in public for s in secrets)
     report["cleanup"] = {**cleanup, "temporary_folder_removed": not Path(name).exists()}
     books = report.get("books", {"missing": False})
     report["passed"] = (
-        report["error"] is None and len(nodes.results) == SCENARIOS and all(r["passed"] for r in nodes.results)
+        report["error"] is None and len(nodes.results) == nodes.scenarios and all(r["passed"] for r in nodes.results)
         and all(books.values()) and report["logs_are_clean"] and report["listings_are_clean"]
         and report["cleanup"] == {"programs_that_had_to_be_killed": 0, "ports_still_open": 0,
                                   "temporary_folder_removed": True}
@@ -301,12 +302,12 @@ def run(timeout: float) -> dict:
     return report
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def main(kind: type[MarketRun] = MarketRun, about: str = __doc__) -> int:
+    parser = argparse.ArgumentParser(description=about, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--timeout", type=float, default=300, help="seconds until the run is abandoned")
     timeout = parser.parse_args().timeout
     try:
-        report = run(timeout)
+        report = run(timeout, kind)
     except (Exception, KeyboardInterrupt) as error:
         report = {"passed": False, "error": describe(error)}
     print(json.dumps(report, indent=2))
