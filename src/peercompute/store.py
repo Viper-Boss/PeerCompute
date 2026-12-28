@@ -1,5 +1,6 @@
 """Provider order journal. Prompts are never stored; outputs are erased after a while."""
 
+import json
 import os
 import sqlite3
 import threading
@@ -19,9 +20,15 @@ CREATE TABLE IF NOT EXISTS orders (
   delivery TEXT,
   completed_at INTEGER,
   result_ttl INTEGER,
-  erase_after INTEGER
+  erase_after INTEGER,
+  pay_by INTEGER,
+  deliver_by INTEGER
 )
 """
+# pay_by: the last second in which the quote can be paid. deliver_by: known once a payment has been seen; it is
+# the deadline on chain. forget_after, the latest delivery deadline a quote could lead to, is no longer used, but
+# still written: earlier versions need it.
+ADDED_LATER = ("result_ttl", "erase_after", "pay_by", "deliver_by")
 
 # Part of the statements that quote and start, so that the database itself orders them against a pause: once
 # the pause is stored, neither can happen until `end_pause` has decided which orders are refunded.
@@ -63,10 +70,21 @@ class Store:
         self._db.execute(f"CREATE INDEX IF NOT EXISTS open_orders ON orders (state) WHERE {OPEN}")
         self._lock = threading.Lock()
         columns = {row["name"] for row in self._all("PRAGMA table_info(orders)")}
-        for added_in_0_1_1 in {"result_ttl", "erase_after"} - columns:
-            self._run(f"ALTER TABLE orders ADD COLUMN {added_in_0_1_1} INTEGER")
+        for name in ADDED_LATER:
+            if name not in columns:
+                self._run(f"ALTER TABLE orders ADD COLUMN {name} INTEGER")
+        self._add_payment_deadlines()
         # Work interrupted by a crash is never repeated; the sweeper refunds it.
         self._run("UPDATE orders SET state='failed' WHERE state='running'")
+
+    def _add_payment_deadlines(self) -> None:
+        """Quotes stored by earlier versions: read each deadline from the signed quote, once."""
+        for row in self._all("SELECT id, offer, forget_after FROM orders WHERE state='quoted' AND pay_by IS NULL"):
+            try:
+                pay_by = int(json.loads(row["offer"])["quote"]["expiresAt"])
+            except (ValueError, KeyError, TypeError):
+                pay_by = row["forget_after"]  # later than necessary, never too early
+            self._run("UPDATE orders SET pay_by=? WHERE id=?", pay_by, row["id"])
 
     def close(self) -> None:
         with self._lock:
@@ -107,16 +125,18 @@ class Store:
                 raise
         return failed
 
-    def add_quote(self, order_id: str, offer: str, forget_after: int, result_ttl: int, limit: int) -> str | None:
+    def add_quote(
+        self, order_id: str, offer: str, pay_by: int, forget_after: int, result_ttl: int, limit: int
+    ) -> str | None:
         """None if stored. Otherwise "paused" or "full", and the quote must not be handed out.
 
         One statement decides, so neither a pause nor another quote can come between the check and the write.
         """
         with self._lock:
             stored = self._db.execute(
-                "INSERT INTO orders (id, offer, forget_after, result_ttl) SELECT ?,?,?,?"
+                "INSERT INTO orders (id, offer, pay_by, forget_after, result_ttl) SELECT ?,?,?,?,?"
                 f" WHERE {NOT_PAUSED} AND (SELECT COUNT(*) FROM orders WHERE {OPEN}) < ?",
-                (order_id, offer, forget_after, result_ttl, limit),
+                (order_id, offer, pay_by, forget_after, result_ttl, limit),
             ).rowcount
             if stored:
                 return None
@@ -156,8 +176,25 @@ class Store:
     def close_order(self, order_id: str, erase_after: int) -> None:
         self._run("UPDATE orders SET state='closed', erase_after=? WHERE id=? AND state='done'", erase_after, order_id)
 
-    def open_orders(self) -> list[sqlite3.Row]:
-        return self._all(f"SELECT * FROM orders WHERE {OPEN}")
+    def note_payments(self, deadlines: dict[str, int]) -> None:
+        with self._lock:
+            self._db.executemany(
+                "UPDATE orders SET deliver_by=? WHERE id=? AND state='quoted'",
+                [(deliver_by, order_id) for order_id, deliver_by in deadlines.items()],
+            )
+
+    def due(self, now: int, paused: bool) -> list[sqlite3.Row]:
+        """Orders the sweeper has to look at on the chain, without their contents.
+
+        A quote only once it cannot be paid any more, or, if a payment is known, once it cannot be delivered
+        any more or the provider is paused.
+        """
+        return self._all(
+            "SELECT id, state, pay_by, deliver_by, completed_at, result_ttl FROM orders"
+            f" WHERE {OPEN} AND (state<>'quoted' OR (deliver_by IS NULL AND pay_by < ?)"
+            " OR (deliver_by IS NOT NULL AND (? OR deliver_by < ?)))",
+            now, paused, now,
+        )
 
     def quoted_ids(self) -> list[str]:
         return [row["id"] for row in self._all("SELECT id FROM orders WHERE state='quoted'")]

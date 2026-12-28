@@ -83,6 +83,7 @@ class ProviderService:
         # "open", "paused" or, for a moment while resuming, "switching". A pause survives a restart.
         self._mode = "paused" if store.setting("paused") else "open"
         self._slots = Slots(config.offer.max_concurrency)
+        self._payments_seen = -1  # last block whose payments are in the journal; starts over with each run
 
     # -- pausing ------------------------------------------------------------------------------------
     @property
@@ -176,8 +177,8 @@ class ProviderService:
         )
         order_id = digest(quote, self.escrow)
         refusal = self.store.add_quote(
-            order_id, offer.model_dump_json(), quote.expiresAt + quote.deliveryWindow, cfg.result_ttl,
-            cfg.max_open_orders,
+            order_id, offer.model_dump_json(), quote.expiresAt, quote.expiresAt + quote.deliveryWindow,
+            cfg.result_ttl, cfg.max_open_orders,
         )
         if refusal == "full":
             raise full
@@ -365,18 +366,12 @@ class ProviderService:
         is erased: whether an output is still needed is only known from the chain.
         """
         now = self.chain.block_time()
-        for row in self.store.open_orders():
+        self._notice_payments()
+        for row in self.store.due(now, self.paused):
             order_id, state = row["id"], row["state"]
             try:
-                expired = now > row["forget_after"]
-                if state == "quoted" and (self.paused or expired):
-                    if self.chain.order(order_id).state == "Funded":
-                        # Ask again: the pause may have ended, and the order been paid, since the first look.
-                        # Loses to a request that starts the order at the same moment, and vice versa.
-                        if self.paused or expired:
-                            self._give_back(order_id, "quoted")
-                    elif expired:
-                        self.store.forget_quote(order_id)
+                if state == "quoted":
+                    self._settle_quote(order_id, row, now)
                 elif state == "failed":
                     self._refund_failed(order_id)
                 elif state == "done":
@@ -394,6 +389,34 @@ class ProviderService:
             except (ChainError, Refused, OSError) as error:
                 log.warning("sweep will retry order=%s error=%s", order_id, error)
         self.store.erase_outputs(now, self.config.offer.result_ttl)
+
+    def _notice_payments(self) -> None:
+        """One query for all payments since the last sweep, so that no unexpired quote has to be asked about."""
+        try:
+            last = self.chain.height()
+            first = self._payments_seen + 1 if self._payments_seen <= last else 0  # else it is another chain
+            if first <= last:
+                self.store.note_payments(self.chain.payments(first, last))
+                self._payments_seen = last
+        except (ChainError, OSError) as error:
+            # Not lost: the next sweep starts at the same block, and at `pay_by` each quote is looked up anyway.
+            log.warning("cannot read payments, will retry: %s", type(error).__name__)
+
+    def _settle_quote(self, order_id: str, row, now: int) -> None:
+        """An order nobody has started, once `Store.due` picks it. Without a known payment that is after `pay_by`,
+        in a block read before the order: if it is unpaid now, it can never be paid any more."""
+        order = self.chain.order(order_id)
+        if order.state == "None":
+            if row["deliver_by"] is not None:
+                log.warning("kept: its payment was seen, but this chain does not know it order=%s", order_id)
+            else:
+                self.store.forget_quote(order_id)
+        elif order.state != "Funded" or now > order.deliver_by or self.paused:
+            # `paused` is read after the order: the pause may have ended, and the order been paid, meanwhile.
+            # Loses to a request that starts the order at the same moment, and vice versa.
+            self._give_back(order_id, "quoted")
+        elif row["deliver_by"] != order.deliver_by:
+            self.store.note_payments({order_id: order.deliver_by})
 
     def _erase_after(self, row, order: Order) -> int:
         """Through the review window, and for the promised time since the result went on chain."""

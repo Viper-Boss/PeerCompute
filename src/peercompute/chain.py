@@ -158,12 +158,16 @@ class Chain:
     def height(self) -> int:
         return self.w3.eth.block_number
 
-    def paid_until(self, block: int) -> set[str]:
-        """Orders of this seller paid in or before `block`, from one query, so all are judged by the same moment."""
+    def payments(self, first: int, last: int) -> dict[str, int]:
+        """Orders of this seller paid in these blocks, with their delivery deadlines. One query for all of them."""
         logs = self.escrow.events.Funded.get_logs(
-            argument_filters={"seller": self.account.address}, from_block=0, to_block=block
+            argument_filters={"seller": self.account.address}, from_block=first, to_block=last
         )
-        return {"0x" + bytes(entry["args"]["orderId"]).hex() for entry in logs}
+        return {"0x" + bytes(entry["args"]["orderId"]).hex(): entry["args"]["deliverBy"] for entry in logs}
+
+    def paid_until(self, block: int) -> set[str]:
+        """Orders of this seller paid in or before `block`, all judged by the same moment."""
+        return set(self.payments(0, block))
 
     def find_fund_tx(self, order_id: str) -> str | None:
         """The payment of an order, in case this buyer stopped before writing it down."""

@@ -802,14 +802,16 @@ def test_outage_while_switching_keeps_the_pause(world, admin, monkeypatch, outag
     ended(world, purchase, "Refunded", UNPAID, 0)
 
 
-def test_sweep_begun_in_a_pause_spares_a_payment_made_after_it(world, admin, monkeypatch):
+@pytest.mark.parametrize("owner, step", [("chain", "payments"), ("store", "due")])
+def test_sweep_begun_in_a_pause_spares_a_payment_made_after_it(world, admin, monkeypatch, owner, step):
     offer = world.buyer.request_offer(URL, PRICE)
     admin("/pause")
-    hold = Barrier(monkeypatch, world.provider.chain, "order", after=False)
+    hold = Barrier(monkeypatch, getattr(world.provider, owner), step, after=False)
     swept = in_background(world.provider.sweep)
     assert hold.reached.wait(10)
     assert admin("/resume").status_code == 200
     purchase = world.buyer.fund(URL, offer, "hello", 32)
+    world.provider.sweep()  # another sweep notes the payment while the first still believes in the pause
     hold.go_on.set()
     swept()
     ended(world, purchase, "Funded", LOCKED, 0)

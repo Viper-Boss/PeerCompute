@@ -16,7 +16,7 @@ from peercompute.config import ProviderConfig
 from peercompute.provider import admin_app
 
 UNPAID, LOCKED = (START, 0, 0), (START - PRICE, 0, PRICE)
-FORGET = CONFIG["offer"]["quote_ttl"] + CONFIG["offer"]["delivery_window"] + 1
+EXPIRED = CONFIG["offer"]["quote_ttl"] + 1
 
 
 def status(world, step=""):
@@ -62,7 +62,8 @@ def test_two_requests_for_the_last_place(world, monkeypatch, limit):
     provider = world.restart(**({"max_open_orders": limit} if limit else {}))
     limit = limit or 1000
     assert provider.store._db.executemany(
-        "INSERT INTO orders (id, offer, forget_after) VALUES (?,'{}',4102444800)", [(f"p{i}",) for i in range(limit - 1)]
+        "INSERT INTO orders (id, offer, pay_by, forget_after) VALUES (?,'{}',4102444800,4102444800)",
+        [(f"p{i}",) for i in range(limit - 1)],
     )
     both, real = threading.Barrier(2, timeout=20), provider.store.add_quote
 
@@ -74,11 +75,10 @@ def test_two_requests_for_the_last_place(world, monkeypatch, limit):
     assert sorted(at_once(*[lambda: ask(world)] * 2)) == [OK, BUSY]
     assert places(world, "after the race") == (limit, 0)
     assert ask(world) == BUSY  # refused before it gets as far as the barrier
-    assert len(provider.store.open_orders()) == limit and world.balances() == UNPAID
+    assert provider.store.counts() == {"quoted": limit} and world.balances() == UNPAID
 
 
-def test_checking_the_capacity_does_not_load_orders(world, monkeypatch):
-    monkeypatch.setattr(world.provider.store, "open_orders", lambda: pytest.fail("loaded all orders"))
+def test_checking_the_capacity_does_not_load_orders(world):
     seen = []
     world.provider.store._db.set_trace_callback(seen.append)
     assert ask(world) == OK
@@ -93,9 +93,9 @@ def test_checking_the_capacity_does_not_load_orders(world, monkeypatch):
 def test_pause_is_the_reason_given_when_also_full(world):
     provider = world.restart(max_open_orders=1)
     assert ask(world) == OK
-    assert provider.store.add_quote("another", "{}", 0, 0, 1) == "full"
+    assert provider.store.add_quote("another", "{}", 0, 0, 0, 1) == "full"
     provider.pause()
-    assert provider.store.add_quote("another", "{}", 0, 0, 1) == "paused"
+    assert provider.store.add_quote("another", "{}", 0, 0, 0, 1) == "paused"
     assert ask(world) == (503, "paused")
     assert provider.store.counts() == {"quoted": 1}
 
@@ -106,7 +106,7 @@ def test_expired_quote_frees_its_place(world):
     assert ask(world) == OK and ask(world) == BUSY
     world.provider.sweep()
     assert places(world, "quoted, not yet expired") == (1, 0)
-    world.advance(FORGET)
+    world.advance(EXPIRED)
     world.provider.sweep()
     assert places(world, "expired and swept") == (0, 1)
     assert ask(world) == OK
