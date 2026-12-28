@@ -1,0 +1,145 @@
+"""Access to the local test chain. Every other chain is refused."""
+
+import json
+import threading
+import time
+from dataclasses import asdict, dataclass
+from importlib.resources import files
+from pathlib import Path
+
+from eth_utils import keccak
+from web3 import HTTPProvider, Web3
+from web3.exceptions import Web3Exception
+
+from .protocol import CHAIN_ID, STATES, Quote
+
+
+class ChainError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class Deployment:
+    chain_id: int
+    escrow: str
+    token: str
+
+    @classmethod
+    def load(cls, path: Path) -> "Deployment":
+        return cls(**json.loads(Path(path).read_text()))
+
+    def save(self, path: Path) -> None:
+        Path(path).write_text(json.dumps(asdict(self), indent=2) + "\n")
+
+
+@dataclass(frozen=True)
+class Order:
+    buyer: str
+    seller: str
+    amount: int
+    deliver_by: int
+    review_window: int
+    review_by: int
+    state: str
+    output_digest: str
+
+
+def load_artifact(name: str) -> dict:
+    return json.loads((files("peercompute") / "artifacts" / f"{name}.json").read_text())
+
+
+def _error_names() -> dict[str, str]:
+    names = {}
+    for contract in ("PeerComputeEscrow", "MockUSD"):
+        for item in load_artifact(contract)["abi"]:
+            if item["type"] == "error":
+                types = ",".join(i["type"] for i in item["inputs"])
+                names["0x" + keccak(text=f"{item['name']}({types})")[:4].hex()] = item["name"]
+    return names
+
+
+_ERRORS = _error_names()
+
+
+def _explain(error: Exception) -> str:
+    text = str(error)
+    for selector, name in _ERRORS.items():
+        if selector in text:
+            return name
+    return text[:300]
+
+
+def connect(rpc_url: str) -> Web3:
+    w3 = Web3(HTTPProvider(rpc_url, request_kwargs={"timeout": 10}))
+    try:
+        actual = w3.eth.chain_id
+    except Exception as error:
+        raise ChainError(f"cannot reach test chain at {rpc_url}") from error
+    if actual != CHAIN_ID:
+        raise ChainError(f"refusing chain id {actual}: only the local test chain {CHAIN_ID} is allowed")
+    return w3
+
+
+class Chain:
+    def __init__(self, rpc_url: str, deployment: Deployment, account=None):
+        self.w3 = connect(rpc_url)
+        if deployment.chain_id != CHAIN_ID:
+            raise ChainError("deployment file is for another chain")
+        self.deployment = deployment
+        self.account = account
+        self._send_lock = threading.Lock()
+        self.escrow = self.w3.eth.contract(deployment.escrow, abi=load_artifact("PeerComputeEscrow")["abi"])
+        self.token = self.w3.eth.contract(deployment.token, abi=load_artifact("MockUSD")["abi"])
+        if not self.w3.eth.get_code(deployment.escrow):
+            raise ChainError("no escrow contract at the configured address")
+        if self.escrow.functions.token().call() != deployment.token:
+            raise ChainError("escrow uses a different token than configured")
+
+    def now(self) -> int:
+        """Chain time. An idle test chain mines no blocks, so its latest block may be old."""
+        return max(int(time.time()), self.w3.eth.get_block("latest")["timestamp"])
+
+    def order(self, order_id: str) -> Order:
+        raw = self.escrow.functions.getOrder(order_id).call()
+        # web3 may return a tuple or a named structure; positions are the same.
+        buyer, seller, amount, deliver_by, window, review_by, state, output = tuple(raw)
+        return Order(
+            buyer, seller, amount, deliver_by, window, review_by, STATES[state], "0x" + bytes(output).hex()
+        )
+
+    def balance(self, address: str) -> int:
+        return self.token.functions.balanceOf(address).call()
+
+    def _send(self, call) -> str:
+        if self.account is None:
+            raise ChainError("no account configured")
+        try:
+            with self._send_lock:
+                tx = call.build_transaction(
+                    {
+                        "from": self.account.address,
+                        "nonce": self.w3.eth.get_transaction_count(self.account.address, "pending"),
+                        "chainId": CHAIN_ID,
+                    }
+                )
+                sent = self.w3.eth.send_raw_transaction(self.account.sign_transaction(tx).raw_transaction)
+                mined = self.w3.eth.wait_for_transaction_receipt(sent, timeout=30)
+        except (Web3Exception, ValueError, OSError) as error:
+            raise ChainError(_explain(error)) from error
+        if mined["status"] != 1:
+            raise ChainError("transaction reverted")
+        return "0x" + bytes(sent).hex()
+
+    def approve(self, amount: int) -> str:
+        return self._send(self.token.functions.approve(self.deployment.escrow, amount))
+
+    def fund(self, quote: Quote, signature: str) -> str:
+        return self._send(self.escrow.functions.fund(tuple(quote.model_dump().values()), signature))
+
+    def deliver(self, order_id: str, output_digest: str) -> str:
+        return self._send(self.escrow.functions.deliver(order_id, output_digest))
+
+    def close(self, action: str, order_id: str) -> str:
+        if action not in ("confirm", "reject", "claim", "refund"):
+            raise ValueError(action)
+        return self._send(self.escrow.functions[action](order_id))

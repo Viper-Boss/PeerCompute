@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+node_modules/
+contracts/out/
+contracts/cache/
+# local state: test keys, tokens, orders, model files
+.peercompute/
+*.gguf
+*.sqlite*
+deployment.json
