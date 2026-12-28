@@ -17,7 +17,8 @@ from peercompute import cli
 from peercompute.backends import Generation
 from peercompute.buyer import BuyerError, BuyerService, ProviderRefused
 from peercompute.chain import Chain, ChainError
-from peercompute.provider import Refused, public_app
+from peercompute.local import LockedError
+from peercompute.provider import Refused, admin_app
 from peercompute.store import Store
 
 UNPAID, LOCKED, PAID = (START, 0, 0), (START - PRICE, 0, PRICE), (START - PRICE, PRICE, 0)
@@ -98,13 +99,12 @@ def test_result_survives_outage_restart_and_new_config(world, monkeypatch):
         world.advance(30)
         world.provider.sweep()
         assert world.chain.order(purchase.order_id).state == "Funded"
-    restarted = world.new_provider(result_ttl=60)  # a shorter promise applies to new quotes only
+    restarted = world.restart(result_ttl=60)  # a shorter promise applies to new quotes only
     restarted.sweep()
     order = world.chain.order(purchase.order_id)
     assert order.state == "Delivered"
     committed = order.review_by - order.review_window
 
-    world.buyer.http = TestClient(public_app(restarted), base_url=URL)
     assert world.buyer.collect(purchase).ok
     world.buyer.close("confirm", purchase.order_id)
     world.advance(committed + 90 - world.chain.block_time())
@@ -240,6 +240,62 @@ def test_crash_before_payment_can_be_resumed(world, monkeypatch):
     purchase = world.buyer.fund(URL, offer, "hello", 32)
     assert purchase.sent == before and world.buyer.collect(purchase).ok
     ended(world, purchase, "Delivered", LOCKED, 1)
+
+
+def sent_by_buyer(world):
+    return world.chain.w3.eth.get_transaction_count(world.buyer_address)
+
+
+@pytest.mark.parametrize("lost", ["payment", "receipt of the authorisation"])
+def test_retry_reuses_the_authorisation(world, monkeypatch, lost):
+    offer, before = world.buyer.request_offer(URL, PRICE), sent_by_buyer(world)
+    approve = world.chain.approve
+
+    def approved_but_unknown(amount):
+        approve(amount)
+        raise ChainError("no answer")
+
+    with monkeypatch.context() as patch:
+        if lost == "payment":
+            patch.setattr(world.chain, "fund", unavailable)
+        else:
+            patch.setattr(world.chain, "approve", approved_but_unknown)
+        with pytest.raises(ChainError):
+            world.buyer.fund(URL, offer, "hello", 32)
+    assert world.chain.allowance() == PRICE and world.balances() == UNPAID
+    purchase = world.buyer.fund(URL, offer, "hello", 32)
+    assert sent_by_buyer(world) - before == 2, "one authorisation and one payment"
+    assert world.chain.allowance() == 0 and world.buyer.load(purchase.order_id).fund_tx == purchase.fund_tx
+    ended(world, purchase, "Funded", LOCKED, 0)
+
+
+@pytest.mark.parametrize("existing, transactions, left", [(PRICE - 1, 2, 0), (PRICE, 1, 0), (PRICE + 5, 1, 5)])
+def test_existing_authorisation(world, existing, transactions, left):
+    world.chain.approve(existing)
+    before = sent_by_buyer(world)
+    purchase = world.buy()
+    assert (sent_by_buyer(world) - before, world.chain.allowance()) == (transactions, left)
+    ended(world, purchase, "Funded", LOCKED, 0)
+
+
+@pytest.mark.parametrize("authorised", [False, True])
+def test_expired_quote_is_neither_authorised_nor_paid(world, monkeypatch, authorised):
+    offer = world.buyer.request_offer(URL, PRICE)
+    if authorised:
+        with monkeypatch.context() as patch:
+            patch.setattr(world.chain, "fund", unavailable)
+            with pytest.raises(ChainError):
+                world.buyer.fund(URL, offer, "hello", 32)
+    world.advance(61)
+    before = sent_by_buyer(world)
+    with pytest.raises(ChainError, match="expired"):
+        world.buyer.fund(URL, offer, "hello", 32)
+    assert sent_by_buyer(world) == before
+    ended(world, world.buyer.list_ids()[0], "None", UNPAID, 0)
+    if authorised:  # the next order uses what the expired one left
+        purchase = world.buy()
+        assert sent_by_buyer(world) - before == 1 and world.chain.allowance() == 0
+        ended(world, purchase, "Funded", LOCKED, 0)
 
 
 # -- 4. output limits -------------------------------------------------------------------------------
@@ -404,3 +460,127 @@ def test_running_order_finishes_during_a_pause(world):
     world.advance(61)
     world.provider.sweep()
     ended(world, purchase, "Settled", PAID, 1)
+
+
+@pytest.fixture
+def admin(world):
+    """The admin interface of whichever provider instance is current."""
+    headers = {"Authorization": "Bearer local-test"}
+    return lambda path: TestClient(admin_app(world.provider, "local-test")).post(path, headers=headers)
+
+
+@pytest.mark.parametrize("paid", ["before the pause", "during the pause"])
+def test_quick_resume_does_not_forget_paid_orders(world, admin, paid):
+    offer, unpaid = world.buyer.request_offer(URL, PRICE), world.buyer.request_offer(URL, PRICE)
+    if paid == "during the pause":
+        admin("/pause")
+    purchase = world.buyer.fund(URL, offer, "hello", 32)
+    admin("/pause")
+    for _ in range(2):  # no sweep has run
+        assert admin("/resume").json() == {"paused": False}
+    ended(world, purchase, "Refunded", UNPAID, 0)
+    with pytest.raises(ProviderRefused, match="refunded"):
+        world.buyer.collect(purchase)
+    for _ in range(2):
+        world.provider.sweep()
+    ended(world, purchase, "Refunded", UNPAID, 0)
+    later = world.buyer.fund(URL, unpaid, "hello", 32)  # an old quote, paid only after resuming
+    world.provider.sweep()
+    assert world.buyer.collect(later).ok
+    ended(world, later, "Delivered", LOCKED, 1)
+
+
+def test_resume_needs_the_chain_and_survives_a_restart(world, admin, monkeypatch):
+    purchase = world.buy()
+    admin("/pause")
+    with monkeypatch.context() as patch:
+        patch.setattr(world.provider.chain, "order", unavailable)
+        reply = admin("/resume")
+        assert (reply.status_code, reply.json()["error"]) == (503, "still_paused")
+        world.provider.sweep()
+    assert world.http.get("/v0/info").json()["accepting"] is False
+    ended(world, purchase, "Funded", LOCKED, 0)
+    world.restart()
+    assert world.provider.paused, "a restart must not end the pause"
+    assert admin("/resume").status_code == 200 and not world.provider.paused
+    ended(world, purchase, "Refunded", UNPAID, 0)
+    assert not world.restart().paused
+
+
+def test_resume_with_a_failing_refund_still_refunds_later(world, admin, monkeypatch):
+    purchase = world.buy()
+    admin("/pause")
+    with monkeypatch.context() as patch:
+        patch.setattr(world.provider.chain, "close", unavailable)
+        assert admin("/resume").status_code == 200
+        ended(world, purchase, "Funded", LOCKED, 0)
+        with pytest.raises(ProviderRefused, match="refunded"):
+            world.buyer.collect(purchase)
+    for _ in range(2):
+        world.provider.sweep()
+    ended(world, purchase, "Refunded", UNPAID, 0)
+
+
+def test_resume_sweep_and_request_at_once(world, admin):
+    """Whoever wins, the order is either refunded without a run or delivered after exactly one."""
+    purchase = world.buy()
+    admin("/pause")
+    start, results = threading.Barrier(5), []
+
+    def attempt(action):
+        start.wait()
+        try:
+            results.append(action())
+        except Refused as error:
+            results.append(error.code)
+
+    actions = [world.provider.resume, world.provider.resume, world.provider.sweep, world.provider.sweep,
+               lambda: world.provider.infer(purchase.sent)]
+    threads = [threading.Thread(target=attempt, args=(a,)) for a in actions]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    world.provider.sweep()
+    assert len(results) == 5 and not world.provider.paused
+    ended(world, purchase, "Refunded", UNPAID, 0)
+
+
+# -- 6. one provider per folder ---------------------------------------------------------------------
+def test_second_instance_leaves_a_running_order_alone(world):
+    purchase, entered, release = world.buy(), threading.Event(), threading.Event()
+    real, verdicts = world.backend.generate, []
+
+    def slow(*args):
+        entered.set()
+        release.wait(20)
+        return real(*args)
+
+    world.backend.generate = slow
+    thread = threading.Thread(target=lambda: verdicts.append(world.buyer.collect(purchase)))
+    thread.start()
+    assert entered.wait(10)
+    for _ in range(2):
+        with pytest.raises(LockedError, match="another provider is running"):
+            world.new_provider()
+    world.provider.sweep()
+    release.set()
+    thread.join()
+    assert verdicts[0].ok
+    ended(world, purchase, "Delivered", LOCKED, 1)
+
+
+def test_late_result_never_replaces_a_final_state(world):
+    purchase, store, real = world.buy(), world.provider.store, world.backend.generate
+
+    def closed_meanwhile(*args):
+        assert store.move(purchase.order_id, "running", "failed")
+        world.provider.sweep()
+        return real(*args)
+
+    world.backend.generate = closed_meanwhile
+    with pytest.raises(ProviderRefused, match="refunded"):
+        world.buyer.collect(purchase, wait=3)
+    row = store.get(purchase.order_id)
+    assert (row["state"], row["delivery"]) == ("refunded", None)
+    store.set_delivery(purchase.order_id, "late")
+    assert not store.finish(purchase.order_id, "late", 1) and store.get(purchase.order_id)["delivery"] is None
+    ended(world, purchase, "Refunded", UNPAID, 1)

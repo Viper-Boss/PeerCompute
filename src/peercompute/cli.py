@@ -111,6 +111,8 @@ def provider_run(config: Path, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT
     threads = [threading.Thread(target=housekeeping), threading.Thread(target=admin.run)]
     for thread in threads:
         thread.start()
+    if service.paused:
+        typer.echo("still paused from last time; `provider resume` takes orders again")
     typer.echo(f"seller {service.address}\npublic http://127.0.0.1:{settings.server.public_port}\n{LIMITS}")
     try:
         public.run()
@@ -124,7 +126,10 @@ def provider_run(config: Path, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT
 
 def _admin(method: str, path: str, port: int, home: Path) -> None:
     headers = {"Authorization": f"Bearer {load_or_create_token(home)}"}
-    response = httpx.request(method, f"http://127.0.0.1:{port}{path}", headers=headers, trust_env=False)
+    response = httpx.request(method, f"http://127.0.0.1:{port}{path}", headers=headers, trust_env=False,
+                             timeout=60)
+    if response.status_code == 503:
+        raise ChainError(response.json()["message"])
     response.raise_for_status()
     show(response.json())
 
@@ -146,7 +151,7 @@ def provider_pause(admin_port: AdminPort = 8701, home: Home = SELLER_HOME):
 
 @provider.command("resume")
 def provider_resume(admin_port: AdminPort = 8701, home: Home = SELLER_HOME):
-    """Take orders again."""
+    """Take orders again, after marking everything paid during the pause for refund. Needs the test chain."""
     _admin("POST", "/resume", admin_port, home)
 
 

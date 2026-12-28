@@ -91,5 +91,12 @@ def world(rpc, tmp_path):
     def buy(prompt="hello", max_tokens=32):
         return w.buyer.fund(URL, w.buyer.request_offer(URL, PRICE), prompt, max_tokens)
 
-    w.advance, w.buy = advance, buy
+    def restart(**offer):
+        """Stop the provider and start another one on the same folder, as after a crash or a new configuration."""
+        w.provider.store.close()
+        w.provider = provider(**offer)
+        w.http = w.buyer.http = TestClient(public_app(w.provider), base_url=URL)
+        return w.provider
+
+    w.advance, w.buy, w.restart = advance, buy, restart
     return w

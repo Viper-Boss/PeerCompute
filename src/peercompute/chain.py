@@ -140,6 +140,10 @@ class Chain:
     def approve(self, amount: int) -> str:
         return self._send(self.token.functions.approve(self.deployment.escrow, amount))
 
+    def allowance(self) -> int:
+        """How much the escrow may still take from this account."""
+        return self.token.functions.allowance(self.account.address, self.deployment.escrow).call()
+
     def fund(self, quote: Quote, signature: str) -> str:
         return self._send(self.escrow.functions.fund(tuple(quote.model_dump().values()), signature))
 

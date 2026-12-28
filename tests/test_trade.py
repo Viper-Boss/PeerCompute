@@ -129,7 +129,7 @@ def test_simultaneous_requests_run_once(world):
 
 def test_two_requests_past_every_check_still_run_once(world):
     """Both copies see a fresh, funded order at the same moment; only the atomic start separates them."""
-    world.provider = world.new_provider(max_concurrency=2)
+    world.restart(max_concurrency=2)
     purchase, both = world.buy(), threading.Barrier(2, timeout=10)
     real = world.provider._check_funding
 
@@ -146,7 +146,6 @@ def test_two_requests_past_every_check_still_run_once(world):
         except Refused as error:
             outcomes.append(error.code)
 
-    # The quote was journalled by the first provider instance; both share the same database file.
     threads = [threading.Thread(target=attempt) for _ in range(2)]
     [t.start() for t in threads]
     [t.join() for t in threads]
@@ -219,7 +218,7 @@ def test_same_quote_cannot_be_paid_twice(world):
 def test_crash_while_running_is_refunded_and_not_repeated(world):
     purchase = world.buy()
     assert world.provider.store.start(purchase.order_id, digest(purchase.sent.request, world.deployment.escrow))
-    restarted = world.new_provider()
+    restarted = world.restart()
     restarted.sweep()
     assert world.buyer.order(purchase.order_id).state == "Refunded"
     assert world.backend.calls == 0

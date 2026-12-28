@@ -60,9 +60,8 @@ def write_private(path: Path, text: str, exclusive: bool = False) -> None:
     os.replace(temporary, path)
 
 
-@contextmanager
-def file_lock(path: Path, wait: float):
-    """Exclusive between threads and processes. The system releases it if the holder dies."""
+def hold_lock(path: Path, wait: float = 0) -> int:
+    """Exclusive between threads and processes until the returned handle is closed, or its process ends."""
     _make_parent(path)
     handle = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
@@ -71,6 +70,16 @@ def file_lock(path: Path, wait: float):
             if time.monotonic() >= stop:
                 raise LockedError(f"{path} is held by another process")
             time.sleep(0.05)
+    except BaseException:
+        os.close(handle)
+        raise
+    return handle
+
+
+@contextmanager
+def file_lock(path: Path, wait: float):
+    handle = hold_lock(path, wait)
+    try:
         yield
     finally:
         os.close(handle)

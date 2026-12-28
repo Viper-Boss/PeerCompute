@@ -49,8 +49,41 @@ class ProviderService:
         self.config, self.chain, self.backend, self.store = config, chain, backend, store
         self.address = chain.account.address
         self.escrow = chain.deployment.escrow
-        self.paused = False
+        self._pausing = threading.Lock()
+        self._paused = store.flag("paused")  # survives a restart
         self._slots = threading.BoundedSemaphore(config.offer.max_concurrency)
+
+    # -- pausing ------------------------------------------------------------------------------------
+    @property
+    def paused(self) -> bool:
+        return self._paused
+
+    @paused.setter
+    def paused(self, value: bool) -> None:
+        self.store.set_flag("paused", value)
+        self._paused = value
+
+    def pause(self) -> None:
+        with self._pausing:
+            self.paused = True
+
+    def resume(self) -> None:
+        """Take orders again once every order paid during the pause, but not started, is marked for refund.
+
+        The mark is final, so such an order never starts, even if the refund itself has to be retried. If the
+        chain cannot tell which orders are paid, the pause stays. Quotes nobody paid remain valid.
+        """
+        with self._pausing:
+            if not self.paused:
+                return
+            try:
+                for order_id in self.store.quoted_ids():
+                    if self.chain.order(order_id).state == "Funded":
+                        self._give_back(order_id, "quoted")
+            except Exception as error:
+                log.warning("still paused: cannot check paid orders: %s", type(error).__name__)
+                raise Refused(503, "still_paused", "cannot check paid orders on the test chain; retry") from None
+            self.paused = False
 
     # -- quoting ------------------------------------------------------------------------------------
     def info(self) -> dict:
@@ -170,12 +203,14 @@ class ProviderService:
                 receipt=receipt,
                 signature=sign(receipt, self.escrow, self.chain.account),
             )
-            self.store.finish(order_id, delivery.model_dump_json(), now)
+            in_time = self.store.finish(order_id, delivery.model_dump_json(), now)
         except Exception as error:
             log.warning("inference failed order=%s error=%s", order_id, type(error).__name__)
             self._give_back(order_id, "running")
             raise Refused(502, "inference_failed", "inference failed; the order is being refunded") from None
-        return self._commit(order_id)
+        if not in_time:
+            log.warning("result discarded, order was closed meanwhile order=%s", order_id)
+        return self._existing(order_id)
 
     def _commit(self, order_id: str) -> Delivery:
         """Put the output digest on chain before showing the output to anyone."""
@@ -397,12 +432,12 @@ def admin_app(service: ProviderService, token: str) -> FastAPI:
 
     @app.post("/pause", dependencies=[Depends(authorize)])
     def pause():
-        service.paused = True
+        service.pause()
         return {"paused": True}
 
     @app.post("/resume", dependencies=[Depends(authorize)])
     def resume():
-        service.paused = False
+        service.resume()
         return {"paused": False}
 
     return app

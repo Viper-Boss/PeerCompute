@@ -5,6 +5,8 @@ import sqlite3
 import threading
 from pathlib import Path
 
+from .local import LockedError, hold_lock
+
 # quoted -> running -> done -> closed
 # quoted | running | done -> failed -> refunded
 SCHEMA = """
@@ -23,13 +25,27 @@ CREATE TABLE IF NOT EXISTS orders (
 
 
 class Store:
+    """Belongs to one running provider at a time. Opening it recovers from a crash, which means giving up on
+    running orders; doing that while another instance is alive would refund the work it is busy with."""
+
     def __init__(self, path: Path):
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            self._owner = hold_lock(path.with_name(path.name + ".lock"))
+        except LockedError:
+            raise LockedError(f"another provider is running with {path.parent}; nothing was changed") from None
+        try:
+            self._open(path)
+        except BaseException:
+            os.close(self._owner)
+            raise
+
+    def _open(self, path: Path) -> None:
         os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA secure_delete=ON")
         self._db.execute(SCHEMA)
+        self._db.execute("CREATE TABLE IF NOT EXISTS flags (name TEXT PRIMARY KEY)")
         self._lock = threading.Lock()
         columns = {row["name"] for row in self._all("PRAGMA table_info(orders)")}
         for added_in_0_1_1 in {"result_ttl", "erase_after"} - columns:
@@ -40,6 +56,9 @@ class Store:
     def close(self) -> None:
         with self._lock:
             self._db.close()
+            if self._owner is not None:
+                os.close(self._owner)
+                self._owner = None
 
     def _run(self, sql: str, *args) -> int:
         with self._lock:
@@ -48,6 +67,12 @@ class Store:
     def _all(self, sql: str, *args) -> list[sqlite3.Row]:
         with self._lock:
             return self._db.execute(sql, args).fetchall()
+
+    def flag(self, name: str) -> bool:
+        return bool(self._all("SELECT 1 FROM flags WHERE name=?", name))
+
+    def set_flag(self, name: str, on: bool) -> None:
+        self._run("INSERT OR IGNORE INTO flags VALUES (?)" if on else "DELETE FROM flags WHERE name=?", name)
 
     def add_quote(self, order_id: str, offer: str, forget_after: int, result_ttl: int) -> None:
         self._run(
@@ -67,11 +92,18 @@ class Store:
             order_id,
         )
 
-    def finish(self, order_id: str, delivery: str, now: int) -> None:
-        self._run("UPDATE orders SET state='done', delivery=?, completed_at=? WHERE id=?", delivery, now, order_id)
+    def finish(self, order_id: str, delivery: str, now: int) -> bool:
+        """False if the order is no longer running; then the result came too late and is not stored."""
+        return 1 == self._run(
+            "UPDATE orders SET state='done', delivery=?, completed_at=? WHERE id=? AND state='running'",
+            delivery, now, order_id,
+        )
 
     def set_delivery(self, order_id: str, delivery: str) -> None:
-        self._run("UPDATE orders SET delivery=? WHERE id=? AND delivery IS NOT NULL", delivery, order_id)
+        self._run(
+            "UPDATE orders SET delivery=? WHERE id=? AND delivery IS NOT NULL AND state IN ('done', 'closed')",
+            delivery, order_id,
+        )
 
     def move(self, order_id: str, old: str, new: str) -> bool:
         return 1 == self._run("UPDATE orders SET state=? WHERE id=? AND state=?", new, order_id, old)
@@ -81,6 +113,9 @@ class Store:
 
     def open_orders(self) -> list[sqlite3.Row]:
         return self._all("SELECT * FROM orders WHERE state NOT IN ('closed', 'refunded')")
+
+    def quoted_ids(self) -> list[str]:
+        return [row["id"] for row in self._all("SELECT id FROM orders WHERE state='quoted'")]
 
     def erase_outputs(self, now: int, default_ttl: int) -> None:
         """Only finished orders lose their output. One that is still open may yet need it.

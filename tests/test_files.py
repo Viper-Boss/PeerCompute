@@ -68,7 +68,7 @@ def open_to_everyone(path):
 def test_private_files_are_private(tmp_path):
     open_to_everyone(tmp_path)  # so that inheriting from the parent would be noticed
     paths = private_files(tmp_path / "home")
-    assert len(paths) == 6
+    assert len(paths) == 7
     for path in paths:
         check_private(path)
 

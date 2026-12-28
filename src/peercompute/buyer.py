@@ -11,7 +11,7 @@ import httpx
 from pydantic import ValidationError
 
 from .backends import is_loopback
-from .chain import Chain, Order
+from .chain import Chain, ChainError, Order
 from .local import file_lock, write_private
 from .protocol import (
     CHAIN_ID,
@@ -181,7 +181,12 @@ class BuyerService:
         quote = purchase.offer.quote
         if self.chain.order(purchase.order_id).state == "None":
             # Should this fail or its answer get lost, the contract still accepts one payment per quote.
-            self.chain.approve(quote.amount)
+            if self.chain.block_time() > quote.expiresAt:
+                raise ChainError("InvalidQuote: the quote has expired; nothing was authorised or paid")
+            # An earlier attempt may have got as far as the authorisation. Only this buyer can make the escrow
+            # use it, and only for the amount of a quote.
+            if self.chain.allowance() < quote.amount:
+                self.chain.approve(quote.amount)
             purchase.fund_tx = self.chain.fund(quote, purchase.offer.signature)
         else:
             purchase.fund_tx = self.chain.find_fund_tx(purchase.order_id)
