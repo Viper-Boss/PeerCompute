@@ -11,7 +11,7 @@ import httpx
 from pydantic import ValidationError
 
 from .backends import is_loopback
-from .chain import Chain, ChainError, Order
+from .chain import UNREACHABLE, Chain, ChainError, Order
 from .local import file_lock, read_private, write_private
 from .protocol import (
     CHAIN_ID,
@@ -271,22 +271,34 @@ class BuyerService:
         )
 
     def collect(self, purchase: Purchase, wait: float = 300) -> Verdict:
-        """Ask for the inference, or for its stored result. Safe to repeat: an order runs at most once."""
-        stop, started = time.monotonic() + wait, False
+        """Get the result, if necessary by starting the order. Safe to repeat: an order runs at most once.
+
+        The question leaves this computer only if the seller says that the order was not started and the chain
+        that it still can be. After anything unclear (a timeout, a limit, trouble with the chain) the seller is
+        asked for the result first, because the order may have started. "busy" is clear: it was not.
+        """
+        stop, unstarted = time.monotonic() + wait, False
         while True:
             try:
-                if started:
+                if unstarted:
+                    path, body = "/v0/inference", purchase.sent.model_dump()
+                else:
                     fetch = ResultFetch(orderId=purchase.order_id, issuedAt=self.chain.now())
                     signature = sign(fetch, self.escrow, self.chain.account)
                     path, body = "/v0/result", SignedFetch(fetch=fetch, signature=signature).model_dump()
-                else:
-                    path, body = "/v0/inference", purchase.sent.model_dump()
+                asked, unstarted = unstarted, False
                 raw = self._call("POST", purchase.url + path, body, timeout=max(1, stop - time.monotonic()))
                 break
             except ProviderRefused as error:
+                if error.code == "not_started" and not asked:
+                    self._require_startable(purchase)
+                    unstarted = True
+                    if time.monotonic() < stop:
+                        continue
+                    raise
                 if error.code not in RETRY or time.monotonic() + 1 > stop:
                     raise
-                started = error.code == "running"
+                unstarted = asked and error.code == "busy"
             except ConnectionError:
                 if time.monotonic() + 1 > stop:
                     raise
@@ -300,6 +312,25 @@ class BuyerService:
         purchase.delivery, purchase.delivery_ok = delivery, verdict.ok
         self._record(purchase, keep_old=not verdict.ok)
         return verdict
+
+    def _require_startable(self, purchase: Purchase) -> None:
+        """The seller says that the order has not begun. Is it still this order, paid and in time?"""
+        def refused(why: str, code: str = "not_started") -> ProviderRefused:
+            return ProviderRefused(code, why + "; your question was not sent again")
+
+        try:
+            order, now = self.chain.order(purchase.order_id), self.chain.block_time()
+        except (ChainError, *UNREACHABLE):
+            raise refused("the seller has not started this order, and the test chain cannot be asked whether it"
+                          " still can") from None
+        quote = purchase.offer.quote
+        if order.state != "Funded":
+            known = "does not know it" if order.state == "None" else f"says it is {order.state}"
+            raise refused(f"the seller has not started this order, and the test chain {known}", "not_funded")
+        if (order.buyer, order.seller, order.amount) != (quote.buyer, quote.seller, quote.amount):
+            raise refused("the order on the test chain differs from the one recorded here")
+        if now > order.deliver_by:
+            raise refused("the seller did not start this order before the delivery deadline")
 
     def order(self, order_id: str) -> Order:
         return self.chain.order(order_id)

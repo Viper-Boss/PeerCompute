@@ -299,14 +299,16 @@ def _deliver(service: BuyerService, purchase, wait: float) -> None:
         erased = isinstance(error, ProviderRefused) and error.code == "erased"
         typer.echo(f"error: {error}\n{_options(service, purchase.order_id, erased)}", err=True)
         raise typer.Exit(1) from None
+    if not verdict.ok:  # what failed the checks is not what was bought, so it is not shown
+        typer.echo("consistency checks: FAILED: " + "; ".join(verdict.problems))
+        typer.echo("the answer that was just received is not shown. Nothing was confirmed; the decision is yours")
+        typer.echo(_options(service, purchase.order_id))
+        raise typer.Exit(3)
     receipt = purchase.delivery.receipt
     typer.echo(f"\n--- result ---\n{purchase.delivery.output}\n--------------")
     typer.echo(f"usage reported by provider: {receipt.promptTokens} in, {receipt.completionTokens} out")
-    typer.echo("consistency checks: " + ("passed" if verdict.ok else "FAILED: " + "; ".join(verdict.problems)))
+    typer.echo("consistency checks: passed")
     typer.echo(verdict.note)
-    if not verdict.ok:
-        typer.echo(_options(service, purchase.order_id))
-        raise typer.Exit(3)
 
 
 @buyer.command("buy")
