@@ -329,13 +329,13 @@ def run(timeout: float) -> dict:
             # The buyer's own output is the answer, so only what the seller and the chain wrote is searched.
             text = "".join(p.read_text(encoding="utf-8") for p in node_run.logs if "buyer" not in p.name)
     report["scenarios"] = node_run.results
-    # Two keys, the admin token, the prompt and the answer: a missing one would make this check empty.
-    report["seller_log_has_no_secrets"] = len(secrets) == 5 and not any(secret in text for secret in secrets)
+    # Clean of both keys, the admin token, the prompt and the answer. All five must be known to check this.
+    report["seller_log_is_clean"] = len(secrets) == 5 and not any(secret in text for secret in secrets)
     report["cleanup"] = {**cleanup, "temporary_folder_removed": not Path(name).exists()}
     report["passed"] = (
         report["error"] is None
         and len(node_run.results) == SCENARIOS and all(r["passed"] for r in node_run.results)
-        and report.get("nodes_are_separate", False) and report["seller_log_has_no_secrets"]
+        and report.get("nodes_are_separate", False) and report["seller_log_is_clean"]
         and report["cleanup"] == {"programs_that_had_to_be_killed": 0, "ports_still_open": 0,
                                   "temporary_folder_removed": True}
     )

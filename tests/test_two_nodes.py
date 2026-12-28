@@ -52,7 +52,7 @@ def test_two_nodes_trade_and_recover(tmp_path):
     report = finish(start(tmp_path, SCRIPT), tmp_path, 400)
     if path := os.environ.get("TWO_NODES_REPORT"):
         Path(path).write_text(json.dumps(report, indent=2), encoding="utf-8")
-    assert report["passed"] and report["nodes_are_separate"] and report["seller_log_has_no_secrets"]
+    assert report["passed"] and report["nodes_are_separate"] and report["seller_log_is_clean"]
     price = two_nodes.PRICE
     paid, unchanged = (-price, price, 0), (0, 0, 0)
     assert [(r["name"], r["state"], tuple(r["balance_changes"].values()), r["payments"], r["inferences"],
