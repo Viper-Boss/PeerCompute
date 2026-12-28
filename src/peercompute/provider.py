@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 from .backends import Backend, BackendError
 from .chain import UNREACHABLE, Chain, ChainError, Order
 from .config import ProviderConfig
+from .performance import Performance
 from .protocol import (
     CHAIN_ID,
     NOT_PROOF,
@@ -90,6 +91,7 @@ class ProviderService:
         # "open", "paused" or, for a moment while resuming, "switching". A pause survives a restart.
         self._mode = "paused" if store.setting("paused") else "open"
         self._slots = Slots(config.offer.max_concurrency)
+        self.performance = Performance()
         self._payments_seen = -1  # last block whose payments are in the journal; starts over with each run
 
     def _require_own_contract(self) -> None:
@@ -147,7 +149,18 @@ class ProviderService:
     # -- quoting ------------------------------------------------------------------------------------
     def info(self) -> dict:
         offer = self.config.offer
+        extra = {}
+        if self.config.server.publish_load:
+            used = self._slots.used
+            quotes = self._mode == "open" and self.store.open_count() < offer.max_open_orders
+            extra["load"] = {
+                "admission": "closed" if not quotes else "busy" if used >= self._slots.limit else "available",
+                "running": used, "slots": self._slots.limit, "queued": 0,
+                "policy": "retry only, no reservations", "estimated_wait_s": None,
+                "source": "provider report", "observed_at": int(time.time()),
+            }
         return {
+            **extra,
             "protocol": PROTOCOL,
             "chain_id": CHAIN_ID,
             "escrow": self.escrow,
@@ -159,8 +172,10 @@ class ProviderService:
             "delivery_window": offer.delivery_window,
             "review_window": offer.review_window,
             "notice": NOT_PROOF,
-            # Sellers in the market say whether there is a place. How many there are remains their own business.
-            **({"has_free_place": self.store.open_count() < offer.max_open_orders} if self.chain.fee_bps else {}),
+            # Space for another quote is different from a slot to run it.
+            **({"has_free_place": self.store.open_count() < offer.max_open_orders,
+                "can_start": self._mode == "open" and self._slots.used < self._slots.limit}
+               if self.chain.fee_bps else {}),
         }
 
     def quote(self, buyer: str) -> Offer:
@@ -213,6 +228,7 @@ class ProviderService:
             reason = "full"
         return {
             "paused": mode == "paused",
+            "performance": self.performance.summary(),
             "quotes": {"open": reason is None, "reason": reason, "explanation": reason and WHY_NO_QUOTES[reason]},
             "capacity": {
                 "open_orders": {
@@ -288,9 +304,11 @@ class ProviderService:
     def _run(self, order_id: str, offer: Offer, sent: SignedInference, request_digest: str) -> Delivery:
         request = sent.request
         try:
+            began = time.monotonic()
             made = self.backend.generate(
                 sent.prompt, request.maxTokens, request.temperatureMilli / 1000, request.seed
             )
+            duration = time.monotonic() - began
             if made.completion_tokens > request.maxTokens:
                 # Known to break the buyer's limit, so it must never become payable.
                 raise BackendError("model server exceeded the requested output length")
@@ -315,6 +333,7 @@ class ProviderService:
             log.warning("inference failed order=%s error=%s", order_id, type(error).__name__)
             self._give_back(order_id, "running")
             raise Refused(502, "inference_failed", "inference failed; the order is being refunded") from None
+        self.performance.completed(duration, made.completion_tokens)
         if not in_time:
             log.warning("result discarded, order was closed meanwhile order=%s", order_id)
         return self._existing(order_id)

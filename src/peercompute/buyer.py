@@ -3,6 +3,7 @@
 import json
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -210,7 +211,8 @@ class BuyerService:
                 raise ProtocolError(problem)
         require_signer(quote, self.escrow, offer.signature, quote.seller)
 
-    def fund(self, url: str, offer: Offer, prompt: str, max_tokens: int, temperature_milli: int = 0, seed: int = 0) -> Purchase:
+    def fund(self, url: str, offer: Offer, prompt: str, max_tokens: int, temperature_milli: int = 0, seed: int = 0,
+             *, before_payment: Callable[[], None] | None = None) -> Purchase:
         """Spends test money. Call only after the user agreed to this exact offer.
 
         Repeating a call with the same offer and request resumes it and never pays twice. A different request
@@ -234,10 +236,13 @@ class BuyerService:
                 same = (purchase.sent.prompt, old.maxTokens, old.temperatureMilli, old.seed)
                 if same != (prompt, max_tokens, temperature_milli, seed) or purchase.offer != offer:
                     raise BuyerError(f"order {order_id} already has a different request; it was left unchanged")
-            self._pay(purchase)
+            if before_payment is None:
+                self._pay(purchase)
+            else:
+                self._pay(purchase, before_payment)
         return purchase
 
-    def _pay(self, purchase: Purchase) -> None:
+    def _pay(self, purchase: Purchase, before_payment: Callable[[], None] | None = None) -> None:
         if purchase.fund_tx is not None:
             return
         quote = purchase.offer.quote
@@ -247,8 +252,16 @@ class BuyerService:
                 raise ChainError("InvalidQuote: the quote has expired; nothing was authorised or paid")
             # An earlier attempt may have got as far as the authorisation. Only this buyer can make the escrow
             # use it, and only for the amount of a quote.
+            if before_payment:
+                before_payment()
             if self.chain.allowance() < quote.amount:
                 self.chain.approve(quote.amount)
+                if before_payment:
+                    try:
+                        before_payment()
+                    except (BuyerError, ProtocolError, ChainError, ConnectionError, *UNREACHABLE) as error:
+                        raise BuyerError("token approval succeeded, but the last check failed; "
+                                         "the allowance can remain, no order was funded") from error
             purchase.fund_tx = self.chain.fund(quote, purchase.offer.signature)
         else:
             purchase.fund_tx = self.chain.find_fund_tx(purchase.order_id)

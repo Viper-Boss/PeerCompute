@@ -214,7 +214,25 @@ def buyer_address(home: Home = BUYER_HOME):
 @buyer.command("info")
 def buyer_info(url: str, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME):
     """What a provider offers."""
-    show(_buyer(rpc, deployment, home).info(url))
+    show(_buyer(rpc, deployment, home, "without").info(url))
+
+
+@buyer.command("history")
+def buyer_history(
+    seller: str,
+    through_market: Annotated[bool, typer.Option("--market", help="Read the market escrow.")] = False,
+    rpc: Rpc = RPC,
+    deployment: Deployed = DEPLOYMENT,
+):
+    """Replay local escrow outcomes for a seller, with no buyer key or write access."""
+    from web3 import Web3
+
+    from .insights import seller_summary
+
+    if not Web3.is_address(seller):
+        raise typer.BadParameter("expected a seller address")
+    chain = Chain(rpc, Deployment.load(deployment))
+    show(seller_summary(chain.market() if through_market else chain, Web3.to_checksum_address(seller)))
 
 
 DO_NOT_ASSUME = "do not assume that it was paid, delivered or refunded"
@@ -292,13 +310,15 @@ def _options(service: BuyerService, order_id: str, erased: bool = False) -> str:
                 + (f"\n  {saved}" if saved else ""))
 
 
-def _deliver(service: BuyerService, purchase, wait: float) -> None:
+def _deliver(service: BuyerService, purchase, wait: float, *, resume: bool = False) -> None:
+    start = time.monotonic()
     try:
         verdict = service.collect(purchase, wait)
     except (BuyerError, ProtocolError, ConnectionError) as error:
         erased = isinstance(error, ProviderRefused) and error.code == "erased"
         typer.echo(f"error: {error}\n{_options(service, purchase.order_id, erased)}", err=True)
         raise typer.Exit(1) from None
+    elapsed = time.monotonic() - start
     if not verdict.ok:  # what failed the checks is not what was bought, so it is not shown
         typer.echo("consistency checks: FAILED: " + "; ".join(verdict.problems))
         typer.echo("the answer that was just received is not shown. Nothing was confirmed; the decision is yours")
@@ -309,6 +329,11 @@ def _deliver(service: BuyerService, purchase, wait: float) -> None:
     typer.echo(f"usage reported by provider: {receipt.promptTokens} in, {receipt.completionTokens} out")
     typer.echo("consistency checks: passed")
     typer.echo(verdict.note)
+    show({"fetch_seconds" if resume else "collect_seconds": round(elapsed, 6),
+          "effective_reported_output_tokens_per_s": (
+              round(receipt.completionTokens / elapsed, 3) if elapsed > 0 and not resume else None),
+          "ttft_ms": None, "decode_tokens_per_s": None,
+          "measurement": "includes retries and verification, non-streaming" if not resume else "retrieval only"})
 
 
 @buyer.command("buy")
@@ -335,7 +360,7 @@ def buyer_buy(
     _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wait)
 
 
-def _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wait, **costs) -> None:
+def _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wait, *, entry=None, **costs) -> None:
     """From an offer that was checked to the end of the order: show it, ask, pay, receive, ask again."""
     show({"seller": offer.quote.seller, "price": offer.quote.amount, "terms": offer.terms.model_dump(),
           "deliver_within_s": offer.quote.deliveryWindow, "review_within_s": offer.quote.reviewWindow,
@@ -343,7 +368,9 @@ def _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wai
     typer.echo(LIMITS + " The provider can read your prompt.")
     if not yes:
         typer.confirm(f"Lock {offer.quote.amount} base units of test mUSD?", abort=True)
-    purchase = service.fund(url, offer, text, max_tokens, round(temperature * 1000), seed)
+    guard = (lambda: trading.recheck(service, entry, offer)) if entry else None
+    purchase = service.fund(url, offer, text, max_tokens, round(temperature * 1000), seed,
+                            before_payment=guard)
     typer.echo(f"order {purchase.order_id}\nfunded in {purchase.fund_tx}")
     _deliver(service, purchase, wait)
     if yes or typer.confirm("Confirm delivery and pay the seller?"):
@@ -356,7 +383,7 @@ def _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wai
 def buyer_fetch(order_id: str, wait: float = 300, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME):
     """Resume an order after a disconnect. Never pays or runs it twice."""
     service = _buyer(rpc, deployment, home, "require", order_id)
-    _deliver(service, service.load(order_id), wait)
+    _deliver(service, service.load(order_id), wait, resume=True)
 
 
 def _send(service: BuyerService, action: str, order_id: str) -> str:
@@ -733,7 +760,7 @@ def market_buy(
     trading.check_against_listing(offer, entry)
     typer.echo(FEE_RULE)
     _purchase(service, entry.listing.url, offer, text, max_tokens, temperature, seed, yes, wait,
-              costs=trading.costs(chain, offer.quote.amount))
+              entry=entry, costs=trading.costs(chain, offer.quote.amount))
 
 
 @market.command("ledger")

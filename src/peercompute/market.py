@@ -111,20 +111,45 @@ def find(entries: list[Entry], ref: str) -> Entry:
     raise BuyerError("no such listing; use SELLER/NAME as `market list` shows it")
 
 
-def availability(service: BuyerService, entry: Entry) -> str:
-    """What the seller says right now. Uses no place for an order: no quote is requested."""
+def readiness(entry: Entry, info: dict, *, quoted: bool = False) -> str:
+    """An issued quote already holds a place but does not reserve computing time."""
     listing = entry.listing
-    try:
-        info = service.info(listing.url, timeout=3)
-    except (BuyerError, ConnectionError):
-        return "unreachable"
-    if (info.get("seller"), info.get("escrow"), info.get("price"), info.get("terms")) != (
-        entry.seller, listing.market, str(listing.price), listing.terms.model_dump()
+    if (info.get("seller"), info.get("escrow"), info.get("price"), info.get("terms"),
+        info.get("delivery_window"), info.get("review_window")) != (
+        entry.seller, listing.market, str(listing.price), listing.terms.model_dump(),
+        listing.delivery_window, listing.review_window
     ):
         return "differs from listing"
     if info.get("accepting") is not True:
         return "paused"
-    return "available" if info.get("has_free_place") is True else "full"
+    if not quoted and info.get("has_free_place") is not True:
+        return "full"
+    if info.get("can_start") is not True:
+        return "busy" if info.get("can_start") is False else "capacity unknown"
+    return "available"
+
+
+def availability(service: BuyerService, entry: Entry) -> str:
+    """What the seller says right now. Uses no place for an order: no quote is requested."""
+    try:
+        return readiness(entry, service.info(entry.listing.url, timeout=3))
+    except (BuyerError, ConnectionError):
+        return "unreachable"
+
+
+def recheck(service: BuyerService, entry: Entry, offer: Offer) -> None:
+    """Recheck after human confirmation and again after a new token approval.
+    A read cannot reserve a slot or prevent an update while the funding transaction is in flight.
+    """
+    info = service.info(entry.listing.url, timeout=3)
+    state = readiness(entry, info, quoted=True)
+    if state != "available":
+        raise BuyerError(f"provider is {state}; no order was funded")
+    current = find(read_board(service.chain)[0], entry.ref)
+    if current != entry:
+        raise BuyerError("the listing changed before payment; look again with market quote")
+    service.check_offer(offer, entry.listing.price, entry.seller)
+    check_against_listing(offer, current)
 
 
 def availabilities(service: BuyerService, entries: list[Entry]) -> list[str]:
