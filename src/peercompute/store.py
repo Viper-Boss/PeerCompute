@@ -215,5 +215,8 @@ class Store:
         """Only if no payment is known by now; another sweep may have noted one since the caller looked."""
         return 1 == self._run("DELETE FROM orders WHERE id=? AND state='quoted' AND deliver_by IS NULL", order_id)
 
+    def open_offers(self) -> list[str]:
+        return [row["offer"] for row in self._all(f"SELECT offer FROM orders WHERE {OPEN}")]
+
     def counts(self) -> dict[str, int]:
         return {r["state"]: r["n"] for r in self._all("SELECT state, COUNT(*) n FROM orders GROUP BY state")}

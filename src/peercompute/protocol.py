@@ -11,6 +11,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 PROTOCOL = "peercompute/0.1"
 CHAIN_ID = 31337
+FEE_BPS = 100  # of what the seller earns, for orders made through the market
 STATES = ("None", "Funded", "Delivered", "Settled", "Refunded", "Rejected")
 NOT_PROOF = (
     "Checks cover signatures, ids and digests only. They do not prove that the named model ran."
@@ -143,6 +144,11 @@ _TYPES: dict[type[Message], list[tuple[str, str]]] = {
         ("completedAt", "uint64"),
     ],
 }
+
+
+def fee_on(gross: int, bps: int) -> int:
+    """The maintenance fee as the contract computes it: a part of the seller's proceeds, rounded down."""
+    return gross * bps // 10_000
 
 
 def _hex(raw: bytes) -> str:

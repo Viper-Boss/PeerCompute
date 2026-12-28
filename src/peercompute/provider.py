@@ -1,6 +1,7 @@
 """Provider: signs quotes, runs each funded order once, and commits the result on the test chain."""
 
 import hmac
+import json
 import logging
 import threading
 import time
@@ -84,11 +85,20 @@ class ProviderService:
         self.config, self.chain, self.backend, self.store = config, chain, backend, store
         self.address = chain.account.address
         self.escrow = chain.deployment.escrow
+        self._require_own_contract()
         self._pausing = threading.Lock()
         # "open", "paused" or, for a moment while resuming, "switching". A pause survives a restart.
         self._mode = "paused" if store.setting("paused") else "open"
         self._slots = Slots(config.offer.max_concurrency)
         self._payments_seen = -1  # last block whose payments are in the journal; starts over with each run
+
+    def _require_own_contract(self) -> None:
+        """This run could neither deliver nor settle orders of the other of the two contracts."""
+        others = {self.chain.deployment.market, self.chain.base_escrow} - {self.escrow, None}
+        if any(json.loads(offer)["escrow"] in others for offer in self.store.open_offers()):
+            self.store.close()
+            raise ChainError("this folder has open orders made the other way (direct, or through the market);"
+                             " run it that way until they are finished, or use another --home")
 
     # -- pausing ------------------------------------------------------------------------------------
     @property
@@ -144,6 +154,7 @@ class ProviderService:
             "token": self.chain.deployment.token,
             "seller": self.address,
             "accepting": not self.paused,
+            "free_orders": max(0, offer.max_open_orders - self.store.open_count()),
             "price": str(offer.price),
             "terms": self.config.terms.model_dump(),
             "delivery_window": offer.delivery_window,

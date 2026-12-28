@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from .chain import Order
+from .protocol import fee_on
 
 TIMING = "a transaction counts at the time of the block it gets into, so one sent close to a deadline may come too late"
 
@@ -28,6 +29,14 @@ def passed(deadline: int, chain_time: int) -> bool:
 def shares(order: Order) -> tuple[int, int]:
     """Buyer's and seller's part after a rejection; an odd unit goes to the buyer."""
     return order.amount - order.amount // 2, order.amount // 2
+
+
+def received(order: Order, gross: int) -> str:
+    """Who gets the seller's part. Only orders of the market lose something of it to the maintenance fee."""
+    if not order.fee_bps:
+        return f"{gross} to the seller"
+    fee = fee_on(gross, order.fee_bps)
+    return f"{gross - fee} to the seller and {fee} as maintenance fee"
 
 
 def deadlines(order: Order) -> dict[str, int]:
@@ -64,21 +73,23 @@ def _advise(order: Order, chain_time: int, recorded: bool) -> Advice:
                       later=[("buyer refund", f"all {order.amount} back to you, after the delivery deadline")],
                       notes=["the seller may refund it at any time"])
     if order.state == "Delivered":
-        confirm = ("buyer confirm", f"all {order.amount} to the seller")
+        confirm = ("buyer confirm", f"all {received(order, order.amount)}" if not order.fee_bps
+                   else f"all {order.amount} spent: {received(order, order.amount)}")
         if passed(order.review_by, chain_time):
             return Advice("delivered, and the review deadline has passed: it can no longer be rejected",
                           now=[*fetch, confirm],
                           notes=[f"without a confirmation the seller can collect the {order.amount} at any time"])
         to_buyer, to_seller = shares(order)
         return Advice("delivered; waiting for you to confirm or reject",
-                      now=[*fetch, confirm, ("buyer reject", f"{to_buyer} to you, {to_seller} to the seller")],
+                      now=[*fetch, confirm, ("buyer reject", f"{to_buyer} to you, {received(order, to_seller)}")],
                       notes=[f"if you do nothing, the seller can collect the {order.amount} after the review deadline"])
     if order.state == "Settled":
-        return Advice(f"finished: the seller received {order.amount}", now=fetch,
+        return Advice(f"finished: the seller received {order.amount}" if not order.fee_bps
+                      else f"finished: {received(order, order.amount)}", now=fetch,
                       notes=["the seller erases results some time after the order is finished"] if recorded else [])
     if order.state == "Rejected":
         to_buyer, to_seller = shares(order)
-        return Advice(f"finished: rejected, {to_buyer} went back to you and {to_seller} to the seller")
+        return Advice(f"finished: rejected, {to_buyer} went back to you and {received(order, to_seller)}")
     if order.state == "Refunded":
         return Advice(f"finished: all {order.amount} went back to you")
     return Advice("the test chain does not know this order")

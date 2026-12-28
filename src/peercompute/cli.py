@@ -17,9 +17,10 @@ from requests import RequestException
 from web3.exceptions import Web3Exception
 
 from . import devchain
+from . import market as trading
 from .advice import advise, as_text, deadline_view, deadlines, moment, passed
 from .buyer import BuyerError, BuyerService, ProviderRefused, Purchase, UnusableRecord, recorded_orders, stored_purchase
-from .chain import UNREACHABLE, Chain, ChainError, Deployment, Order
+from .chain import UNREACHABLE, Chain, ChainError, Deployment, MarketChain, Order
 from .config import ProviderConfig, sha256_file
 from .local import LockedError, existing_address, load_or_create_key, load_or_create_token
 from .procs import interrupt_on_termination
@@ -33,13 +34,20 @@ LIMITS = (
     f"silent the seller is paid. Nobody arbitrates. {NOT_PROOF}"
 )
 
+FEE_RULE = (
+    "Orders of the market: 1% of what the seller earns, rounded down, goes to the maintenance address when the order"
+    " is settled or rejected. The buyer pays nothing extra, and a refund is complete."
+)
+
 app = typer.Typer(no_args_is_help=True, help="PeerCompute V0.1.1 prototype. " + LIMITS, pretty_exceptions_enable=False)
 dev = typer.Typer(no_args_is_help=True, help="Local test chain.")
 provider = typer.Typer(no_args_is_help=True, help="Sell inference from this machine.")
+market = typer.Typer(no_args_is_help=True, help="Find sellers, compare, buy and check the books. " + FEE_RULE)
 buyer = typer.Typer(no_args_is_help=True, help="Buy inference from a provider.")
 app.add_typer(dev, name="dev")
 app.add_typer(provider, name="provider")
 app.add_typer(buyer, name="buyer")
+app.add_typer(market, name="market")
 
 Rpc = Annotated[str, typer.Option("--rpc", envvar="PEERCOMPUTE_RPC", help="Test chain RPC url.")]
 Deployed = Annotated[Path, typer.Option("--deployment", envvar="PEERCOMPUTE_DEPLOYMENT", help="Contract addresses.")]
@@ -54,11 +62,14 @@ def show(value) -> None:
 
 # -- dev --------------------------------------------------------------------------------------------
 @dev.command("chain")
-def dev_chain(port: int = 8545, deployment: Deployed = DEPLOYMENT):
+def dev_chain(
+    port: int = 8545, deployment: Deployed = DEPLOYMENT,
+    maintenance: Annotated[str | None, typer.Option(help="Test address for the market's fee. Fixed from then on.")] = None,
+):
     """Run a fresh Anvil on 127.0.0.1 and deploy the contracts. Stops with Ctrl+C."""
     process = devchain.start_anvil(port)
     try:
-        devchain.deploy(f"http://127.0.0.1:{port}").save(deployment)
+        devchain.deploy(f"http://127.0.0.1:{port}", maintenance).save(deployment)
         typer.echo(f"test chain on 127.0.0.1:{port}, contract addresses in {deployment}")
         while process.poll() is None:  # a plain wait() cannot be interrupted on Windows
             time.sleep(0.2)
@@ -90,12 +101,17 @@ def provider_address(home: Home = SELLER_HOME):
 
 
 @provider.command("run")
-def provider_run(config: Path, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = SELLER_HOME):
+def provider_run(
+    config: Path, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = SELLER_HOME,
+    through_market: Annotated[bool, typer.Option("--market", help="Settle through the market, which keeps 1%.")] = False,
+):
     """Serve quotes and inference on 127.0.0.1 until Ctrl+C."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     settings = ProviderConfig.load(config)
     chain = Chain(rpc, Deployment.load(deployment), load_or_create_key(home))
+    if through_market:
+        chain = chain.market()
     service = ProviderService(settings, chain, settings.build_backend(), Store(home / "orders.sqlite"))
     token = load_or_create_token(home)
 
@@ -119,6 +135,8 @@ def provider_run(config: Path, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT
     if service.paused:
         typer.echo("still paused from last time; `provider resume` takes orders again")
     typer.echo(f"seller {service.address}\npublic http://127.0.0.1:{settings.server.public_port}\n{LIMITS}")
+    if through_market:
+        typer.echo(FEE_RULE)
     try:
         public.run()
     finally:
@@ -161,8 +179,9 @@ def provider_resume(admin_port: AdminPort = 8701, home: Home = SELLER_HOME):
 
 
 # -- buyer ------------------------------------------------------------------------------------------
-def _buyer(rpc: str, deployment: Path, home: Path, key: str = "create") -> BuyerService:
-    """`key`: "create" one if there is none, "require" the one that made the order, or do "without"."""
+def _buyer(rpc: str, deployment: Path, home: Path, key: str = "create", order_id: str | None = None) -> BuyerService:
+    """`key`: "create" one if there is none, "require" the one that made the order, or do "without".
+    With an order id, the service uses the contract which that order belongs to."""
     if key == "require" and existing_address(home) is None:  # before anything is contacted or created
         raise BuyerError(
             f"no test key in {home}, so nothing can be done with its orders. Check that --home is the folder of the"
@@ -170,7 +189,20 @@ def _buyer(rpc: str, deployment: Path, home: Path, key: str = "create") -> Buyer
             " Nothing was changed. `buyer orders --offline` lists the records in a folder"
         )
     account = None if key == "without" else load_or_create_key(home)
-    return BuyerService(Chain(rpc, Deployment.load(deployment), account), home)
+    chain = Chain(rpc, Deployment.load(deployment), account)
+    if order_id is not None:
+        chain = _contract_of(chain, order_id, _own_record(home, order_id)[0])
+    return BuyerService(chain, home)
+
+
+def _contract_of(chain: Chain, order_id: str, purchase: Purchase | None) -> Chain:
+    """Direct orders and those of the market are settled by different contracts. An order id commits to one of
+    them, so at most one knows it; which one is in the record, and without a record both can be asked."""
+    if not chain.deployment.market:
+        return chain
+    if purchase is None:
+        return chain.market() if chain.order(order_id).state == "None" else chain
+    return chain.market() if purchase.offer.escrow == chain.deployment.market else chain
 
 
 @buyer.command("address")
@@ -298,9 +330,14 @@ def buyer_buy(
     text = prompt_file.read_text(encoding="utf-8-sig") if prompt_file else prompt
     service = _buyer(rpc, deployment, home)
     offer = service.request_offer(url, max_spend, seller, weights)
+    _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wait)
+
+
+def _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wait, **costs) -> None:
+    """From an offer that was checked to the end of the order: show it, ask, pay, receive, ask again."""
     show({"seller": offer.quote.seller, "price": offer.quote.amount, "terms": offer.terms.model_dump(),
           "deliver_within_s": offer.quote.deliveryWindow, "review_within_s": offer.quote.reviewWindow,
-          "max_output_tokens_requested": max_tokens})
+          "max_output_tokens_requested": max_tokens, **costs})
     typer.echo(LIMITS + " The provider can read your prompt.")
     if not yes:
         typer.confirm(f"Lock {offer.quote.amount} base units of test mUSD?", abort=True)
@@ -316,7 +353,7 @@ def buyer_buy(
 @buyer.command("fetch")
 def buyer_fetch(order_id: str, wait: float = 300, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME):
     """Resume an order after a disconnect. Never pays or runs it twice."""
-    service = _buyer(rpc, deployment, home, "require")
+    service = _buyer(rpc, deployment, home, "require", order_id)
     _deliver(service, service.load(order_id), wait)
 
 
@@ -330,7 +367,7 @@ def _send(service: BuyerService, action: str, order_id: str) -> str:
 
 def _close(action: str):
     def command(order_id: str, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME):
-        typer.echo(f"{action}: {_send(_buyer(rpc, deployment, home, 'require'), action, order_id)}")
+        typer.echo(f"{action}: {_send(_buyer(rpc, deployment, home, 'require', order_id), action, order_id)}")
 
     return command
 
@@ -371,8 +408,9 @@ def _listed(service: BuyerService, order_id: str) -> dict:
     """What the chain says about one order. Further fields only if something is wrong with it."""
     purchase, problem, _ = _own_record(service.home, order_id)
     try:
-        order = service.order(order_id)
-        reason = _not_known(order, purchase, service.escrow)
+        chain = _contract_of(service.chain, order_id, purchase)
+        order = chain.order(order_id)
+        reason = _not_known(order, purchase, chain.deployment.escrow)
     except (ChainError, *UNREACHABLE, ValueError, TypeError) as error:
         reason = _unreadable(error)
     if reason is None:
@@ -536,7 +574,7 @@ def _status(order_id: str, rpc: str, deployment: Path, home: Path) -> dict:
     if problem:
         view["notes"].append(problem)
     try:
-        chain = Chain(rpc, Deployment.load(deployment))
+        chain = _contract_of(Chain(rpc, Deployment.load(deployment)), order_id, purchase)
         order = chain.order(order_id)
         chain_time = chain.block_time()
     except (ChainError, *UNREACHABLE, ValueError, TypeError) as error:
@@ -572,6 +610,141 @@ def _describe(view: dict, order: Order, chain_time: int, purchase, mine: str | N
         view[key] = [{"command": f"{command} {view['order']}", "effect": effect} for command, effect in steps]
     view["notes"] += advice.notes
     return None
+
+
+# -- market -----------------------------------------------------------------------------------------
+ServiceName = Annotated[str, typer.Argument(help="Name of the service: a to z, 0 to 9 and -.")]
+Lifetime = Annotated[int, typer.Option(min=60, max=30 * 86400 - 60, help="Seconds until the listing expires.")]
+FOUND_ONLY = "listings are unverified claims and only help to find a seller; a purchase checks the seller's signed quote"
+
+
+def _market(rpc: str, deployment: Path, home: Path | None = None, key: bool = False) -> MarketChain:
+    return Chain(rpc, Deployment.load(deployment), load_or_create_key(home) if key else None).market()
+
+
+@market.command("publish")
+def market_publish(
+    config: Path, name: ServiceName, lifetime: Lifetime = 86400,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = SELLER_HOME,
+):
+    """List what a provider configuration offers, or replace the listing of that name. Public on the test chain."""
+    chain = _market(rpc, deployment, home, key=True)
+    listing = trading.listing_from(ProviderConfig.load(config), name, chain)
+    typer.echo(_plain_json(trading.publish(chain, listing, lifetime)))
+
+
+@market.command("renew")
+def market_renew(
+    name: ServiceName, lifetime: Lifetime = 86400,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = SELLER_HOME,
+):
+    """Give a listing, expired or not, more time without changing what it says."""
+    chain = _market(rpc, deployment, home, key=True)
+    entry = trading.own_listing(chain, name)
+    if entry.listing is None:
+        raise BuyerError(f"the listing is {entry.state}; use `market publish`")
+    typer.echo(_plain_json(trading.publish(chain, entry.listing, lifetime)))
+
+
+@market.command("withdraw")
+def market_withdraw(name: ServiceName, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = SELLER_HOME):
+    """Take a listing off the market. Quotes already signed stay valid; `provider pause` stops those, too."""
+    chain = _market(rpc, deployment, home, key=True)
+    entry = trading.own_listing(chain, name)
+    if entry.state == "withdrawn":
+        raise BuyerError("the listing is withdrawn already")
+    show({"withdrawn": name, "revision": entry.revision + 1, "tx": chain.withdraw(entry.service, entry.revision + 1)})
+
+
+@market.command("list")
+def market_list(
+    model: Annotated[str, typer.Option(help="Only models whose name contains this.")] = "",
+    max_price: Annotated[int | None, typer.Option(help="Only up to this price in base units.")] = None,
+    seller: Annotated[str | None, typer.Option(help="Only this seller address.")] = None,
+    available: Annotated[bool, typer.Option("--available", help="Ask the sellers; keep those that take orders.")] = False,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT,
+):
+    """Current listings, cheapest first. Needs no key, places no order and takes no place with a seller."""
+    chain = _market(rpc, deployment)
+    entries, replaced = trading.read_board(chain)
+    found = trading.choose(entries, model, max_price, seller)
+    now = [None] * len(found)
+    if available:
+        now = trading.availabilities(_asker(chain), found)
+    ignored = {state: sum(e.state == state for e in entries) for state in ("expired", "withdrawn", "invalid")}
+    typer.echo(_plain_json({
+        "listings": [
+            {"listing": e.ref, "revision": e.revision, "price": e.listing.price, "capacity": e.listing.capacity,
+             **({"now": state} if state else {}), "expires_at": moment(e.expires_at), "url": e.listing.url,
+             "terms": e.listing.terms.model_dump()}
+            for e, state in zip(found, now, strict=True) if state in (None, "available")
+        ],
+        "not_taking_orders": [{"listing": e.ref, "now": state} for e, state in zip(found, now, strict=True)
+                              if state not in (None, "available")],
+        "ignored": {**ignored, "replaced_revisions": replaced},
+        "notice": FOUND_ONLY,
+    }))
+
+
+def _asker(chain: MarketChain, home: Path = BUYER_HOME) -> BuyerService:
+    """Listed sellers are on this computer, so no proxy from the environment may see or answer the request."""
+    return BuyerService(chain, home, client=httpx.Client(timeout=30, follow_redirects=False, trust_env=False))
+
+
+@market.command("quote")
+def market_quote(listing: str, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
+    """What an order would cost whom. An estimate: it signs nothing, pays nothing and takes no place."""
+    chain = _market(rpc, deployment)
+    entry = trading.find(trading.read_board(chain)[0], listing)
+    typer.echo(_plain_json({
+        "listing": entry.ref, "revision": entry.revision, "now": trading.availability(_asker(chain), entry),
+        "estimate": trading.costs(chain, entry.listing.price), "terms": entry.listing.terms.model_dump(),
+        "deliver_within_s": entry.listing.delivery_window, "review_within_s": entry.listing.review_window,
+        "notice": FOUND_ONLY,
+        "buy_with": f"market buy {entry.ref} --revision {entry.revision} --max-spend {entry.listing.price}",
+    }))
+
+
+@market.command("buy")
+def market_buy(
+    listing: Annotated[str, typer.Argument(help="SELLER/NAME as shown by `market list`.")],
+    revision: Annotated[int, typer.Option(help="The revision you looked at. Any later change is refused.")],
+    max_spend: Annotated[int, typer.Option(help="Spending limit in base units of mUSD, fee included.")],
+    prompt: Annotated[str, typer.Option(help="Prompt text. Visible in shell history; prefer --prompt-file.")] = "",
+    prompt_file: Annotated[Path | None, typer.Option(help="Read the prompt from a file.")] = None,
+    max_tokens: int = 256,
+    temperature: Annotated[float, typer.Option(min=0, max=2)] = 0.0,
+    seed: int = 0,
+    yes: Annotated[bool, typer.Option("--yes", help="Do not ask before paying or confirming.")] = False,
+    wait: float = 300,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME,
+):
+    """Buy from exactly this listing. Never changes to another seller; other `buyer` commands work as usual after."""
+    text = prompt_file.read_text(encoding="utf-8-sig") if prompt_file else prompt
+    chain = _market(rpc, deployment, home, key=True)
+    service = _asker(chain, home)
+    entry = trading.find(trading.read_board(chain)[0], listing)
+    if entry.revision != revision:
+        raise BuyerError(f"the listing changed: you named revision {revision}, now it is {entry.revision}."
+                         " Nothing was paid; look at it again with `market quote`")
+    offer = service.request_offer(entry.listing.url, max_spend, entry.seller)
+    trading.check_against_listing(offer, entry)
+    typer.echo(FEE_RULE)
+    _purchase(service, entry.listing.url, offer, text, max_tokens, temperature, seed, yes, wait,
+              costs=trading.costs(chain, offer.quote.amount))
+
+
+@market.command("ledger")
+def market_ledger(
+    order: Annotated[str | None, typer.Option(help="Only this order.")] = None,
+    party: Annotated[str | None, typer.Option(help="Only orders of this buyer or seller address.")] = None,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT,
+):
+    """Who got what, rebuilt from the chain each time. Only reads. Exit code 1 if the books do not add up."""
+    view = trading.ledger(_market(rpc, deployment), order, party)
+    typer.echo(_plain_json(view))
+    if not view["books_agree"]:
+        raise typer.Exit(1)
 
 
 def main() -> None:

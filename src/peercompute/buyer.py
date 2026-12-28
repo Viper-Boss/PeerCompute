@@ -176,8 +176,8 @@ class BuyerService:
             raise ProviderRefused(str(detail.get("error", response.status_code)), str(detail.get("message", "")))
         return parsed
 
-    def info(self, url: str) -> dict:
-        return self._call("GET", check_url(url) + "/v0/info")
+    def info(self, url: str, timeout: float = 30) -> dict:
+        return self._call("GET", check_url(url) + "/v0/info", timeout=timeout)
 
     def request_offer(self, url: str, max_spend: int, seller: str | None = None, weights: str | None = None) -> Offer:
         raw = self._call("POST", f"{check_url(url)}/v0/quotes/{self.address}")
@@ -198,6 +198,8 @@ class BuyerService:
             ("quote uses an unknown token", quote.token != self.chain.deployment.token),
             ("quote is for another buyer", quote.buyer != self.address),
             ("quote is from an unexpected seller", seller is not None and quote.seller != seller),
+            ("the seller is the maintenance address of the market",
+             self.chain.fee_bps > 0 and quote.seller == self.chain.deployment.maintenance),
             ("terms do not match the signed quote", offer.terms.hash() != quote.termsHash),
             ("weights are not the expected ones", weights is not None and offer.terms.weights_sha256 != weights),
             ("quote has expired", quote.expiresAt <= now),
