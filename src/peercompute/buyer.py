@@ -58,6 +58,9 @@ class Purchase:
     sent: SignedInference
     fund_tx: str | None = None
     delivery: Delivery | None = None
+    # Whether `delivery` passed every check, the one against the chain included, when it was received.
+    # None in records of earlier versions, which kept a first delivery whether it had passed or not.
+    delivery_ok: bool | None = None
 
     @property
     def order_id(self) -> str:
@@ -71,18 +74,22 @@ class Purchase:
                 "sent": self.sent.model_dump(),
                 "fund_tx": self.fund_tx,
                 "delivery": self.delivery and self.delivery.model_dump(),
+                "delivery_ok": self.delivery_ok,
             }
         )
 
     @classmethod
     def from_json(cls, text: str) -> "Purchase":
         raw = json.loads(text)
+        if (delivery_ok := raw.get("delivery_ok")) not in (True, False, None):
+            raise ValueError("delivery_ok")
         return cls(
             raw["url"],
             Offer.model_validate(raw["offer"]),
             SignedInference.model_validate(raw["sent"]),
             raw["fund_tx"],
             Delivery.model_validate(raw["delivery"]) if raw["delivery"] else None,
+            delivery_ok,
         )
 
 
@@ -265,7 +272,7 @@ class BuyerService:
             raise ProtocolError("malformed delivery") from error
         order = self.chain.order(purchase.order_id)
         verdict = self.verifier.check(purchase.offer, purchase.sent, delivery, order)
-        purchase.delivery = delivery
+        purchase.delivery, purchase.delivery_ok = delivery, verdict.ok
         self._record(purchase, keep_old=not verdict.ok)
         return verdict
 
@@ -292,7 +299,7 @@ class BuyerService:
             if stored.sent != purchase.sent:
                 raise BuyerError("the stored order has a different request; it was left unchanged")
             if stored.delivery is None or not keep_old:
-                stored.delivery = purchase.delivery
+                stored.delivery, stored.delivery_ok = purchase.delivery, purchase.delivery_ok
             stored.fund_tx = stored.fund_tx or self.chain.find_fund_tx(purchase.order_id)
             purchase.fund_tx = stored.fund_tx
             self._write(stored)

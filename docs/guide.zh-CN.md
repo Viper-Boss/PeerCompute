@@ -151,6 +151,7 @@ uv run peercompute buyer buy http://127.0.0.1:8700 --max-spend 250000 --prompt "
 | 确认 / 拒收 / 超时退款 | `peercompute buyer confirm`、`reject`、`refund` 加订单号 |
 | 查看全部订单 | `peercompute buyer orders` |
 | 查看一个订单的金额、状态、截止时间和下一步 | `peercompute buyer status 订单号` |
+| 离线查看本机已保存的回答 | `peercompute buyer result 订单号 --show` |
 | 只接受指定卖家或权重 | `buyer buy` 加 `--seller 地址`、`--weights SHA256` |
 | 暂停 / 恢复 / 查看卖家 | `peercompute provider pause`、`resume`、`status` |
 
@@ -202,6 +203,23 @@ uv run peercompute buyer fetch 订单号
 - 截止时间按测试链的区块时间判断，不看电脑时钟。**交易以它所在区块的时间为准**，临近截止才发出的交易可能来不及
 - `"verified": false` 表示无法核实，此时退出码为 1，`meaning` 说明原因：连不上测试链、换了合约地址，或测试链重启过。这不代表已付款、已交付或已退款
 - `record_status` 是本机记录的情况：`ok` 可用，`missing` 没有记录，`unusable` 不能使用（损坏，或内容属于另一个订单）。后两种情况仍会显示链上状态，但不能取回结果；只要密钥还在，仍可按 `next_steps` 确认、拒收或退款
+
+**查看本机已保存的回答**：取回成功的回答会保存在买家目录。卖家清除结果后，或者卖家和测试链都离线时，仍可查看：
+
+```sh
+uv run peercompute buyer result 订单号
+```
+
+```sh
+uv run peercompute buyer result 订单号 --show
+```
+
+- 只读取本机的一个文件，不联网，不发交易，不新建或改写任何文件。放在别的目录时加 `--home 目录`
+- 不加 `--show` 只显示检查结果，不显示回答。加了之后回答在 `output` 里，控制字符以 JSON 转义显示
+- `result_received`：本机是否存有回答。`locally_consistent`：回答是否由卖家签名，并与这个订单、请求和模型配置一致。`checks_when_received`：当初收到时，包括链上摘要在内的检查是否通过；`not recorded` 表示旧版记录没有保存这一项
+- `chain_verified` 固定为 `false`：这个命令不查询链，不能说明订单已结算，也不能证明实际使用的模型。链上状态请用 `buyer status` 查询
+- 退出码：`0` 有回答且检查通过；`1` 没有可用的记录或回答；`3` 有回答但检查不通过，此时即使加 `--show` 也不会显示内容
+- 如果卖家已清除结果，本机也没有保存，回答就找不回来了
 
 **从备份还原**：把 `test-key` 和 `orders` 目录下的 `订单号.json` 一起放回买家目录。
 

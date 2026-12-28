@@ -5,6 +5,7 @@ import logging
 import sys
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from typing import Annotated
 
@@ -15,7 +16,7 @@ from requests import RequestException
 
 from . import devchain
 from .advice import advise, as_text, deadline_view, deadlines, moment, passed
-from .buyer import BuyerError, BuyerService, UnusableRecord, stored_purchase
+from .buyer import BuyerError, BuyerService, ProviderRefused, Purchase, UnusableRecord, stored_purchase
 from .chain import UNREACHABLE, Chain, ChainError, Deployment, Order
 from .config import ProviderConfig, sha256_file
 from .local import LockedError, existing_address, load_or_create_key, load_or_create_token
@@ -23,6 +24,7 @@ from .procs import interrupt_on_termination
 from .protocol import NOT_PROOF, ProtocolError
 from .provider import ProviderService, admin_app, public_app
 from .store import Store
+from .verify import local_problems
 
 LIMITS = (
     "Test chain only; tokens are worthless. If you reject a delivery the price is split in half; if you stay "
@@ -176,31 +178,57 @@ def buyer_info(url: str, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home
 NO_RECORD = "no record of this order in this folder, so its result cannot be fetched from here"
 
 
-def _options(service: BuyerService, order_id: str) -> str:
-    """Where a troubled order stands and what the buyer can do. Nothing is decided for them."""
+def _answer_problems(purchase: Purchase) -> list[str]:
+    """Why the stored answer must not be trusted. Empty if nothing here speaks against it. Needs no network."""
+    problems = local_problems(purchase.offer, purchase.sent, purchase.delivery)
+    if purchase.delivery_ok is False:
+        problems.append("it failed the checks when it was received")
+    return problems
+
+
+def _saved_answer(purchase: Purchase | None) -> str:
+    """One line about the copy in the buyer's own record."""
+    if purchase is None or purchase.delivery is None:
+        return "no answer is stored on this computer"
+    if _answer_problems(purchase):
+        return "an answer is stored on this computer, but it does not pass the checks"
+    return (f"an answer received earlier is stored on this computer: `buyer result {purchase.order_id} --show`"
+            " shows it without any network")
+
+
+def _options(service: BuyerService, order_id: str, erased: bool = False) -> str:
+    """Where a troubled order stands and what the buyer can do. Nothing is decided for them.
+
+    `erased`: the seller just said that the result is gone, so asking again is pointless.
+    """
     try:
         record, problem = service.load(order_id), None
     except UnusableRecord as error:
         record, problem = None, str(error)
     except BuyerError:
         record, problem = None, NO_RECORD
+    saved = _saved_answer(record) if erased or (record and record.delivery) else None
+    if erased:
+        saved = f"the seller has erased the result and cannot send it again; {saved}"
     try:
         order = service.order(order_id)
         chain_time = service.chain.block_time()
-        advice = advise(order, chain_time, record is not None, order.state == "None" or order.buyer == service.address)
-        if problem:
-            advice.notes.insert(0, problem)
+        yours = order.state == "None" or order.buyer == service.address
+        advice = advise(order, chain_time, record is not None and not erased, yours)
+        advice.notes[:0] = [line for line in (problem, saved) if line]
         return as_text(order_id, order, chain_time, advice)
     except (ChainError, *UNREACHABLE):
         return (f"the state of order {order_id} is unknown: test chain unreachable. Do not assume that it was paid,"
-                f" delivered or refunded; `buyer status {order_id}` shows it later")
+                f" delivered or refunded; `buyer status {order_id}` shows it later"
+                + (f"\n  {saved}" if saved else ""))
 
 
 def _deliver(service: BuyerService, purchase, wait: float) -> None:
     try:
         verdict = service.collect(purchase, wait)
     except (BuyerError, ProtocolError, ConnectionError) as error:
-        typer.echo(f"error: {error}\n{_options(service, purchase.order_id)}", err=True)
+        erased = isinstance(error, ProviderRefused) and error.code == "erased"
+        typer.echo(f"error: {error}\n{_options(service, purchase.order_id, erased)}", err=True)
         raise typer.Exit(1) from None
     receipt = purchase.delivery.receipt
     typer.echo(f"\n--- result ---\n{purchase.delivery.output}\n--------------")
@@ -282,6 +310,74 @@ def buyer_orders(rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home =
     show([{"order": i, "state": service.order(i).state, "amount": service.order(i).amount} for i in service.list_ids()])
 
 
+@buyer.command("result")
+def buyer_result(
+    order_id: str,
+    show_output: Annotated[bool, typer.Option("--show", help="Print the answer itself, too.")] = False,
+    home: Home = BUYER_HOME,
+):
+    """The answer already stored on this computer. Reads one local file; uses no network, not even the chain."""
+    view, code = _stored_result(order_id, show_output, home)
+    typer.echo(_plain_json(view))
+    raise typer.Exit(code)
+
+
+def _stored_result(order_id: str, show_output: bool, home: Path) -> tuple[dict, int]:
+    """Exit codes as for `buyer fetch`: 1 if there is no answer to look at, 3 if it does not pass the checks."""
+    view = {"order": order_id, "record_status": "ok", "result_received": None, "locally_consistent": None,
+            "problems": [], "checks_when_received": None, "chain_verified": False, "usage_reported_by_seller": None,
+            "meaning": None, "notes": []}
+    try:
+        purchase = stored_purchase(home, order_id)
+    except UnusableRecord as error:
+        view.update(record_status="unusable", meaning=str(error))
+        return view, 1
+    if purchase is None:
+        view.update(record_status="missing", meaning="no record of this order in this folder")
+        return view, 1
+    view["result_received"] = purchase.delivery is not None
+    if purchase.delivery is None:
+        view.update(meaning="no answer is stored on this computer",
+                    notes=[f"`buyer status {order_id}` shows whether it can still be fetched from the seller"])
+        return view, 1
+    receipt, problems = purchase.delivery.receipt, local_problems(purchase.offer, purchase.sent, purchase.delivery)
+    view.update(
+        locally_consistent=not problems, problems=problems,
+        checks_when_received={True: "passed", False: "failed", None: "not recorded"}[purchase.delivery_ok],
+    )
+    if _answer_problems(purchase):
+        view.update(meaning="an answer is stored, but it does not pass the checks, so it is not shown")
+        return view, 3
+    view.update(
+        usage_reported_by_seller={"prompt": receipt.promptTokens, "completion": receipt.completionTokens},
+        meaning="an answer is stored, and it is the one the seller signed for this order and request",
+        notes=["the chain was not asked: neither the seller's commitment there nor any payment is verified here;"
+               f" `buyer status {order_id}` asks for the state of the order", NOT_PROOF],
+    )
+    if show_output:
+        view["output"] = purchase.delivery.output
+    else:
+        view["notes"].insert(0, "add --show to print the answer")
+    return view, 0
+
+
+def _plain_json(value) -> str:
+    """JSON in which nothing can steer the terminal or reorder the text, and nothing is lost on the way out."""
+    encoding = sys.stdout.encoding or "utf-8"
+
+    def plain(character: str) -> str:
+        if character == "\n":  # layout; line breaks inside strings are escaped already
+            return character
+        safe = unicodedata.category(character) not in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp")
+        try:
+            character.encode(encoding)
+        except UnicodeEncodeError:
+            safe = False
+        return character if safe else json.dumps(character)[1:-1]
+
+    return "".join(map(plain, json.dumps(value, indent=2, ensure_ascii=False)))
+
+
 @buyer.command("status")
 def buyer_status(order_id: str, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME):
     """One order: amount, state, deadlines and what you can do next. Only reads; asks neither seller nor model."""
@@ -307,7 +403,12 @@ def _status(order_id: str, rpc: str, deployment: Path, home: Path) -> dict:
         "record_status": record_status,
         "local_record": purchase and {
             "payment_noted": purchase.fund_tx is not None, "result_received": purchase.delivery is not None},
+        "local_result": None,
     }
+    if purchase and purchase.delivery:
+        good = not _answer_problems(purchase)
+        view["local_result"] = {"locally_consistent": good, "command": f"buyer result {order_id}{' --show' * good}"}
+        view["notes"].append(_saved_answer(purchase))
     if problem:
         view["notes"].append(problem)
     try:
