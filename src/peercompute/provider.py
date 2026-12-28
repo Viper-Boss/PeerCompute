@@ -50,40 +50,53 @@ class ProviderService:
         self.address = chain.account.address
         self.escrow = chain.deployment.escrow
         self._pausing = threading.Lock()
-        self._paused = store.flag("paused")  # survives a restart
+        # "open", "paused" or, for a moment while resuming, "switching". A pause survives a restart.
+        self._mode = "paused" if store.setting("paused") else "open"
         self._slots = threading.BoundedSemaphore(config.offer.max_concurrency)
 
     # -- pausing ------------------------------------------------------------------------------------
     @property
     def paused(self) -> bool:
-        return self._paused
+        return self._mode == "paused"
 
     @paused.setter
     def paused(self, value: bool) -> None:
-        self.store.set_flag("paused", value)
-        self._paused = value
+        self.store.put("paused", int(value))
+        self._mode = "paused" if value else "open"
 
     def pause(self) -> None:
         with self._pausing:
             self.paused = True
 
     def resume(self) -> None:
-        """Take orders again once every order paid during the pause, but not started, is marked for refund.
+        """Take orders again. One block, C, separates the payments of the pause from those after it.
 
-        The mark is final, so such an order never starts, even if the refund itself has to be retried. If the
-        chain cannot tell which orders are paid, the pause stays. Quotes nobody paid remain valid.
+        Paid in or before C and not started: refunded. Paid after C: a normal order. C is read only once the
+        pause is no longer shown, so whatever was paid while it was shown is refunded, in whatever order the
+        quotes are looked at; and C is read before this returns, so whatever is paid afterwards is valid. In
+        between ("switching") nothing is quoted or started, and only the block of a payment counts.
+
+        The refunds, C and the end of the pause are stored in one step. If anything fails before that, the
+        pause simply goes on; after it, refunds are retried until they succeed, and a marked order never starts.
         """
         with self._pausing:
             if not self.paused:
                 return
             try:
-                for order_id in self.store.quoted_ids():
+                for order_id in self.store.quoted_ids():  # the slow part, still paused
                     if self.chain.order(order_id).state == "Funded":
                         self._give_back(order_id, "quoted")
+                self._mode = "switching"
+                block = self.chain.height()
+                refunds = self.store.end_pause(block, self.chain.paid_until(block))
             except Exception as error:
+                self._mode = "paused"
                 log.warning("still paused: cannot check paid orders: %s", type(error).__name__)
                 raise Refused(503, "still_paused", "cannot check paid orders on the test chain; retry") from None
-            self.paused = False
+            self._mode = "open"
+            log.info("taking orders again, for payments after block %s", block)
+            for order_id in refunds:
+                self._try_refund(order_id)
 
     # -- quoting ------------------------------------------------------------------------------------
     def info(self) -> dict:
@@ -105,6 +118,8 @@ class ProviderService:
     def quote(self, buyer: str) -> Offer:
         if self.paused:
             raise Refused(503, "paused", "provider is not accepting orders")
+        if self._mode == "switching":
+            raise Refused(503, "busy", "provider is just resuming; retry")
         if buyer == self.address:
             raise Refused(400, "bad_buyer", "buyer and seller must differ")
         if len(self.store.open_orders()) >= MAX_OPEN_ORDERS:
@@ -161,6 +176,8 @@ class ProviderService:
         if self.paused or offer.terms != self.config.terms:
             self._give_back(order_id, "quoted")
             raise Refused(503, "refunded", "provider stopped accepting work; the order is being refunded")
+        if self._mode == "switching":
+            raise Refused(503, "busy", "provider is just resuming; retry")
         if not self._slots.acquire(blocking=False):
             raise Refused(503, "busy", "all slots are in use; retry before the delivery deadline")
         try:
@@ -255,10 +272,13 @@ class ProviderService:
     def _give_back(self, order_id: str, state: str) -> None:
         # Only refund what is still in the state we decided on; another request may have started it.
         if self.store.move(order_id, state, "failed"):
-            try:
-                self._refund_failed(order_id)
-            except (ChainError, OSError) as error:
-                log.warning("refund pending order=%s error=%s", order_id, error)
+            self._try_refund(order_id)
+
+    def _try_refund(self, order_id: str) -> None:
+        try:
+            self._refund_failed(order_id)
+        except (ChainError, OSError) as error:
+            log.warning("refund pending order=%s error=%s", order_id, error)
 
     def _refund_failed(self, order_id: str) -> None:
         if self.chain.order(order_id).state == "Funded":
@@ -276,11 +296,14 @@ class ProviderService:
         for row in self.store.open_orders():
             order_id, state = row["id"], row["state"]
             try:
-                if state == "quoted" and (self.paused or now > row["forget_after"]):
+                expired = now > row["forget_after"]
+                if state == "quoted" and (self.paused or expired):
                     if self.chain.order(order_id).state == "Funded":
+                        # Ask again: the pause may have ended, and the order been paid, since the first look.
                         # Loses to a request that starts the order at the same moment, and vice versa.
-                        self._give_back(order_id, "quoted")
-                    elif now > row["forget_after"]:
+                        if self.paused or expired:
+                            self._give_back(order_id, "quoted")
+                    elif expired:
                         self.store.forget_quote(order_id)
                 elif state == "failed":
                     self._refund_failed(order_id)
@@ -425,6 +448,7 @@ def admin_app(service: ProviderService, token: str) -> FastAPI:
     def status():
         return {
             "paused": service.paused,
+            "resumed_after_block": service.store.setting("resumed_after_block"),
             "seller": service.address,
             "balance": str(service.chain.balance(service.address)),
             "orders": service.store.counts(),

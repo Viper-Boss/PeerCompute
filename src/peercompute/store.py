@@ -45,7 +45,7 @@ class Store:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA secure_delete=ON")
         self._db.execute(SCHEMA)
-        self._db.execute("CREATE TABLE IF NOT EXISTS flags (name TEXT PRIMARY KEY)")
+        self._db.execute("CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value INTEGER NOT NULL)")
         self._lock = threading.Lock()
         columns = {row["name"] for row in self._all("PRAGMA table_info(orders)")}
         for added_in_0_1_1 in {"result_ttl", "erase_after"} - columns:
@@ -68,11 +68,29 @@ class Store:
         with self._lock:
             return self._db.execute(sql, args).fetchall()
 
-    def flag(self, name: str) -> bool:
-        return bool(self._all("SELECT 1 FROM flags WHERE name=?", name))
+    def setting(self, name: str) -> int | None:
+        rows = self._all("SELECT value FROM settings WHERE name=?", name)
+        return rows[0]["value"] if rows else None
 
-    def set_flag(self, name: str, on: bool) -> None:
-        self._run("INSERT OR IGNORE INTO flags VALUES (?)" if on else "DELETE FROM flags WHERE name=?", name)
+    def put(self, name: str, value: int) -> None:
+        self._run("INSERT OR REPLACE INTO settings VALUES (?,?)", name, value)
+
+    def end_pause(self, block: int, paid: set[str]) -> list[str]:
+        """All or nothing: orders in `paid` that have not started will be refunded, and the pause is over."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                quoted = [r["id"] for r in self._db.execute("SELECT id FROM orders WHERE state='quoted'")]
+                failed = [order_id for order_id in quoted if order_id in paid]
+                self._db.executemany("UPDATE orders SET state='failed' WHERE id=?", [(i,) for i in failed])
+                self._db.executemany(
+                    "INSERT OR REPLACE INTO settings VALUES (?,?)", [("resumed_after_block", block), ("paused", 0)]
+                )
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+        return failed
 
     def add_quote(self, order_id: str, offer: str, forget_after: int, result_ttl: int) -> None:
         self._run(

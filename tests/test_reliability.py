@@ -18,6 +18,7 @@ from peercompute.backends import Generation
 from peercompute.buyer import BuyerError, BuyerService, ProviderRefused
 from peercompute.chain import Chain, ChainError
 from peercompute.local import LockedError
+from peercompute.protocol import digest
 from peercompute.provider import Refused, admin_app
 from peercompute.store import Store
 
@@ -488,6 +489,220 @@ def test_quick_resume_does_not_forget_paid_orders(world, admin, paid):
     world.provider.sweep()
     assert world.buyer.collect(later).ok
     ended(world, later, "Delivered", LOCKED, 1)
+
+
+class Barrier:
+    """Holds one call made by another thread, before or after it does its work, until told to go on."""
+
+    def __init__(self, monkeypatch, owner, name, holds=lambda *_: True, after=True):
+        self.reached, self.go_on, self.value = threading.Event(), threading.Event(), None
+        real = getattr(owner, name)
+
+        def held(*args, **kwargs):
+            if self.reached.is_set() or not holds(*args):
+                return real(*args, **kwargs)
+            self.value = real(*args, **kwargs) if after else None
+            self.reached.set()
+            assert self.go_on.wait(30)
+            return self.value if after else real(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, held)
+
+
+def in_background(action):
+    results = []
+
+    def run():
+        try:
+            results.append(action())
+        except Exception as error:
+            results.append(error)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+
+    def finish():
+        thread.join(30)
+        assert results, "still running"
+        return results[0]
+
+    return finish
+
+
+@pytest.mark.parametrize("target", [0, 1])
+@pytest.mark.parametrize("swapped", [False, True])
+def test_payment_after_its_check_but_before_the_end_of_the_pause(world, admin, monkeypatch, target, swapped):
+    """The order was read as unpaid, is paid while the pause is still shown, and only then is that reading used."""
+    offers = {digest(o.quote, world.deployment.escrow): o
+              for o in (world.buyer.request_offer(URL, PRICE) for _ in range(2))}
+    admin("/pause")
+    ids = world.provider.store.quoted_ids()
+    if swapped:
+        ids.reverse()
+        monkeypatch.setattr(world.provider.store, "quoted_ids", lambda: ids)
+    check = Barrier(monkeypatch, world.provider.chain, "order", holds=lambda i: i == ids[target])
+    resumed = in_background(lambda: admin("/resume").json())
+    assert check.reached.wait(10) and check.value.state == "None"
+    purchase = world.buyer.fund(URL, offers[ids[target]], "hello", 32)
+    assert world.chain.order(purchase.order_id).state == "Funded"
+    assert world.provider.paused and world.http.get("/v0/info").json()["accepting"] is False
+    check.go_on.set()
+    assert resumed() == {"paused": False} and not world.provider.paused
+    world.provider.sweep()
+    ended(world, purchase, "Refunded", UNPAID, 0)
+    later = world.buyer.fund(URL, offers[ids[1 - target]], "hello", 32)
+    world.provider.sweep()
+    assert world.buyer.collect(later).ok
+    ended(world, later, "Delivered", LOCKED, 1)
+
+
+def pay_two(world):
+    """Two unpaid quotes; returns a function that pays the n-th."""
+    offers = [world.buyer.request_offer(URL, PRICE) for _ in range(2)]
+    return lambda n: world.buyer.fund(URL, offers[n], "hello", 32)
+
+
+@pytest.mark.parametrize("first", [0, 1])
+def test_one_block_separates_refunded_from_valid_payments(world, admin, monkeypatch, first):
+    """Both are paid while the provider is switching: one before the block is read, one before it is used."""
+    pay = pay_two(world)
+    admin("/pause")
+    before_block = Barrier(monkeypatch, world.provider.chain, "height", after=False)
+    before_query = Barrier(monkeypatch, world.provider.chain, "paid_until", after=False)
+    resumed = in_background(lambda: admin("/resume").json())
+    assert before_block.reached.wait(10)
+    assert not world.provider.paused
+    early = pay(first)
+    before_block.go_on.set()
+    assert before_query.reached.wait(10)
+    late = pay(1 - first)
+    for purchase in (early, late):  # neither may start before the decision
+        with pytest.raises(Refused, match="just resuming") as refused:
+            world.provider.infer(purchase.sent)
+        assert refused.value.code == "busy"
+    with pytest.raises(ProviderRefused, match="just resuming"):
+        world.buyer.request_offer(URL, PRICE)
+    world.provider.sweep()
+    before_query.go_on.set()
+    assert resumed() == {"paused": False}
+    world.provider.sweep()
+
+    block = world.provider.store.setting("resumed_after_block")
+    receipt = world.chain.w3.eth.get_transaction_receipt
+    assert receipt(early.fund_tx)["blockNumber"] <= block < receipt(late.fund_tx)["blockNumber"]
+    ended(world, early, "Refunded", LOCKED, 0)  # what is still locked belongs to the other order
+    assert world.buyer.collect(late).ok
+    ended(world, late, "Delivered", LOCKED, 1)
+
+
+@pytest.mark.parametrize("side", ["before", "after"])
+def test_payments_in_one_block_are_treated_alike(world, admin, monkeypatch, side):
+    from eth_account import Account
+
+    from peercompute import devchain
+
+    other = Account.create()
+    devchain.faucet(world.rpc, world.deployment, other.address, START)
+    second = BuyerService(Chain(world.rpc, world.deployment, other), world.tmp / "other", client=world.http)
+    offers = [(b, b.request_offer(URL, PRICE)) for b in (world.buyer, second)]
+    for buyer, _ in offers:
+        buyer.chain.approve(PRICE)
+    admin("/pause")
+    hold = Barrier(monkeypatch, world.provider.chain, "height", after=side == "after")
+    resumed = in_background(lambda: admin("/resume").json())
+    assert hold.reached.wait(10)
+
+    rpc = world.chain.w3.provider.make_request
+    rpc("evm_setAutomine", [False])
+    rpc("evm_setIntervalMining", [0])
+    payments = [in_background(lambda b=b, o=o: b.fund(URL, o, "hello", 32)) for b, o in offers]
+    stop_at = time.monotonic() + 10
+    while int(rpc("txpool_status", [])["result"]["pending"], 16) < 2:
+        assert time.monotonic() < stop_at
+        time.sleep(0.02)
+    rpc("evm_mine", [])
+    rpc("evm_setAutomine", [True])
+    rpc("evm_setIntervalMining", [1])
+    purchases = [finish() for finish in payments]
+    blocks = {world.chain.w3.eth.get_transaction_receipt(p.fund_tx)["blockNumber"] for p in purchases}
+    assert len(blocks) == 1
+
+    hold.go_on.set()
+    resumed()
+    world.provider.sweep()
+    states = {world.chain.order(p.order_id).state for p in purchases}
+    if side == "before":
+        assert states == {"Refunded"} and world.backend.calls == 0
+        assert world.chain.balance(world.deployment.escrow) == 0
+    else:
+        assert states == {"Funded"}
+        assert world.buyer.collect(purchases[0]).ok and second.collect(purchases[1]).ok
+        assert world.backend.calls == 2 and world.chain.balance(world.deployment.escrow) == 2 * PRICE
+
+
+@pytest.mark.parametrize("crash", ["before the decision is stored", "before the refund"])
+def test_crash_while_resuming(world, admin, monkeypatch, crash):
+    pay = pay_two(world)
+    admin("/pause")
+    hold = Barrier(monkeypatch, world.provider.chain, "height", after=False)
+    resumed = in_background(world.provider.resume)
+    assert hold.reached.wait(10)
+    early = pay(0)
+    with monkeypatch.context() as patch:
+        if crash == "before the refund":
+            patch.setattr(world.provider.chain, "close", unavailable)
+        else:
+            patch.setattr(world.provider.store, "end_pause", unavailable)
+        hold.go_on.set()
+        failure = resumed()
+        assert (failure is None) == (crash == "before the refund")
+    ended(world, early, "Funded", LOCKED, 0)
+    sent = world.chain.w3.eth.get_transaction_count
+    before = sent(world.seller)
+
+    world.restart()
+    assert world.provider.paused == (crash == "before the decision is stored")
+    for _ in range(2):
+        assert admin("/resume").status_code == 200
+        world.provider.sweep()
+    world.restart().sweep()
+    assert sent(world.seller) - before == 1, "refunded exactly once"
+    ended(world, early, "Refunded", UNPAID, 0)
+    late = pay(1)
+    world.provider.sweep()
+    assert world.buyer.collect(late).ok
+    ended(world, late, "Delivered", LOCKED, 1)
+
+
+@pytest.mark.parametrize("outage", ["height", "paid_until"])
+def test_outage_while_switching_keeps_the_pause(world, admin, monkeypatch, outage):
+    purchase = pay_two(world)(0)
+    admin("/pause")
+    with monkeypatch.context() as patch:
+        patch.setattr(world.provider.chain, "close", unavailable)
+        patch.setattr(world.provider.chain, outage, unavailable)
+        assert admin("/resume").json()["error"] == "still_paused"
+        assert world.provider.paused and world.http.get("/v0/info").json()["accepting"] is False
+    assert world.provider.store.setting("resumed_after_block") is None
+    ended(world, purchase, "Funded", LOCKED, 0)
+    assert admin("/resume").status_code == 200
+    world.provider.sweep()
+    ended(world, purchase, "Refunded", UNPAID, 0)
+
+
+def test_sweep_begun_in_a_pause_spares_a_payment_made_after_it(world, admin, monkeypatch):
+    offer = world.buyer.request_offer(URL, PRICE)
+    admin("/pause")
+    hold = Barrier(monkeypatch, world.provider.chain, "order", after=False)
+    swept = in_background(world.provider.sweep)
+    assert hold.reached.wait(10)
+    assert admin("/resume").status_code == 200
+    purchase = world.buyer.fund(URL, offer, "hello", 32)
+    hold.go_on.set()
+    swept()
+    ended(world, purchase, "Funded", LOCKED, 0)
+    assert world.buyer.collect(purchase).ok
+    ended(world, purchase, "Delivered", LOCKED, 1)
 
 
 def test_resume_needs_the_chain_and_survives_a_restart(world, admin, monkeypatch):

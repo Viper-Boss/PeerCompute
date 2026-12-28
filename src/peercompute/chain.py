@@ -147,6 +147,16 @@ class Chain:
     def fund(self, quote: Quote, signature: str) -> str:
         return self._send(self.escrow.functions.fund(tuple(quote.model_dump().values()), signature))
 
+    def height(self) -> int:
+        return self.w3.eth.block_number
+
+    def paid_until(self, block: int) -> set[str]:
+        """Orders of this seller paid in or before `block`, from one query, so all are judged by the same moment."""
+        logs = self.escrow.events.Funded.get_logs(
+            argument_filters={"seller": self.account.address}, from_block=0, to_block=block
+        )
+        return {"0x" + bytes(entry["args"]["orderId"]).hex() for entry in logs}
+
     def find_fund_tx(self, order_id: str) -> str | None:
         """The payment of an order, in case this buyer stopped before writing it down."""
         logs = self.escrow.events.Funded.get_logs(argument_filters={"orderId": order_id}, from_block=0)
