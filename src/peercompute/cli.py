@@ -720,6 +720,43 @@ def _asker(chain: MarketChain, home: Path = BUYER_HOME) -> BuyerService:
     return BuyerService(chain, home, client=httpx.Client(timeout=30, follow_redirects=False, trust_env=False))
 
 
+@market.command("compare")
+def market_compare(
+    model: str = "",
+    max_price: Annotated[int | None, typer.Option(min=0, help="Base units of test mUSD.")] = None,
+    probe: Annotated[bool, typer.Option("--probe", help="Ask listed local providers for current load.")] = False,
+    demo: Annotated[bool, typer.Option("--demo", help="Use only synthetic examples without a chain.")] = False,
+    html: Annotated[Path | None, typer.Option(help="Save a new, offline .html file.")] = None,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT,
+):
+    """Compare listings and seller histories. No keys, quotes, reservations or payments."""
+    from . import comparison
+
+    if html and html.suffix.lower() != ".html":
+        raise typer.BadParameter("the output must be an .html file")
+    if demo:
+        if probe:
+            raise typer.BadParameter("demo and probe cannot be combined")
+        result = comparison.demo()
+        result["rows"] = [r for r in result["rows"] if model.casefold() in r["model"].casefold()
+                          and (max_price is None or r["price"] <= max_price)]
+    else:
+        chain = _market(rpc, deployment)
+        service = _asker(chain) if probe else None
+        try:
+            result = comparison.compare(chain, service, model=model, max_price=max_price)
+        finally:
+            if service:
+                service.http.close()
+    if html is None:
+        typer.echo(_plain_json(result))
+    else:
+        page = comparison.render(result)
+        with html.open("x", encoding="utf-8", newline="\n") as file:
+            file.write(page)
+        typer.echo("Offline report saved. No funds were moved.")
+
+
 @market.command("quote")
 def market_quote(listing: str, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
     """What an order would cost whom. An estimate: it signs nothing, pays nothing and takes no place."""

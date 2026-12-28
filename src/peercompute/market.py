@@ -62,14 +62,15 @@ class Entry:
         return f"{self.seller}/{self.listing.name}"
 
 
-def read_board(chain: MarketChain) -> tuple[list[Entry], int]:
+def read_board(chain: MarketChain, *, block: int | None = None) -> tuple[list[Entry], int]:
     """The current entry of every service, whatever its state, and how many older revisions were replaced.
 
     A replaced revision never comes back: if the newest one is unusable or withdrawn, so is the service.
     """
-    now, latest, seen = chain.block_time(), {}, set()
+    last = chain.height() if block is None else block
+    now, latest, seen = chain.w3.eth.get_block(last)["timestamp"], {}, set()
     events = chain.board.events
-    for log in chain.logs(chain.height(), events.Listed, events.Withdrawn):
+    for log in chain.logs(last, events.Listed, events.Withdrawn):
         args = log["args"]
         key, revision = (args["seller"], bytes(args["serviceId"])), args["revision"]
         seen.add((*key, revision))
