@@ -139,7 +139,7 @@ AdminPort = Annotated[int, typer.Option("--admin-port")]
 
 @provider.command("status")
 def provider_status(admin_port: AdminPort = 8701, home: Home = SELLER_HOME):
-    """Balance, order counts and whether orders are accepted."""
+    """Balance, orders, capacity in use, and why no quotes are given if so."""
     _admin("GET", "/status", admin_port, home)
 
 

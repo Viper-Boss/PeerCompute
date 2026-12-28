@@ -154,7 +154,7 @@ def test_two_requests_past_every_check_still_run_once(world):
 
 def test_concurrency_limit(world):
     one, two = world.buy(), world.buy()
-    assert world.provider._slots.acquire(blocking=False)
+    assert world.provider._slots.acquire()
     reply = world.http.post("/v0/inference", json=one.sent.model_dump())
     assert (reply.status_code, reply.json()["error"]) == (503, "busy")
     world.provider._slots.release()

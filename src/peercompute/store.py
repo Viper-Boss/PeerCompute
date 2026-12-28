@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS orders (
 # the pause is stored, neither can happen until `end_pause` has decided which orders are refunded.
 NOT_PAUSED = "NOT EXISTS (SELECT 1 FROM settings WHERE name='paused' AND value<>0)"
 
+FINISHED = ("closed", "refunded")
+OPEN = "state NOT IN ('closed', 'refunded')"
+
 
 class Store:
     """Belongs to one running provider at a time. Opening it recovers from a crash, which means giving up on
@@ -56,6 +59,8 @@ class Store:
                 "INSERT OR IGNORE INTO settings"
                 " SELECT 'paused', EXISTS (SELECT 1 FROM flags WHERE name='paused')"
             )
+        # Holds open orders only, so counting them reads neither their contents nor finished orders.
+        self._db.execute(f"CREATE INDEX IF NOT EXISTS open_orders ON orders (state) WHERE {OPEN}")
         self._lock = threading.Lock()
         columns = {row["name"] for row in self._all("PRAGMA table_info(orders)")}
         for added_in_0_1_1 in {"result_ttl", "erase_after"} - columns:
@@ -102,12 +107,23 @@ class Store:
                 raise
         return failed
 
-    def add_quote(self, order_id: str, offer: str, forget_after: int, result_ttl: int) -> bool:
-        """False if a pause came first; then the quote must not be handed out."""
-        return 1 == self._run(
-            f"INSERT INTO orders (id, offer, forget_after, result_ttl) SELECT ?,?,?,? WHERE {NOT_PAUSED}",
-            order_id, offer, forget_after, result_ttl,
-        )
+    def add_quote(self, order_id: str, offer: str, forget_after: int, result_ttl: int, limit: int) -> str | None:
+        """None if stored. Otherwise "paused" or "full", and the quote must not be handed out.
+
+        One statement decides, so neither a pause nor another quote can come between the check and the write.
+        """
+        with self._lock:
+            stored = self._db.execute(
+                "INSERT INTO orders (id, offer, forget_after, result_ttl) SELECT ?,?,?,?"
+                f" WHERE {NOT_PAUSED} AND (SELECT COUNT(*) FROM orders WHERE {OPEN}) < ?",
+                (order_id, offer, forget_after, result_ttl, limit),
+            ).rowcount
+            if stored:
+                return None
+            return "full" if self._db.execute(f"SELECT {NOT_PAUSED}").fetchone()[0] else "paused"
+
+    def open_count(self) -> int:
+        return self._all(f"SELECT COUNT(*) n FROM orders WHERE {OPEN}")[0]["n"]
 
     def get(self, order_id: str) -> sqlite3.Row | None:
         rows = self._all("SELECT * FROM orders WHERE id=?", order_id)
@@ -141,7 +157,7 @@ class Store:
         self._run("UPDATE orders SET state='closed', erase_after=? WHERE id=? AND state='done'", erase_after, order_id)
 
     def open_orders(self) -> list[sqlite3.Row]:
-        return self._all("SELECT * FROM orders WHERE state NOT IN ('closed', 'refunded')")
+        return self._all(f"SELECT * FROM orders WHERE {OPEN}")
 
     def quoted_ids(self) -> list[str]:
         return [row["id"] for row in self._all("SELECT id FROM orders WHERE state='quoted'")]

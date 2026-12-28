@@ -30,18 +30,41 @@ from .protocol import (
     salted_digest,
     sign,
 )
-from .store import Store
+from .store import FINISHED, Store
 
 log = logging.getLogger("peercompute.provider")
-MAX_OPEN_ORDERS = 1000
 FETCH_MAX_AGE = 120
 CHAIN_MARGIN = 10  # seconds kept free for the delivery transaction
+WHY_NO_QUOTES = {
+    "paused": "paused by the owner; `provider resume` takes orders again",
+    "resuming": "the pause is just ending; this takes a moment",
+    "full": "as many open orders as max_open_orders allows; places become free when unpaid quotes expire"
+            " and when orders are settled, rejected or refunded",
+}
 
 
 class Refused(Exception):
     def __init__(self, status: int, code: str, message: str):
         super().__init__(message)
         self.status, self.code, self.message = status, code, message
+
+
+class Slots:
+    """Inferences allowed at the same time. Like a semaphore, but it can say how many are in use."""
+
+    def __init__(self, limit: int):
+        self.limit, self.used, self._lock = limit, 0, threading.Lock()
+
+    def acquire(self) -> bool:
+        with self._lock:
+            if self.used >= self.limit:
+                return False
+            self.used += 1
+            return True
+
+    def release(self) -> None:
+        with self._lock:
+            self.used -= 1
 
 
 class ProviderService:
@@ -52,7 +75,7 @@ class ProviderService:
         self._pausing = threading.Lock()
         # "open", "paused" or, for a moment while resuming, "switching". A pause survives a restart.
         self._mode = "paused" if store.setting("paused") else "open"
-        self._slots = threading.BoundedSemaphore(config.offer.max_concurrency)
+        self._slots = Slots(config.offer.max_concurrency)
 
     # -- pausing ------------------------------------------------------------------------------------
     @property
@@ -122,9 +145,9 @@ class ProviderService:
             raise Refused(503, "busy", "provider is just resuming; retry")
         if buyer == self.address:
             raise Refused(400, "bad_buyer", "buyer and seller must differ")
-        if len(self.store.open_orders()) >= MAX_OPEN_ORDERS:
-            raise Refused(503, "busy", "too many open quotes")
-        cfg = self.config.offer
+        cfg, full = self.config.offer, Refused(503, "busy", "too many open orders; try again later")
+        if self.store.open_count() >= cfg.max_open_orders:  # spares the signature; `add_quote` decides
+            raise full
         quote = Quote(
             buyer=buyer,
             seller=self.address,
@@ -145,12 +168,45 @@ class ProviderService:
             signature=sign(quote, self.escrow, self.chain.account),
         )
         order_id = digest(quote, self.escrow)
-        if not self.store.add_quote(
-            order_id, offer.model_dump_json(), quote.expiresAt + quote.deliveryWindow, cfg.result_ttl
-        ):
+        refusal = self.store.add_quote(
+            order_id, offer.model_dump_json(), quote.expiresAt + quote.deliveryWindow, cfg.result_ttl,
+            cfg.max_open_orders,
+        )
+        if refusal == "full":
+            raise full
+        if refusal:
             raise Refused(503, "paused", "provider is not accepting orders")
         log.info("quoted order=%s", order_id)
         return offer
+
+    def status(self) -> dict:
+        """For the owner only."""
+        offer, orders, slots, mode = self.config.offer, self.store.counts(), self._slots.used, self._mode
+        used = sum(number for state, number in orders.items() if state not in FINISHED)
+        reason = {"paused": "paused", "switching": "resuming"}.get(mode)
+        if reason is None and used >= offer.max_open_orders:
+            reason = "full"
+        return {
+            "paused": mode == "paused",
+            "quotes": {"open": reason is None, "reason": reason, "explanation": reason and WHY_NO_QUOTES[reason]},
+            "capacity": {
+                "open_orders": {
+                    "limit": offer.max_open_orders,
+                    "used": used,
+                    "free": max(0, offer.max_open_orders - used),  # the limit may have been lowered
+                },
+                "inference": {
+                    "limit": self._slots.limit,
+                    "used": slots,
+                    "free": self._slots.limit - slots,
+                    "timeout_seconds": offer.inference_timeout,
+                },
+            },
+            "resumed_after_block": self.store.setting("resumed_after_block"),
+            "seller": self.address,
+            "balance": str(self.chain.balance(self.address)),
+            "orders": orders,
+        }
 
     # -- inference ----------------------------------------------------------------------------------
     def infer(self, sent: SignedInference) -> Delivery:
@@ -175,7 +231,7 @@ class ProviderService:
 
         self._check_funding(order_id, offer.quote)
         self._require_open(order_id, offer)
-        if not self._slots.acquire(blocking=False):
+        if not self._slots.acquire():
             raise Refused(503, "busy", "all slots are in use; retry before the delivery deadline")
         try:
             if self.store.start(order_id, request_digest):
@@ -454,13 +510,7 @@ def admin_app(service: ProviderService, token: str) -> FastAPI:
 
     @app.get("/status", dependencies=[Depends(authorize)])
     def status():
-        return {
-            "paused": service.paused,
-            "resumed_after_block": service.store.setting("resumed_after_block"),
-            "seller": service.address,
-            "balance": str(service.chain.balance(service.address)),
-            "orders": service.store.counts(),
-        }
+        return service.status()
 
     @app.post("/pause", dependencies=[Depends(authorize)])
     def pause():
