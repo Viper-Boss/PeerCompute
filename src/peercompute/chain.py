@@ -1,6 +1,7 @@
 """Access to the local test chain. Every other chain is refused."""
 
 import json
+import re
 import threading
 import time
 from dataclasses import asdict, dataclass
@@ -75,7 +76,7 @@ def explain(error: Exception) -> str:
     for selector, name in _ERRORS.items():
         if selector in text:
             return name
-    return text[:300]
+    return re.sub(r"\S*://\S*", "(url)", text)[:300]
 
 
 def connect(rpc_url: str) -> Web3:

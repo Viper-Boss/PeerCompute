@@ -14,6 +14,7 @@ import httpx
 import typer
 import uvicorn
 from requests import RequestException
+from web3.exceptions import Web3Exception
 
 from . import devchain
 from .advice import advise, as_text, deadline_view, deadlines, moment, passed
@@ -525,7 +526,7 @@ def main() -> None:
         stream.reconfigure(errors="replace")  # a console that lacks a character must not fail a paid order
     try:
         app()
-    except RequestException as error:  # its message may quote the RPC url
+    except (RequestException, Web3Exception) as error:  # the message may quote the RPC url
         typer.echo(f"error: test chain unreachable: {type(error).__name__}", err=True)
         raise SystemExit(1) from None
     except (BuyerError, ChainError, ProtocolError, LockedError, httpx.HTTPError, ValueError, OSError) as error:

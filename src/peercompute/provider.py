@@ -10,7 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from .backends import Backend, BackendError
-from .chain import Chain, ChainError, Order
+from .chain import UNREACHABLE, Chain, ChainError, Order
 from .config import ProviderConfig
 from .protocol import (
     CHAIN_ID,
@@ -51,6 +51,11 @@ class Refused(Exception):
     def __init__(self, status: int, code: str, message: str):
         super().__init__(message)
         self.status, self.code, self.message = status, code, message
+
+
+def _why(error: Exception) -> str:
+    """For the log. Errors that are not our own may quote the RPC url, which can contain an access key."""
+    return str(error) if isinstance(error, ChainError | Refused) else type(error).__name__
 
 
 class Slots:
@@ -311,11 +316,11 @@ class ProviderService:
         if delivery.deliver_tx is None:
             try:
                 tx = self.chain.deliver(order_id, delivery.receipt.outputDigest)
-            except (ChainError, OSError) as error:
+            except (ChainError, *UNREACHABLE) as error:
                 # A concurrent caller, or this process before a crash, may have committed it already.
                 if self.chain.order(order_id).output_digest == delivery.receipt.outputDigest:
                     return delivery
-                log.warning("delivery not committed order=%s error=%s", order_id, error)
+                log.warning("delivery not committed order=%s error=%s", order_id, _why(error))
                 raise Refused(503, "chain_unavailable", "result is ready but not committed; retry") from None
             delivery = delivery.model_copy(update={"deliver_tx": tx})
             self.store.set_delivery(order_id, delivery.model_dump_json())
@@ -350,13 +355,25 @@ class ProviderService:
     def _try_refund(self, order_id: str) -> None:
         try:
             self._refund_failed(order_id)
-        except (ChainError, OSError) as error:
-            log.warning("refund pending order=%s error=%s", order_id, error)
+        except Exception as error:  # already marked as failed, so the sweeper tries again
+            log.warning("refund pending order=%s error=%s", order_id, _why(error))
 
     def _refund_failed(self, order_id: str) -> None:
-        if self.chain.order(order_id).state == "Funded":
+        """Done only when the chain says so. Every failed order was paid; one the chain does not know stays open."""
+        state = self.chain.order(order_id).state
+        if state == "Funded":
             log.info("refunded order=%s tx=%s", order_id, self.chain.close("refund", order_id))
+        elif state == "None":
+            return self._keep(order_id)
+        elif state != "Refunded":
+            # A delivery believed lost was mined after all: collect or close it like any other.
+            self.store.move(order_id, "failed", "done")
+            return
         self.store.move(order_id, "failed", "refunded")
+
+    @staticmethod
+    def _keep(order_id: str) -> None:
+        log.warning("kept: this order was paid, but the connected chain does not know it order=%s", order_id)
 
     # -- housekeeping -------------------------------------------------------------------------------
     def sweep(self) -> None:
@@ -380,14 +397,16 @@ class ProviderService:
                         self._commit(order_id)
                     elif order.state in ("Funded", "Refunded"):
                         self._give_back(order_id, "done")
+                    elif order.state == "None":
+                        self._keep(order_id)
                     elif order.state == "Delivered" and now <= order.review_by:
                         pass  # the buyer may still fetch the result and decide
                     else:
                         if order.state == "Delivered":
                             log.info("claimed order=%s tx=%s", order_id, self.chain.close("claim", order_id))
                         self.store.close_order(order_id, self._erase_after(row, order))
-            except (ChainError, Refused, OSError) as error:
-                log.warning("sweep will retry order=%s error=%s", order_id, error)
+            except Exception as error:  # whatever it is, the other orders must not wait for this one
+                log.warning("sweep will retry order=%s error=%s", order_id, _why(error))
         self.store.erase_outputs(now, self.config.offer.result_ttl)
 
     def _notice_payments(self) -> None:
@@ -398,9 +417,9 @@ class ProviderService:
             if first <= last:
                 self.store.note_payments(self.chain.payments(first, last))
                 self._payments_seen = last
-        except (ChainError, OSError) as error:
+        except Exception as error:
             # Not lost: the next sweep starts at the same block, and at `pay_by` each quote is looked up anyway.
-            log.warning("cannot read payments, will retry: %s", type(error).__name__)
+            log.warning("cannot read payments, will retry: %s", _why(error))
 
     def _settle_quote(self, order_id: str, row, now: int) -> None:
         """An order nobody has started, once `Store.due` picks it. Without a known payment that is after `pay_by`,
@@ -408,7 +427,7 @@ class ProviderService:
         order = self.chain.order(order_id)
         if order.state == "None":
             if row["deliver_by"] is not None:
-                log.warning("kept: its payment was seen, but this chain does not know it order=%s", order_id)
+                self._keep(order_id)
             else:
                 self.store.forget_quote(order_id)
         elif order.state != "Funded" or now > order.deliver_by or self.paused:
@@ -420,8 +439,7 @@ class ProviderService:
 
     def _erase_after(self, row, order: Order) -> int:
         """Through the review window, and for the promised time since the result went on chain."""
-        # A replaced test chain does not know the order; then only the time of completion is left to go by.
-        committed = order.review_by - order.review_window if order.review_by else row["completed_at"]
+        committed = order.review_by - order.review_window
         promised = row["result_ttl"] or self.config.offer.result_ttl
         return max(order.review_by, committed + promised)
 
@@ -492,9 +510,11 @@ def _new_app() -> FastAPI:
     def refused(_, error: Refused):
         return JSONResponse({"error": error.code, "message": error.message}, error.status)
 
-    @app.exception_handler(ChainError)
-    def chain_down(_, error: ChainError):
+    def chain_down(_, error: Exception):  # never shows the error, which may quote the RPC url
         return JSONResponse({"error": "chain_unavailable", "message": "test chain unavailable"}, 503)
+
+    for kind in (ChainError, *UNREACHABLE):
+        app.add_exception_handler(kind, chain_down)
 
     @app.exception_handler(RequestValidationError)
     def invalid(_, error: RequestValidationError):

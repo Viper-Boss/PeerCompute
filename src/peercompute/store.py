@@ -211,8 +211,9 @@ class Store:
             now,
         )
 
-    def forget_quote(self, order_id: str) -> None:
-        self._run("DELETE FROM orders WHERE id=? AND state='quoted'", order_id)
+    def forget_quote(self, order_id: str) -> bool:
+        """Only if no payment is known by now; another sweep may have noted one since the caller looked."""
+        return 1 == self._run("DELETE FROM orders WHERE id=? AND state='quoted' AND deliver_by IS NULL", order_id)
 
     def counts(self) -> dict[str, int]:
         return {r["state"]: r["n"] for r in self._all("SELECT state, COUNT(*) n FROM orders GROUP BY state")}
