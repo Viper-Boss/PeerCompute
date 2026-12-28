@@ -5,19 +5,20 @@ import logging
 import sys
 import threading
 import time
-from datetime import datetime
 from pathlib import Path
 from typing import Annotated
 
 import httpx
 import typer
 import uvicorn
+from requests import RequestException
 
 from . import devchain
-from .buyer import BuyerError, BuyerService
-from .chain import Chain, ChainError, Deployment
+from .advice import TIMING, advise, as_text, deadline_view, deadlines, moment, passed
+from .buyer import BuyerError, BuyerService, DamagedRecord, stored_purchase
+from .chain import UNREACHABLE, Chain, ChainError, Deployment, Order
 from .config import ProviderConfig, sha256_file
-from .local import LockedError, load_or_create_key, load_or_create_token
+from .local import LockedError, existing_address, load_or_create_key, load_or_create_token
 from .procs import interrupt_on_termination
 from .protocol import NOT_PROOF, ProtocolError
 from .provider import ProviderService, admin_app, public_app
@@ -176,26 +177,10 @@ def _options(service: BuyerService, order_id: str) -> str:
     """Where a troubled order stands and what the buyer can do. Nothing is decided for them."""
     try:
         order = service.order(order_id)
-    except (ChainError, OSError):
-        return f"the state of order {order_id} is unknown: test chain unreachable. `buyer orders` shows it later"
-
-    def until(deadline: int) -> str:
-        left = deadline - service.chain.now()
-        local = datetime.fromtimestamp(deadline).astimezone().isoformat(sep=" ")
-        return f"{local} ({f'{left} s left' if left > 0 else 'passed'})"
-
-    lines = [f"order {order_id} is {order.state}; nothing was confirmed or rejected for you"]
-    if order.state == "Funded":
-        lines += [f"delivery deadline: {until(order.deliver_by)}",
-                  f"  buyer refund {order_id}    full refund, after that deadline"]
-    elif order.state == "Delivered":
-        half = order.amount // 2
-        lines += [f"review deadline: {until(order.review_by)}",
-                  f"  buyer fetch {order_id}     ask for the result again",
-                  f"  buyer reject {order_id}    before that deadline: {order.amount - half} to you, {half} to the seller",
-                  f"  buyer confirm {order_id}   pay the seller {order.amount}",
-                  "  do nothing: after that deadline the seller can collect the full price"]
-    return "\n".join(lines)
+        return as_text(order_id, order, service.chain.block_time())
+    except (ChainError, *UNREACHABLE):
+        return (f"the state of order {order_id} is unknown: test chain unreachable. Do not assume that it was paid,"
+                f" delivered or refunded; `buyer status {order_id}` shows it later")
 
 
 def _deliver(service: BuyerService, purchase, wait: float) -> None:
@@ -245,9 +230,9 @@ def buyer_buy(
     typer.echo(f"order {purchase.order_id}\nfunded in {purchase.fund_tx}")
     _deliver(service, purchase, wait)
     if yes or typer.confirm("Confirm delivery and pay the seller?"):
-        typer.echo(f"settled in {service.close('confirm', purchase.order_id)}")
+        typer.echo(f"settled in {_send(service, 'confirm', purchase.order_id)}")
     else:
-        typer.echo("Not confirmed. Use `buyer reject` or `buyer confirm`; after the review window the seller is paid.")
+        typer.echo("Not confirmed. " + _options(service, purchase.order_id))
 
 
 @buyer.command("fetch")
@@ -257,9 +242,17 @@ def buyer_fetch(order_id: str, wait: float = 300, rpc: Rpc = RPC, deployment: De
     _deliver(service, service.load(order_id), wait)
 
 
+def _send(service: BuyerService, action: str, order_id: str) -> str:
+    try:
+        return service.close(action, order_id)
+    except ChainError as error:
+        typer.echo(f"error: {error}\n{_options(service, order_id)}", err=True)
+        raise typer.Exit(1) from None
+
+
 def _close(action: str):
     def command(order_id: str, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME):
-        typer.echo(f"{action}: {_buyer(rpc, deployment, home).close(action, order_id)}")
+        typer.echo(f"{action}: {_send(_buyer(rpc, deployment, home), action, order_id)}")
 
     return command
 
@@ -276,12 +269,97 @@ def buyer_orders(rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home =
     show([{"order": i, "state": service.order(i).state, "amount": service.order(i).amount} for i in service.list_ids()])
 
 
+@buyer.command("status")
+def buyer_status(order_id: str, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME):
+    """One order: amount, state, deadlines and what you can do next. Only reads; asks neither seller nor model."""
+    view = _status(order_id, rpc, deployment, home)
+    show(view)
+    if not view["verified"]:
+        raise typer.Exit(1)
+
+
+def _status(order_id: str, rpc: str, deployment: Path, home: Path) -> dict:
+    """`verified` is true only if the test chain knows the order. Without that, only what is recorded is shown."""
+    no_record = "no record of this order in this folder, so its result cannot be fetched from here"
+    try:
+        purchase = stored_purchase(home, order_id)
+    except DamagedRecord as error:  # what the chain says is still worth showing
+        purchase, no_record = None, str(error)
+    mine = existing_address(home)
+    quote = purchase and purchase.offer.quote
+    view = {
+        "order": order_id, "verified": False, "state": None, "amount": quote and quote.amount, "chain_time": None,
+        "deadlines": {}, "meaning": None, "next_steps": [], "later_steps": [], "notes": [],
+        "local_record": purchase and {
+            "payment_noted": purchase.fund_tx is not None, "result_received": purchase.delivery is not None},
+    }
+    if purchase is None:
+        view["notes"].append(no_record)
+    try:
+        chain = Chain(rpc, Deployment.load(deployment))
+        order = chain.order(order_id)
+        chain_time = chain.block_time()
+    except ChainError as error:
+        problem = str(error)
+    except UNREACHABLE:  # includes a missing deployment file
+        problem = "the test chain or the file with its contract addresses cannot be read"
+    except (ValueError, TypeError):
+        problem = "the file with the contract addresses is damaged"
+    else:
+        view["chain_time"] = {"unix": chain_time, "local": moment(chain_time)}
+        problem = _describe(view, order, chain_time, purchase, mine, chain.deployment.escrow)
+    if problem:
+        view["meaning"] = f"cannot be verified: {problem}"
+        view["notes"].append("do not assume that it was paid, delivered or refunded")
+    return view
+
+
+def _describe(view: dict, order: Order, chain_time: int, purchase, mine: str | None, escrow: str) -> str | None:
+    """Fill in what the chain says. Returns why that says nothing about this order, if so."""
+    if order.state == "None":
+        if purchase is None:
+            return "the test chain does not know this order either"
+        if purchase.offer.escrow != escrow:
+            return "the order was made with another escrow contract than the configured one"
+        if purchase.fund_tx is not None:
+            return "a payment is recorded here, but this test chain does not know it; probably another or a new chain"
+        pay_by = purchase.offer.quote.expiresAt
+        late = passed(pay_by, chain_time)
+        view.update(verified=True, state="None", deadlines={"payment": deadline_view(pay_by, chain_time)},
+                    meaning="not paid: this test chain has no payment for it"
+                            + (", and the quote has expired" if late else ""))
+        view["notes"].append("nothing is locked; a new purchase needs a new quote" if late else
+                             "nothing is locked; a purchase that is still running may pay until the payment deadline")
+        return None
+    yours = mine and order.buyer == mine
+    advice = advise(order, chain_time, purchase is not None)
+    view.update(
+        verified=True, state=order.state, amount=order.amount, meaning=advice.meaning,
+        deadlines={name: deadline_view(at, chain_time) for name, at in deadlines(order).items()},
+    )
+    if yours:
+        for key, steps in (("next_steps", advice.now), ("later_steps", advice.later)):
+            view[key] = [{"command": f"{command} {view['order']}", "effect": effect} for command, effect in steps]
+        view["notes"] += advice.notes
+    elif mine:
+        view["meaning"] = "this order belongs to another buyer"
+        view["notes"].append("the key in this folder cannot act on it")
+    else:
+        view["notes"] += [*advice.notes, "no test key in this folder, so nothing can be done from here"]
+    if order.state in ("Funded", "Delivered"):
+        view["notes"].append(TIMING)
+    return None
+
+
 def main() -> None:
     interrupt_on_termination()
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(errors="replace")  # a console that lacks a character must not fail a paid order
     try:
         app()
+    except RequestException as error:  # its message may quote the RPC url
+        typer.echo(f"error: test chain unreachable: {type(error).__name__}", err=True)
+        raise SystemExit(1) from None
     except (BuyerError, ChainError, ProtocolError, LockedError, httpx.HTTPError, ValueError, OSError) as error:
         typer.echo(f"error: {error}", err=True)
         raise SystemExit(1) from None

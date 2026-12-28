@@ -172,6 +172,11 @@ class Run:
         """What the buyer's own records and the chain say, as a new buyer program reports it."""
         return {o["order"]: o["state"] for o in json.loads(self.cli("buyer", "buyer", "orders").stdout)}
 
+    def buyer_status(self, order_id: str) -> tuple[str, list[str]]:
+        """State and possible next steps, as `buyer status` in a new program reports them."""
+        view = json.loads(self.cli("buyer", "buyer", "status", order_id).stdout)
+        return view["state"], [step["command"].split()[1] for step in view["next_steps"]]
+
     def seller_status(self) -> dict:
         status = json.loads(self.cli("seller", "provider", "status", "--admin-port", self.admin).stdout)
         orders = {state: int(status["orders"][state]) for state in JOURNAL_STATES if state in status["orders"]}
@@ -256,10 +261,12 @@ class Run:
         kill_tree(buyer)
         order_id = new_order()
         check("a new buyer program finds the order in its records", order_id is not None)
-        check("still running when the buyer was killed", self.buyer_orders()[order_id] == "Funded")
+        check("still running when the buyer was killed", self.buyer_status(order_id) == ("Funded", ["fetch"]))
         self.model.release()
         self.until(lambda: self.buyer_orders()[order_id] == "Delivered", "delivery")
         sent = self.measure()["buyer_transactions"]
+        check("status shows the choices after delivery",
+              self.buyer_status(order_id) == ("Delivered", ["fetch", "confirm", "reject"]))
         for number in ("first", "second"):
             fetched = self.cli("buyer", "buyer", "fetch", order_id, "--wait", 30).stdout
             check(f"{number} fetch returned the checked answer",
@@ -283,6 +290,7 @@ class Run:
         check("no second inference after the restart", self.model.calls == calls)
         self.until(lambda: buyer.poll() is not None, "waiting buyer")
         check("the waiting buyer was told and gave up", buyer.returncode == 1)
+        check("status shows that nothing is left to do", self.buyer_status(order_id) == ("Refunded", []))
         self.model.release()
 
     def run_all(self) -> None:

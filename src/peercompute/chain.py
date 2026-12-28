@@ -6,6 +6,7 @@ import time
 from dataclasses import asdict, dataclass
 from importlib.resources import files
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from eth_utils import keccak
 from web3 import HTTPProvider, Web3
@@ -64,7 +65,12 @@ def _error_names() -> dict[str, str]:
 _ERRORS = _error_names()
 
 
-def _explain(error: Exception) -> str:
+UNREACHABLE = (Web3Exception, OSError)  # their messages may quote the RPC url, which can contain an access key
+
+
+def explain(error: Exception) -> str:
+    if isinstance(error, OSError):
+        return f"test chain unreachable: {type(error).__name__}"
     text = str(error)
     for selector, name in _ERRORS.items():
         if selector in text:
@@ -77,7 +83,9 @@ def connect(rpc_url: str) -> Web3:
     try:
         actual = w3.eth.chain_id
     except Exception as error:
-        raise ChainError(f"cannot reach test chain at {rpc_url}") from error
+        parts = urlsplit(rpc_url)
+        host = f"{parts.hostname}:{parts.port}" if parts.port else parts.hostname
+        raise ChainError(f"cannot reach test chain at {host}") from None
     if actual != CHAIN_ID:
         raise ChainError(f"refusing chain id {actual}: only the local test chain {CHAIN_ID} is allowed")
     return w3
@@ -132,7 +140,7 @@ class Chain:
                 sent = self.w3.eth.send_raw_transaction(self.account.sign_transaction(tx).raw_transaction)
                 mined = self.w3.eth.wait_for_transaction_receipt(sent, timeout=30)
         except (Web3Exception, ValueError, OSError) as error:
-            raise ChainError(_explain(error)) from error
+            raise ChainError(explain(error)) from error
         if mined["status"] != 1:
             raise ChainError("transaction reverted")
         return "0x" + bytes(sent).hex()

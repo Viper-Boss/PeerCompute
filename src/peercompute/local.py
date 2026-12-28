@@ -108,6 +108,16 @@ def load_or_create_key(home: Path):
     return Account.from_key(path.read_text(encoding="utf-8").strip())
 
 
+def existing_address(home: Path) -> str | None:
+    """Address of the key in this folder, if there is one. Unlike `load_or_create_key` it changes nothing."""
+    try:
+        return Account.from_key((home / "test-key").read_text(encoding="utf-8").strip()).address
+    except FileNotFoundError:
+        return None
+    except ValueError:
+        raise ValueError(f"the test key in {home} is damaged") from None
+
+
 def load_or_create_token(home: Path) -> str:
     path = private_home(home) / "admin-token"
     if not path.exists():

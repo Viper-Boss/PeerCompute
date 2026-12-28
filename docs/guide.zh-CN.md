@@ -149,9 +149,59 @@ uv run peercompute buyer buy http://127.0.0.1:8700 --max-spend 250000 --prompt "
 |---|---|
 | 断线后取回结果（不会重复付款或推理） | `peercompute buyer fetch 订单号` |
 | 确认 / 拒收 / 超时退款 | `peercompute buyer confirm`、`reject`、`refund` 加订单号 |
-| 查看订单 | `peercompute buyer orders` |
+| 查看全部订单 | `peercompute buyer orders` |
+| 查看一个订单的金额、状态、截止时间和下一步 | `peercompute buyer status 订单号` |
 | 只接受指定卖家或权重 | `buyer buy` 加 `--seller 地址`、`--weights SHA256` |
 | 暂停 / 恢复 / 查看卖家 | `peercompute provider pause`、`resume`、`status` |
+
+### 断线或重启后找回订单
+
+付款前，订单已经写入买家目录（`--home`）。程序中断、电脑重启或网络断开后，**不需要重新购买**：
+
+1. 列出自己的订单，找到订单号：
+
+```bash
+uv run peercompute buyer orders
+```
+
+2. 查看这个订单现在的状态和能做的事：
+
+```bash
+uv run peercompute buyer status 订单号
+```
+
+3. 按 `next_steps` 里的命令操作，例如取回结果（不会重复付款或推理）：
+
+```bash
+uv run peercompute buyer fetch 订单号
+```
+
+`buyer status` 只读取本机记录和测试链，不联系卖家或模型，不发交易，也不新建任何文件。输出示例（节选）：
+
+```json
+{
+  "verified": true,
+  "state": "Delivered",
+  "amount": 250000,
+  "deadlines": {"review": {"passed": false, "seconds_left": 540}},
+  "next_steps": [
+    {"command": "buyer fetch 0x…", "effect": "ask the seller for the result; never pays or runs it again"},
+    {"command": "buyer confirm 0x…", "effect": "all 250000 to the seller"},
+    {"command": "buyer reject 0x…", "effect": "125000 to you, 125000 to the seller"}
+  ]
+}
+```
+
+| 状态 | 截止时间前（含截止那一秒） | 截止时间后 |
+|---|---|---|
+| `Funded` 已付款 | 可以取结果；还不能自己退款 | 可以全额退款 |
+| `Delivered` 已交付 | 可以取结果、确认、拒收（各得一半，奇数多出的 1 归买家） | 不能再拒收；仍可取结果和确认；卖家随时可以收款 |
+| `Settled` 已结算 | 款项已归卖家；卖家保留期内仍可取结果 | 同左 |
+| `Rejected` / `Refunded` | 已结束，款项已分配或全额退回 | 同左 |
+
+- 截止时间按测试链的区块时间判断，不看电脑时钟。**交易以它所在区块的时间为准**，临近截止才发出的交易可能来不及
+- `"verified": false` 表示无法核实，此时退出码为 1，`meaning` 说明原因：连不上测试链、换了合约地址，或测试链重启过。这不代表已付款、已交付或已退款
+- 本机记录丢失或损坏时，仍会显示链上状态，但无法再向卖家取回结果
 
 暂停后不再报价。已付款但未开始的订单会主动退款，不需要买家再次请求：清扫每 5 秒一次，正常情况下约 5 秒内完成，连不上链时会持续重试。暂停前签发、暂停期间才付款的订单同样会退。正在推理的会完成。
 

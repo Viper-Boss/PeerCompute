@@ -45,6 +45,10 @@ class ProviderRefused(BuyerError):
         self.code = code
 
 
+class DamagedRecord(BuyerError):
+    pass
+
+
 @dataclass
 class Purchase:
     """Everything needed to resume after a crash. Contains the prompt, so it is kept in a private file."""
@@ -89,6 +93,34 @@ def check_url(url: str) -> str:
     if parts.scheme != "https" and not (parts.scheme == "http" and is_loopback(parts.hostname)):
         raise BuyerError("provider url must use https (http is allowed for this machine only)")
     return url.rstrip("/")
+
+
+def _check_id(order_id: str) -> None:
+    if not re.fullmatch(r"0x[0-9a-f]{64}", order_id):
+        raise BuyerError("not an order id")
+
+
+def _read(orders: Path, order_id: str) -> Purchase | None:
+    try:
+        return Purchase.from_json((orders / f"{order_id}.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (ValueError, KeyError, TypeError, AttributeError):  # the details may quote the prompt
+        raise DamagedRecord(f"the local record of order {order_id} is damaged; it was left unchanged") from None
+
+
+def _lock(orders: Path):
+    return file_lock(orders / ".lock", wait=90)
+
+
+def stored_purchase(home: Path, order_id: str) -> Purchase | None:
+    """The buyer's record, if there is one. Creates nothing: no folder, no key, no record."""
+    _check_id(order_id)
+    orders = home / "orders"
+    if not (orders / f"{order_id}.json").exists():
+        return None
+    with _lock(orders):  # on Windows an open file could not be replaced by a purchase under way
+        return _read(orders, order_id)
 
 
 class BuyerService:
@@ -247,17 +279,13 @@ class BuyerService:
 
     # -- records ------------------------------------------------------------------------------------
     def _locked(self):
-        return file_lock(self.orders / ".lock", wait=90)
+        return _lock(self.orders)
 
     def _write(self, purchase: Purchase) -> None:
         write_private(self.orders / f"{purchase.order_id}.json", purchase.to_json())
 
     def _read(self, order_id: str) -> Purchase | None:
-        try:
-            text = (self.orders / f"{order_id}.json").read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return None
-        return Purchase.from_json(text)
+        return _read(self.orders, order_id)
 
     def _record(self, purchase: Purchase, keep_old: bool) -> None:
         """Add a delivery to the stored order without losing anything already stored."""
@@ -272,8 +300,7 @@ class BuyerService:
             self._write(stored)
 
     def load(self, order_id: str) -> Purchase:
-        if not re.fullmatch(r"0x[0-9a-f]{64}", order_id):
-            raise BuyerError("not an order id")
+        _check_id(order_id)
         with self._locked():
             purchase = self._read(order_id)
         if purchase is None:
