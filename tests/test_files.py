@@ -1,6 +1,5 @@
 """Who can open the private files, and locking between programs."""
 
-import json
 import os
 import subprocess
 import sys
@@ -22,22 +21,31 @@ def private_files(home):
 
 
 def allowed_on_windows(path) -> set[str]:
-    """SIDs with any allow entry, as Windows itself reports them."""
-    script = (
-        "$a = (Get-Acl -LiteralPath $env:CHECK_PATH).Access | Where-Object { $_.AccessControlType -eq 'Allow' };"
-        "ConvertTo-Json @($a | ForEach-Object {"
-        " $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value })"
+    """SIDs with any allow entry, as Windows itself reports them.
+
+    Uses .NET directly: Get-Acl silently finds nothing when started below PowerShell 7, as in CI.
+    """
+    kind = "Directory" if path.is_dir() else "File"
+    found = powershell(
+        f"[System.IO.{kind}]::GetAccessControl($env:CHECK_PATH)"
+        ".GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])"
+        " | Where-Object { $_.AccessControlType -eq 'Allow' } | ForEach-Object { $_.IdentityReference.Value }",
+        path,
     )
-    done = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True,
-                          env={**os.environ, "CHECK_PATH": str(path)}, check=True)
-    found = json.loads(done.stdout)
-    return set(found if isinstance(found, list) else [found])
+    assert found, f"no access entries could be read for {path}"
+    return set(found)
+
+
+def powershell(script: str, path="") -> list[str]:
+    done = subprocess.run(["powershell", "-NoProfile", "-Command", "$ErrorActionPreference = 'Stop'; " + script],
+                          capture_output=True, text=True, env={**os.environ, "CHECK_PATH": str(path)})
+    assert done.returncode == 0 and not done.stderr, done.stderr
+    return done.stdout.split()
 
 
 def me() -> str:
-    script = "[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value"
-    return subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True,
-                          check=True).stdout.strip()
+    (sid,) = powershell("[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value")
+    return sid
 
 
 def check_private(path):
