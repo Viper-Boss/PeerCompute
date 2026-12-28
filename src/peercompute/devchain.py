@@ -26,11 +26,12 @@ def start_anvil(port: int) -> subprocess.Popen:
 
     Without the empty blocks an idle chain's clock stands still: Anvil judges a transaction by the latest
     block, so refunds and claims would be refused as too early until something else happened to be mined.
-    Pruning old state keeps memory flat; nothing here reads it.
+    Old states are dropped instead of piling up on disk. `--prune-history` would do that too, but keeps only
+    the newest state, so any read that coincides with a new block fails with BlockOutOfRangeError.
     """
     process = subprocess.Popen(
         [find_anvil(), "--host", "127.0.0.1", "--port", str(port), "--chain-id", str(CHAIN_ID), "--silent",
-         "--block-time", "1", "--mixed-mining", "--prune-history"]
+         "--block-time", "1", "--mixed-mining", "--max-persisted-states", "1"]
     )
     try:
         for _ in range(100):

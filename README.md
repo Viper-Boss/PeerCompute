@@ -6,20 +6,28 @@
 
 [English](#english) · [简体中文](#简体中文) · [License](LICENSE)
 
-> **Project status / 项目状态:** V0.1 prototype — one complete buyer–provider trade on a **local test chain with worthless tokens**. Everything else below is a plan, not a released feature.
-> V0.1 原型：已能在**本地测试链**上用无价值的测试币跑通一笔完整交易。下文其余内容是设计目标和路线图，尚未上线真实资产交易。
+> **Project status / 项目状态:** V0.1.1 prototype — one complete buyer–provider trade on a **local test chain with worthless tokens**. Everything else below is a plan, not a released feature.
+> V0.1.1 原型：已能在**本地测试链**上用无价值的测试币跑通一笔完整交易。下文其余内容是设计目标和路线图，尚未上线真实资产交易。
 
 ## Try it / 快速试用
 
-Tested on Linux x86-64 with Python 3.11 and 3.13, Node.js 22 and [uv](https://docs.astral.sh/uv/). No GPU or model is needed for the simulated trade.
-已在 Linux x86-64、Python 3.11 / 3.13、Node.js 22 上测试。模拟交易不需要显卡和模型。
+Tested automatically on Linux (Python 3.11 and 3.13) and Windows (Python 3.12), with Node.js 22 and [uv](https://docs.astral.sh/uv/). No GPU or model is needed for the simulated trade.
+已在 Linux（Python 3.11 / 3.13）和 Windows（Python 3.12）上自动测试，使用 Node.js 22。模拟交易不需要显卡和模型。
 
 ```bash
-git clone https://github.com/Viper-Boss/PeerCompute.git && cd PeerCompute
+git clone https://github.com/Viper-Boss/PeerCompute.git
 ```
 
 ```bash
-npm ci --prefix contracts && uv sync
+cd PeerCompute
+```
+
+```bash
+npm ci --prefix contracts
+```
+
+```bash
+uv sync
 ```
 
 ```bash

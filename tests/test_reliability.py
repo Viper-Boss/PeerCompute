@@ -67,6 +67,26 @@ def test_idle_provider_collects_without_the_buyer(world):
     ended(world, purchase, "Settled", PAID, 1)
 
 
+def test_reads_do_not_fail_while_blocks_are_mined(world):
+    order_id, stop, failures, reads = world.buy().order_id, threading.Event(), [], []
+
+    def read():
+        chain = Chain(world.rpc, world.deployment)
+        while not stop.is_set():
+            try:
+                reads.append(chain.order(order_id).state)
+            except Exception as error:
+                failures.append(str(error))
+
+    threads = [threading.Thread(target=read) for _ in range(2)]
+    [t.start() for t in threads]
+    for _ in range(200):
+        world.chain.w3.provider.make_request("anvil_mine", ["0x1"])
+    stop.set()
+    [t.join() for t in threads]
+    assert not failures and set(reads) == {"Funded"}
+
+
 # -- 2. results stay available ----------------------------------------------------------------------
 def test_result_survives_outage_restart_and_new_config(world, monkeypatch):
     world.provider.config.offer.result_ttl = 100
