@@ -32,11 +32,12 @@ def finish(process, tmp_path, seconds, cleaned=True) -> dict:
     except subprocess.TimeoutExpired:
         stop(process)
         raise
-    print(out, err)
+    print(out)
     whole_run = process.args[1:] == [str(SCRIPT)]
     if whole_run and seconds == WHOLE_RUN and (path := os.environ.get("TWO_NODES_REPORT")):
         Path(path).write_text(out, encoding="utf-8")  # shown by the CI, also after a failure
-    assert err == "", "everything there is to say belongs in the report"
+    unexpected = len(err)  # only its length: what a program says must not get into the CI log either
+    assert unexpected == 0, "everything there is to say belongs in the report"
     report = json.loads(out)
     assert process.returncode == (0 if report["passed"] else 1)
     if cleaned:
@@ -124,6 +125,31 @@ def private(run):
     assert '"passed": false' in printed and not any(value in printed for value in private)
     if source == "exception":
         assert report["scenarios"][0]["payments"] == 1
+
+
+DIAGNOSTIC = "made-up diagnostic text 5e81"
+
+
+@pytest.mark.parametrize(("change", "expected"), [
+    (f"""
+def broken(self):
+    raise OSError(2, {DIAGNOSTIC!r}, {DIAGNOSTIC!r})
+Run.run_all = broken""", {"scenario": None, "category": "unexpected error"}),
+    (f"""
+def broken(self):
+    self.set_up()
+    two_nodes.CLI[:] = [sys.executable, "-c", "import sys; print({DIAGNOSTIC!r}); "
+                        "print({DIAGNOSTIC!r}, file=sys.stderr); sys.exit(7)"]
+    self.buyer_orders()
+Run.run_all = broken""", {"scenario": None, "category": "wrong exit code", "step": "buyer orders",
+                          "exit_code": 7, "expected": 0}),
+], ids=["OSError in run_all", "buyer orders fails"])
+def test_diagnostic_text_is_not_repeated(tmp_path, capfd, change, expected):
+    report = changed(tmp_path, change)  # also checks the exit code, an empty stderr and the cleanup
+    error = report["error"]
+    assert not report["passed"]
+    assert DIAGNOSTIC not in "".join(capfd.readouterr())
+    assert isinstance(error.pop("line", 1), int) and error == expected
 
 
 def test_missing_scenario_fails_the_run(tmp_path):
