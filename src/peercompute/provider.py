@@ -343,6 +343,8 @@ class ProviderService:
             raise Refused(402, "not_funded", f"order is {order.state} on chain, not Funded")
         if (order.buyer, order.seller, order.amount) != (quote.buyer, quote.seller, quote.amount):
             raise Refused(402, "not_funded", "on-chain order differs from the quote")
+        # Remember it before anything else can fail or refuse: from here on the order must not be taken for unpaid.
+        self.store.note_payments({order_id: order.deliver_by})
         if order.deliver_by - self.chain.now() < self.config.offer.inference_timeout + CHAIN_MARGIN:
             self._give_back(order_id, "quoted")
             raise Refused(409, "too_late", "not enough time left; the order is being refunded")

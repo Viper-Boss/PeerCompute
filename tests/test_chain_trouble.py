@@ -5,6 +5,7 @@
 
 import socket
 import threading
+from dataclasses import replace
 
 import pytest
 from conftest import PRICE, START, URL
@@ -149,6 +150,102 @@ def test_delivery_believed_lost_is_not_booked_as_a_refund(world, one, clock, end
         "Settled", 0, PAID, 1)
     assert report(world, ending, purchase.order_id) == expected
     assert seller_transactions(world) == (2 if ending == "claim" else 1)
+
+
+# -- a payment seen only by a request ---------------------------------------------------------------
+def refused_as_busy(world):
+    """Paid, asked for, and turned away because the only slot is taken. No sweep has read the payment yet."""
+    purchase, provider = world.buy(), world.provider
+    assert provider._slots.acquire()
+    reply = world.http.post("/v0/inference", json=purchase.sent.model_dump())
+    provider._slots.release()
+    assert (reply.status_code, reply.json()["error"]) == (503, "busy")
+    assert provider.store.get(purchase.order_id)["deliver_by"] == world.chain.order(purchase.order_id).deliver_by
+    return purchase
+
+
+@pytest.mark.parametrize("restart", [True, False], ids=["restarted", "same process"])
+@pytest.mark.parametrize("elsewhere", [True, False], ids=["order unknown for a while", "same chain"])
+def test_paid_order_turned_away_can_still_run(world, one, clock, monkeypatch, sweep_without_orders, elsewhere,  # noqa: F811
+                                              restart):
+    limits = {"quote_ttl": 15, "delivery_window": 120}
+    one(**limits)
+    purchase = refused_as_busy(world)
+    if restart:
+        one(**limits)
+    clock(world.chain.block_time() + 25)
+    assert world.chain.block_time() > deadline_of(purchase.offer)
+    if elsewhere:
+        monkeypatch.setattr(world.provider.chain, "payments", lambda *_: {})  # nor do the logs show it
+        sweep_without_orders(2)
+    world.provider.sweep()
+    assert report(world, "turned away, quote expired", purchase.order_id) == ("Funded", 1, LOCKED, 0)
+    for _ in range(2):
+        assert world.http.post("/v0/inference", json=purchase.sent.model_dump()).status_code == 200
+    assert report(world, "asked again, twice", purchase.order_id) == ("Delivered", 1, LOCKED, 1)
+    assert seller_transactions(world) == 1
+
+
+@pytest.mark.parametrize("elsewhere", [True, False], ids=["order unknown for a while", "same chain"])
+def test_paid_order_turned_away_is_refunded_once(world, one, clock, monkeypatch, sweep_without_orders,  # noqa: F811
+                                                 elsewhere):
+    limits = {"quote_ttl": 15, "delivery_window": 120}
+    one(**limits)
+    purchase = refused_as_busy(world)
+    one(**limits)
+    clock(world.chain.block_time() + 25)
+    if elsewhere:
+        sweep_without_orders(2)
+    deliver_by = world.chain.order(purchase.order_id).deliver_by
+    clock(deliver_by)
+    world.provider.sweep()
+    assert report(world, "turned away, at deliverBy", purchase.order_id) == ("Funded", 1, LOCKED, 0)
+    clock(deliver_by + 1)
+    if elsewhere:
+        sweep_without_orders()
+    world.provider.sweep()
+    one(**limits).sweep()
+    world.provider.sweep()
+    assert report(world, "deliverBy + 1", purchase.order_id) == ("Refunded", 0, UNPAID, 0)
+    assert seller_transactions(world) == 1
+
+
+def test_request_during_a_sweep_with_an_old_look(world, one, clock, monkeypatch):  # noqa: F811
+    """The sweep has been told that there is no order; before it acts, a request finds the payment."""
+    provider = one(quote_ttl=15, delivery_window=120)
+    purchase = world.buy()
+    clock(deadline_of(purchase.offer) + 1)
+    unknown = provider.chain.order("0x" + "00" * 32)
+    real, main = provider.chain.order, threading.current_thread()
+    with monkeypatch.context() as patch:
+        patch.setattr(provider.chain, "payments", lambda *_: {})
+        sweeper = []
+        patch.setattr(provider.chain, "order",
+                      lambda i: unknown if threading.current_thread() in sweeper else real(i))
+        hold = Barrier(patch, provider.chain, "order", holds=lambda *_: threading.current_thread() in sweeper)
+
+        def sweep():
+            sweeper.append(threading.current_thread())
+            provider.sweep()
+
+        swept = in_background(sweep)
+        assert hold.reached.wait(10) and main not in sweeper
+        assert provider._slots.acquire()
+        assert world.http.post("/v0/inference", json=purchase.sent.model_dump()).json()["error"] == "busy"
+        provider._slots.release()
+        hold.go_on.set()
+        swept()
+    assert report(world, "after the sweep", purchase.order_id) == ("Funded", 1, LOCKED, 0)
+    assert world.buyer.collect(purchase, wait=5).ok and world.backend.calls == 1
+
+
+def test_payment_that_differs_from_the_quote_is_not_noted(world, monkeypatch):
+    purchase, real = world.buy(), world.provider.chain.order
+    with monkeypatch.context() as patch:
+        patch.setattr(world.provider.chain, "order", lambda i: replace(real(i), amount=1))
+        reply = world.http.post("/v0/inference", json=purchase.sent.model_dump())
+    assert reply.json()["error"] == "not_funded"
+    assert world.provider.store.get(purchase.order_id)["deliver_by"] is None
 
 
 # -- reading fails -----------------------------------------------------------------------------------
