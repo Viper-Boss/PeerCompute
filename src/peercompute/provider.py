@@ -35,6 +35,10 @@ from .store import FINISHED, Store
 log = logging.getLogger("peercompute.provider")
 FETCH_MAX_AGE = 120
 CHAIN_MARGIN = 10  # seconds kept free for the delivery transaction
+SLOTS_NOTE = (
+    "slots held by this provider; a model server may keep working on a request that timed out here,"
+    " so limit its own concurrency too"
+)
 WHY_NO_QUOTES = {
     "paused": "paused by the owner; `provider resume` takes orders again",
     "resuming": "the pause is just ending; this takes a moment",
@@ -50,7 +54,10 @@ class Refused(Exception):
 
 
 class Slots:
-    """Inferences allowed at the same time. Like a semaphore, but it can say how many are in use."""
+    """Inferences this provider waits for at the same time. Like a semaphore, but it can say how many.
+
+    After a timeout the slot is free again, although the model server may not have noticed that nobody waits.
+    """
 
     def __init__(self, limit: int):
         self.limit, self.used, self._lock = limit, 0, threading.Lock()
@@ -200,6 +207,7 @@ class ProviderService:
                     "used": slots,
                     "free": self._slots.limit - slots,
                     "timeout_seconds": offer.inference_timeout,
+                    "note": SLOTS_NOTE,
                 },
             },
             "resumed_after_block": self.store.setting("resumed_after_block"),

@@ -255,6 +255,33 @@ def test_slot_is_free_after_an_error(world, monkeypatch, error):
     assert world.chain.order(broken.order_id).state == "Refunded"
 
 
+def test_model_server_may_still_be_busy_after_a_timeout(world, gated):
+    """The limit counts what the provider waits for, not what a model server does with abandoned requests."""
+    model = gated(max_concurrency=1, inference_timeout=2)
+    stuck, following, replies = world.buy(), world.buy(), []
+
+    def counts(step):
+        used = slots(world, step)[0]
+        print(f"MODEL {step}: provider waits for {used}, model server has {model.active} open")
+        return used, model.active
+
+    assert infer(world, stuck) == (502, "inference_failed")
+    assert counts("first order timed out") == (0, 1)
+    assert world.chain.order(stuck.order_id).state == "Refunded"
+    assert model.arrived.acquire(timeout=20)
+    second = threading.Thread(target=lambda: replies.append(infer(world, following)))
+    second.start()
+    assert model.arrived.acquire(timeout=20)
+    assert counts("second order running") == (1, 2)
+    model.release()
+    second.join(30)
+    assert replies == [OK] and slots(world, "second order done") == (0, 1)
+    assert world.chain.order(following.order_id).state == "Delivered"
+    assert infer(world, stuck) == (502, "inference_failed"), "the abandoned answer is never used"
+    assert (model.calls, model.peak) == (2, 2) and world.balances() == LOCKED
+    assert "model server may keep working" in status(world)["capacity"]["inference"]["note"]
+
+
 def test_slot_is_free_after_a_model_timeout(world, gated):
     model = gated(inference_timeout=1)
     stuck = world.buy()
@@ -273,6 +300,7 @@ def test_status_explains_why_no_quotes_are_given(world, monkeypatch):
     full = status(world)
     assert full["quotes"]["open"] is False and full["quotes"]["reason"] == "full"
     assert "max_open_orders" in full["quotes"]["explanation"]
+    assert full["capacity"]["inference"].pop("note")
     assert full["capacity"] == {"open_orders": {"limit": 1, "used": 1, "free": 0},
                                 "inference": {"limit": 1, "used": 0, "free": 1, "timeout_seconds": 5}}
     provider.pause()

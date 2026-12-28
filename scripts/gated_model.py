@@ -7,7 +7,7 @@ import threading
 
 class GatedModel:
     def __init__(self, answer: str = "an answer", completion_tokens: int = 2):
-        self.calls = self.peak = self._active = 0  # `peak`: the most requests there were at the same time
+        self.calls = self.peak = self.active = 0  # `active`: accepted, not answered yet; `peak`: most at once
         self.arrived = threading.Semaphore(0)  # one for each request
         self.entered, self._release = threading.Event(), threading.Event()
         self._release.set()
@@ -22,13 +22,13 @@ class GatedModel:
                 self.rfile.read(int(self.headers["content-length"]))
                 with count:
                     outer.calls += 1
-                    outer._active += 1
-                    outer.peak = max(outer.peak, outer._active)
+                    outer.active += 1
+                    outer.peak = max(outer.peak, outer.active)
                 outer.entered.set()
                 outer.arrived.release()
                 outer._release.wait()
                 with count:
-                    outer._active -= 1
+                    outer.active -= 1
                 try:
                     self.send_response(200)
                     self.send_header("content-length", str(len(reply)))

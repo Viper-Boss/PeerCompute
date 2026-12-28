@@ -28,6 +28,7 @@ class OfferConfig(Strict):
     review_window: int = Field(600, ge=30, le=604800)
     result_ttl: int = Field(3600, ge=60)
     max_open_orders: int = Field(1000, ge=1, le=100_000, description="unpaid quotes included")
+    # What this provider waits for. A model server may go on after a timeout and needs a limit of its own.
     max_concurrency: int = Field(1, ge=1, le=64)
     inference_timeout: int = Field(120, ge=1, le=3600)
 

@@ -179,7 +179,7 @@ uv run peercompute buyer buy http://127.0.0.1:8700 --max-spend 250000 --prompt "
 ```toml
 [offer]
 max_open_orders = 1000    # 未结订单上限，1 到 100000
-max_concurrency = 1       # 同时推理的数量，1 到 64
+max_concurrency = 1       # 卖家程序同时等待的推理数量，1 到 64
 inference_timeout = 120   # 单次推理的超时（秒）
 ```
 
@@ -190,6 +190,13 @@ inference_timeout = 120   # 单次推理的超时（秒）
 - 调低上限不会丢弃已有订单，降到上限以下后才接受新询价
 - **推理名额**用完时仍会报价。已付款的订单收到 `busy`，买家程序在 `--wait` 时间内自动重试
 
+**`max_concurrency` 不等于模型服务的实际并发。** 它统计的是卖家程序占用的名额。推理超时后，订单会退款，名额立即空出，后续订单可以继续；但模型服务如果没有响应断开的连接，可能仍在处理旧请求。这时即使 `max_concurrency = 1`，模型服务也可能同时处理两个请求。请在模型服务自身限制并发：
+
+- llama.cpp 的 `llama-server`：`--parallel 1`（[官方说明](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)）
+- Ollama：环境变量 `OLLAMA_NUM_PARALLEL=1`（[官方说明](https://docs.ollama.com/faq)）
+
+超过限制的请求会在模型服务里排队，排队时间也计入 `inference_timeout`。这两项设置取自官方文档，本项目没有实测。
+
 `provider status` 显示当前用量：
 
 | 字段 | 含义 |
@@ -197,7 +204,7 @@ inference_timeout = 120   # 单次推理的超时（秒）
 | `quotes.open` | 现在是否报价 |
 | `quotes.reason` | 不报价的原因：`paused` 暂停、`resuming` 正在恢复、`full` 未结订单已满；`explanation` 是文字说明 |
 | `capacity.open_orders` | 未结订单的上限 `limit`、占用 `used`、剩余 `free` |
-| `capacity.inference` | 推理名额的上限、占用、剩余和超时秒数 |
+| `capacity.inference` | 卖家程序推理名额的上限、占用、剩余和超时秒数，不含模型服务仍在处理的旧请求 |
 
 这些只在本机管理接口显示，公开接口不透露容量数字。
 
