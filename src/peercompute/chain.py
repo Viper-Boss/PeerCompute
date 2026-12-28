@@ -26,10 +26,13 @@ class Deployment:
 
     @classmethod
     def load(cls, path: Path) -> "Deployment":
-        return cls(**json.loads(Path(path).read_text()))
+        return cls(**json.loads(Path(path).read_text(encoding="utf-8")))
 
     def save(self, path: Path) -> None:
-        Path(path).write_text(json.dumps(asdict(self), indent=2) + "\n")
+        """In one step, so that nobody waiting for the file reads half of it."""
+        temporary = Path(f"{path}.tmp")
+        temporary.write_text(json.dumps(asdict(self), indent=2) + "\n", encoding="utf-8")
+        temporary.replace(path)
 
 
 @dataclass(frozen=True)
@@ -45,7 +48,7 @@ class Order:
 
 
 def load_artifact(name: str) -> dict:
-    return json.loads((files("peercompute") / "artifacts" / f"{name}.json").read_text())
+    return json.loads((files("peercompute") / "artifacts" / f"{name}.json").read_text(encoding="utf-8"))
 
 
 def _error_names() -> dict[str, str]:
@@ -95,9 +98,13 @@ class Chain:
         if self.escrow.functions.token().call() != deployment.token:
             raise ChainError("escrow uses a different token than configured")
 
+    def block_time(self) -> int:
+        """Time of the latest block. A deadline has passed for the contract only once this is beyond it."""
+        return self.w3.eth.get_block("latest")["timestamp"]
+
     def now(self) -> int:
-        """Chain time. An idle test chain mines no blocks, so its latest block may be old."""
-        return max(int(time.time()), self.w3.eth.get_block("latest")["timestamp"])
+        """Cautious clock for "is there still time?": the later of this computer's and the chain's."""
+        return max(int(time.time()), self.block_time())
 
     def order(self, order_id: str) -> Order:
         raw = self.escrow.functions.getOrder(order_id).call()
@@ -135,6 +142,11 @@ class Chain:
 
     def fund(self, quote: Quote, signature: str) -> str:
         return self._send(self.escrow.functions.fund(tuple(quote.model_dump().values()), signature))
+
+    def find_fund_tx(self, order_id: str) -> str | None:
+        """The payment of an order, in case this buyer stopped before writing it down."""
+        logs = self.escrow.events.Funded.get_logs(argument_filters={"orderId": order_id}, from_block=0)
+        return "0x" + bytes(logs[0]["transactionHash"]).hex() if logs else None
 
     def deliver(self, order_id: str, output_digest: str) -> str:
         return self._send(self.escrow.functions.deliver(order_id, output_digest))

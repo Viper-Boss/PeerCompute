@@ -53,7 +53,7 @@ class ProviderConfig(Strict):
 
     @classmethod
     def load(cls, path: Path) -> "ProviderConfig":
-        return cls.model_validate(tomllib.loads(Path(path).read_text()))
+        return cls.model_validate(tomllib.loads(Path(path).read_text(encoding="utf-8-sig")))
 
     def build_backend(self) -> Backend:
         if self.backend.weights_file:

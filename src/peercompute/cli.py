@@ -2,9 +2,10 @@
 
 import json
 import logging
-import os
-import signal
+import sys
 import threading
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -16,7 +17,8 @@ from . import devchain
 from .buyer import BuyerError, BuyerService
 from .chain import Chain, ChainError, Deployment
 from .config import ProviderConfig, sha256_file
-from .local import load_or_create_key, load_or_create_token
+from .local import LockedError, load_or_create_key, load_or_create_token
+from .procs import interrupt_on_termination
 from .protocol import NOT_PROOF, ProtocolError
 from .provider import ProviderService, admin_app, public_app
 from .store import Store
@@ -26,7 +28,7 @@ LIMITS = (
     f"silent the seller is paid. Nobody arbitrates. {NOT_PROOF}"
 )
 
-app = typer.Typer(no_args_is_help=True, help="PeerCompute V0.1 prototype. " + LIMITS, pretty_exceptions_enable=False)
+app = typer.Typer(no_args_is_help=True, help="PeerCompute V0.1.1 prototype. " + LIMITS, pretty_exceptions_enable=False)
 dev = typer.Typer(no_args_is_help=True, help="Local test chain.")
 provider = typer.Typer(no_args_is_help=True, help="Sell inference from this machine.")
 buyer = typer.Typer(no_args_is_help=True, help="Buy inference from a provider.")
@@ -53,11 +55,13 @@ def dev_chain(port: int = 8545, deployment: Deployed = DEPLOYMENT):
     try:
         devchain.deploy(f"http://127.0.0.1:{port}").save(deployment)
         typer.echo(f"test chain on 127.0.0.1:{port}, contract addresses in {deployment}")
-        process.wait()
+        while process.poll() is None:  # a plain wait() cannot be interrupted on Windows
+            time.sleep(0.2)
+        raise ChainError(f"anvil exited with code {process.returncode}")
     except KeyboardInterrupt:
         pass
     finally:
-        process.terminate()
+        devchain.stop_anvil(process)
 
 
 @dev.command("faucet")
@@ -115,6 +119,7 @@ def provider_run(config: Path, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT
         stop.set()
         for thread in threads:
             thread.join()
+        service.store.close()
 
 
 def _admin(method: str, path: str, port: int, home: Path) -> None:
@@ -135,7 +140,7 @@ def provider_status(admin_port: AdminPort = 8701, home: Home = SELLER_HOME):
 
 @provider.command("pause")
 def provider_pause(admin_port: AdminPort = 8701, home: Home = SELLER_HOME):
-    """Stop taking orders. Funded orders that have not started are refunded; a running one finishes."""
+    """Stop taking orders. Paid orders that have not started are refunded within seconds; a running one finishes."""
     _admin("POST", "/pause", admin_port, home)
 
 
@@ -162,14 +167,45 @@ def buyer_info(url: str, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home
     show(_buyer(rpc, deployment, home).info(url))
 
 
+def _options(service: BuyerService, order_id: str) -> str:
+    """Where a troubled order stands and what the buyer can do. Nothing is decided for them."""
+    try:
+        order = service.order(order_id)
+    except (ChainError, OSError):
+        return f"the state of order {order_id} is unknown: test chain unreachable. `buyer orders` shows it later"
+
+    def until(deadline: int) -> str:
+        left = deadline - service.chain.now()
+        local = datetime.fromtimestamp(deadline).astimezone().isoformat(sep=" ")
+        return f"{local} ({f'{left} s left' if left > 0 else 'passed'})"
+
+    lines = [f"order {order_id} is {order.state}; nothing was confirmed or rejected for you"]
+    if order.state == "Funded":
+        lines += [f"delivery deadline: {until(order.deliver_by)}",
+                  f"  buyer refund {order_id}    full refund, after that deadline"]
+    elif order.state == "Delivered":
+        half = order.amount // 2
+        lines += [f"review deadline: {until(order.review_by)}",
+                  f"  buyer fetch {order_id}     ask for the result again",
+                  f"  buyer reject {order_id}    before that deadline: {order.amount - half} to you, {half} to the seller",
+                  f"  buyer confirm {order_id}   pay the seller {order.amount}",
+                  "  do nothing: after that deadline the seller can collect the full price"]
+    return "\n".join(lines)
+
+
 def _deliver(service: BuyerService, purchase, wait: float) -> None:
-    verdict = service.collect(purchase, wait)
+    try:
+        verdict = service.collect(purchase, wait)
+    except (BuyerError, ProtocolError, ConnectionError) as error:
+        typer.echo(f"error: {error}\n{_options(service, purchase.order_id)}", err=True)
+        raise typer.Exit(1) from None
     receipt = purchase.delivery.receipt
     typer.echo(f"\n--- result ---\n{purchase.delivery.output}\n--------------")
     typer.echo(f"usage reported by provider: {receipt.promptTokens} in, {receipt.completionTokens} out")
     typer.echo("consistency checks: " + ("passed" if verdict.ok else "FAILED: " + "; ".join(verdict.problems)))
     typer.echo(verdict.note)
     if not verdict.ok:
+        typer.echo(_options(service, purchase.order_id))
         raise typer.Exit(3)
 
 
@@ -191,7 +227,7 @@ def buyer_buy(
     home: Home = BUYER_HOME,
 ):
     """Get a quote, pay into escrow, receive the result, then confirm or reject it."""
-    text = prompt_file.read_text() if prompt_file else prompt
+    text = prompt_file.read_text(encoding="utf-8-sig") if prompt_file else prompt
     service = _buyer(rpc, deployment, home)
     offer = service.request_offer(url, max_spend, seller, weights)
     show({"seller": offer.quote.seller, "price": offer.quote.amount, "terms": offer.terms.model_dump(),
@@ -236,10 +272,11 @@ def buyer_orders(rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home =
 
 
 def main() -> None:
-    # Terminate like Ctrl+C, so child processes and servers shut down cleanly.
-    signal.signal(signal.SIGTERM, lambda *_: os.kill(os.getpid(), signal.SIGINT))
+    interrupt_on_termination()
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(errors="replace")  # a console that lacks a character must not fail a paid order
     try:
         app()
-    except (BuyerError, ChainError, ProtocolError, ConnectionError, httpx.HTTPError, ValueError, OSError) as error:
+    except (BuyerError, ChainError, ProtocolError, LockedError, httpx.HTTPError, ValueError, OSError) as error:
         typer.echo(f"error: {error}", err=True)
         raise SystemExit(1) from None

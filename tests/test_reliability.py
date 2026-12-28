@@ -1,0 +1,386 @@
+"""Orders must end correctly without extra transactions, through short outages, crashes and pauses.
+
+Each fault ends in `ended`, which checks the final on-chain state, the three balances and the number of runs,
+and prints them (`pytest -rP` shows the lines).
+"""
+
+import sqlite3
+import threading
+import time
+
+import pytest
+from conftest import PRICE, START, URL
+from fastapi.testclient import TestClient
+from typer.testing import CliRunner
+
+from peercompute import cli
+from peercompute.backends import Generation
+from peercompute.buyer import BuyerError, BuyerService, ProviderRefused
+from peercompute.chain import Chain, ChainError
+from peercompute.provider import Refused, public_app
+from peercompute.store import Store
+
+UNPAID, LOCKED, PAID = (START, 0, 0), (START - PRICE, 0, PRICE), (START - PRICE, PRICE, 0)
+
+
+def ended(world, purchase, state, balances, runs):
+    order_id = purchase if isinstance(purchase, str) else purchase.order_id
+    actual = (world.chain.order(order_id).state, world.balances(), world.backend.calls)
+    print("OUTCOME state=%s buyer/seller/escrow=%s runs=%s" % actual)
+    assert actual == (state, balances, runs)
+
+
+def unavailable(*_):
+    raise ChainError("temporary outage")
+
+
+def wait_past(world, deadline):
+    """Real time only: nothing is mined by hand and no transaction is sent."""
+    time.sleep(max(0, deadline + 2 - time.time()))
+    assert world.chain.block_time() > deadline
+
+
+# -- 1. idle chain ----------------------------------------------------------------------------------
+def test_idle_buyer_gets_a_refund_without_the_provider(world):
+    world.provider.config.offer.delivery_window = 20
+    purchase = world.buy()
+    deadline = world.chain.order(purchase.order_id).deliver_by
+    time.sleep(max(0, deadline - 3 - time.time()))
+    with pytest.raises(ChainError, match="TooEarly"):
+        world.buyer.close("refund", purchase.order_id)
+    wait_past(world, deadline)
+    world.buyer.close("refund", purchase.order_id)
+    ended(world, purchase, "Refunded", UNPAID, 0)
+
+
+def test_idle_provider_collects_without_the_buyer(world):
+    world.provider.config.offer.review_window = 12
+    purchase = world.buy()
+    assert world.buyer.collect(purchase).ok
+    deadline = world.chain.order(purchase.order_id).review_by
+    time.sleep(max(0, deadline - 3 - time.time()))
+    world.provider.sweep()
+    with pytest.raises(ChainError, match="TooEarly"):
+        world.provider.chain.close("claim", purchase.order_id)
+    wait_past(world, deadline)
+    world.provider.sweep()
+    ended(world, purchase, "Settled", PAID, 1)
+
+
+# -- 2. results stay available ----------------------------------------------------------------------
+def test_result_survives_outage_restart_and_new_config(world, monkeypatch):
+    world.provider.config.offer.result_ttl = 100
+    purchase = world.buy()
+    with monkeypatch.context() as patch:
+        patch.setattr(world.provider.chain, "deliver", unavailable)
+        reply = world.http.post("/v0/inference", json=purchase.sent.model_dump())
+        assert reply.json()["error"] == "chain_unavailable"
+        world.advance(30)
+        world.provider.sweep()
+        assert world.chain.order(purchase.order_id).state == "Funded"
+    restarted = world.new_provider(result_ttl=60)  # a shorter promise applies to new quotes only
+    restarted.sweep()
+    order = world.chain.order(purchase.order_id)
+    assert order.state == "Delivered"
+    committed = order.review_by - order.review_window
+
+    world.buyer.http = TestClient(public_app(restarted), base_url=URL)
+    assert world.buyer.collect(purchase).ok
+    world.buyer.close("confirm", purchase.order_id)
+    world.advance(committed + 90 - world.chain.block_time())
+    with monkeypatch.context() as patch:
+        patch.setattr(restarted.chain, "block_time", unavailable)
+        with pytest.raises(ChainError):
+            restarted.sweep()
+    restarted.sweep()
+    assert world.buyer.collect(purchase).ok, "kept for 100 s after the commit, although already settled"
+    world.advance(15)
+    restarted.sweep()
+    assert restarted.store.get(purchase.order_id)["delivery"] is None
+    with pytest.raises(ProviderRefused, match="erased"):
+        world.buyer.collect(purchase)
+    ended(world, purchase, "Settled", PAID, 1)
+
+
+def test_result_is_kept_while_the_chain_does_not_answer(world, monkeypatch):
+    world.provider.config.offer.result_ttl = 60
+    purchase = world.buy()
+    assert world.buyer.collect(purchase).ok
+    world.advance(200)
+    with monkeypatch.context() as patch:
+        patch.setattr(world.provider.chain, "order", unavailable)
+        world.provider.sweep()
+    assert world.provider.store.get(purchase.order_id)["delivery"] is not None
+    world.provider.sweep()
+    assert world.provider.store.get(purchase.order_id)["delivery"] is None
+    ended(world, purchase, "Settled", PAID, 1)
+
+
+def test_journal_from_v0_1_is_upgraded(tmp_path):
+    path = tmp_path / "orders.sqlite"
+    old = sqlite3.connect(path)
+    old.execute(
+        "CREATE TABLE orders (id TEXT PRIMARY KEY, offer TEXT NOT NULL, forget_after INTEGER NOT NULL,"
+        " state TEXT NOT NULL DEFAULT 'quoted', request_digest TEXT, delivery TEXT, completed_at INTEGER)"
+    )
+    old.execute("INSERT INTO orders VALUES ('a', '{}', 1, 'done', 'r', 'answer', 1000)")
+    old.execute("INSERT INTO orders VALUES ('b', '{}', 1, 'closed', 'r', 'answer', 1000)")
+    old.commit()
+    old.close()
+    for _ in range(2):
+        store = Store(path)
+        store.erase_outputs(1050, 100)
+        assert store.get("b")["delivery"] == "answer"
+        store.close()
+    store = Store(path)
+    store.erase_outputs(1101, 100)
+    assert (store.get("a")["delivery"], store.get("b")["delivery"]) == ("answer", None)
+    store.close()
+
+
+# -- 3. paying ---------------------------------------------------------------------------------------
+def record(world, purchase):
+    return (world.buyer_home / f"orders/{purchase.order_id}.json").read_bytes()
+
+
+def test_repeated_and_conflicting_payment_calls(world):
+    purchase = world.buy("original")
+    assert world.buyer.collect(purchase).ok
+    before, height = record(world, purchase), world.chain.w3.eth.get_transaction_count(world.buyer_address)
+    again = world.buyer.fund(URL, purchase.offer, "original", 32)
+    assert (again.sent, again.fund_tx, again.delivery) == (purchase.sent, purchase.fund_tx, purchase.delivery)
+    for change in (("other", 32), ("original", 31), ("original", 32, 500), ("original", 32, 0, 7)):
+        with pytest.raises(BuyerError, match="already has a different request"):
+            world.buyer.fund(URL, purchase.offer, *change)
+    assert record(world, purchase) == before
+    assert world.chain.w3.eth.get_transaction_count(world.buyer_address) == height, "sent another transaction"
+    ended(world, purchase, "Delivered", LOCKED, 1)
+
+
+@pytest.mark.parametrize("prompts", [("same", "same"), ("one", "two")])
+def test_simultaneous_payment_of_one_quote(world, prompts):
+    offer, start, done = world.buyer.request_offer(URL, PRICE), threading.Barrier(2), []
+
+    def attempt(prompt):
+        chain = Chain(world.rpc, world.deployment, world.chain.account)  # as separate programs would
+        service = BuyerService(chain, world.buyer_home, client=world.http)
+        start.wait()
+        try:
+            done.append(service.fund(URL, offer, prompt, 32))
+        except BuyerError as error:
+            done.append(error)
+
+    threads = [threading.Thread(target=attempt, args=(p,)) for p in prompts]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    paid = [d for d in done if not isinstance(d, Exception)]
+    assert len(paid) == (2 if prompts[0] == prompts[1] else 1) and len(done) == 2
+    assert all(p.sent == paid[0].sent and p.fund_tx == paid[0].fund_tx for p in paid)
+    stored = world.buyer.load(paid[0].order_id)
+    assert (stored.sent, stored.fund_tx) == (paid[0].sent, paid[0].fund_tx)
+    assert world.buyer.collect(stored).ok
+    assert world.chain.token.functions.allowance(world.buyer_address, world.deployment.escrow).call() == 0
+    ended(world, stored, "Delivered", LOCKED, 1)
+
+
+@pytest.mark.parametrize("resume", ["fund", "fetch"])
+def test_crash_between_payment_and_its_record(world, monkeypatch, resume):
+    offer, write = world.buyer.request_offer(URL, PRICE), world.buyer._write
+
+    def crash(purchase):
+        if purchase.fund_tx:
+            raise KeyboardInterrupt
+        write(purchase)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(world.buyer, "_write", crash)
+        with pytest.raises(KeyboardInterrupt):
+            world.buyer.fund(URL, offer, "hello", 32)
+    (order_id,) = world.buyer.list_ids()
+    assert world.buyer.load(order_id).fund_tx is None and world.balances() == LOCKED
+    if resume == "fund":
+        purchase = world.buyer.fund(URL, offer, "hello", 32)
+        assert purchase.fund_tx and world.buyer.load(order_id).fund_tx == purchase.fund_tx
+    else:
+        purchase = world.buyer.load(order_id)
+    assert world.buyer.collect(purchase).ok
+    tx = world.buyer.load(order_id).fund_tx
+    assert world.chain.w3.eth.get_transaction_receipt(tx)["to"] == world.deployment.escrow
+    ended(world, purchase, "Delivered", LOCKED, 1)
+
+
+def test_crash_before_payment_can_be_resumed(world, monkeypatch):
+    offer = world.buyer.request_offer(URL, PRICE)
+    with monkeypatch.context() as patch:
+        patch.setattr(world.chain, "fund", unavailable)
+        with pytest.raises(ChainError):
+            world.buyer.fund(URL, offer, "hello", 32)
+    (order_id,) = world.buyer.list_ids()
+    before = world.buyer.load(order_id).sent
+    purchase = world.buyer.fund(URL, offer, "hello", 32)
+    assert purchase.sent == before and world.buyer.collect(purchase).ok
+    ended(world, purchase, "Delivered", LOCKED, 1)
+
+
+# -- 4. output limits -------------------------------------------------------------------------------
+def answer(world, tokens):
+    def generate(*_):
+        world.backend.calls += 1
+        return Generation("some words", 1, tokens)
+
+    world.backend.generate = generate
+
+
+@pytest.mark.parametrize("tokens", [1, 2])
+def test_output_up_to_the_limit_is_paid(world, tokens):
+    answer(world, tokens)
+    purchase = world.buy(max_tokens=2)
+    assert world.buyer.collect(purchase).ok
+    world.advance(61)
+    world.provider.sweep()
+    ended(world, purchase, "Settled", PAID, 1)
+
+
+@pytest.mark.parametrize("outage", [False, True])
+def test_output_over_the_limit_is_refunded(world, monkeypatch, outage):
+    answer(world, 3)
+    purchase = world.buy(max_tokens=2)
+    with monkeypatch.context() as patch:
+        if outage:
+            patch.setattr(world.provider.chain, "close", unavailable)
+        with pytest.raises(ProviderRefused, match="inference_failed"):
+            world.buyer.collect(purchase)
+        if outage:
+            world.provider.sweep()
+            ended(world, purchase, "Funded", LOCKED, 1)
+    world.provider.sweep()
+    world.advance(200)
+    world.provider.sweep()
+    with pytest.raises(ProviderRefused, match="inference_failed"):
+        world.buyer.collect(purchase)
+    ended(world, purchase, "Refunded", UNPAID, 1)
+
+
+def test_failed_check_shows_the_choices_and_decides_nothing(world, monkeypatch):
+    purchase, real = world.buy(), world.buyer._call
+    assert world.buyer.collect(purchase).ok
+    before = record(world, purchase)
+    monkeypatch.setattr(world.buyer, "_call", lambda *a, **k: {**real(*a, **k), "output": "forged"})
+    monkeypatch.setattr(cli, "_buyer", lambda *_: world.buyer)
+    shown = CliRunner().invoke(cli.app, ["buyer", "fetch", purchase.order_id])
+    assert shown.exit_code == 3
+    for text in ("output digest does not match", "is Delivered", "review deadline: 20", "s left)", "buyer reject 0x",
+                 "125001 to you, 125000 to the seller", "buyer confirm 0x", "do nothing"):
+        assert text in shown.output, shown.output
+    assert record(world, purchase) == before, "a bad answer replaced a good one"
+    monkeypatch.setattr(world.buyer, "_call", lambda *a, **k: {"output": "not a delivery"})
+    broken = CliRunner().invoke(cli.app, ["buyer", "fetch", purchase.order_id])
+    assert broken.exit_code == 1 and "malformed delivery" in broken.output and "review deadline" in broken.output
+    ended(world, purchase, "Delivered", LOCKED, 1)
+
+
+# -- 5. pausing -------------------------------------------------------------------------------------
+def test_quote_paid_during_a_pause_is_refunded(world):
+    offer = world.buyer.request_offer(URL, PRICE)
+    world.provider.paused = True
+    world.provider.sweep()
+    purchase = world.buyer.fund(URL, offer, "hello", 32)  # the buyer then goes away
+    for _ in range(3):
+        world.provider.sweep()
+    ended(world, purchase, "Refunded", UNPAID, 0)
+    world.provider.paused = False
+    world.provider.sweep()
+    with pytest.raises(ProviderRefused, match="refunded"):
+        world.buyer.collect(purchase)
+    ended(world, purchase, "Refunded", UNPAID, 0)
+    fresh = world.buy()
+    assert world.buyer.collect(fresh).ok
+    ended(world, fresh, "Delivered", LOCKED, 1)
+
+
+def test_unpaid_quote_survives_a_short_pause(world):
+    offer = world.buyer.request_offer(URL, PRICE)
+    world.provider.paused = True
+    world.provider.sweep()
+    world.provider.paused = False
+    purchase = world.buyer.fund(URL, offer, "hello", 32)
+    assert world.buyer.collect(purchase).ok
+    ended(world, purchase, "Delivered", LOCKED, 1)
+
+
+def test_pause_refund_waits_for_the_chain(world, monkeypatch):
+    purchase = world.buy()
+    world.provider.paused = True
+    with monkeypatch.context() as patch:
+        patch.setattr(world.provider.chain, "close", unavailable)
+        world.provider.sweep()
+        ended(world, purchase, "Funded", LOCKED, 0)
+        world.provider.paused = False  # already promised back, so it must not start now
+        with pytest.raises(ProviderRefused, match="refunded"):
+            world.buyer.collect(purchase)
+    world.provider.sweep()
+    ended(world, purchase, "Refunded", UNPAID, 0)
+
+
+@pytest.mark.parametrize("winner", ["pause", "start", "still running"])
+def test_pause_and_start_at_the_same_moment(world, monkeypatch, winner):
+    """Each side has passed its own checks before the other acts; only the atomic state change decides."""
+    purchase, store = world.buy(), world.provider.store
+    if winner == "pause":
+        real = store.start
+
+        def start(*args):
+            world.provider.paused = True
+            world.provider.sweep()
+            return real(*args)
+
+        monkeypatch.setattr(store, "start", start)
+        with pytest.raises(Refused, match="refunded"):
+            world.provider.infer(purchase.sent)
+        ended(world, purchase, "Refunded", UNPAID, 0)
+    else:
+        move, results = store.move, []
+
+        def late(order_id, old, new):
+            if old == "quoted" and not results:
+                results.append(None)
+                if winner == "still running":
+                    results.append(store.start(order_id, "a request"))
+                else:
+                    world.provider.paused = False
+                    results.append(world.provider.infer(purchase.sent))
+                    world.provider.paused = True
+            return move(order_id, old, new)
+
+        monkeypatch.setattr(store, "move", late)
+        world.provider.paused = True
+        world.provider.sweep()
+        if winner == "still running":
+            assert results[1] is True and store.get(purchase.order_id)["state"] == "running"
+            ended(world, purchase, "Funded", LOCKED, 0)
+        else:
+            assert store.get(purchase.order_id)["state"] == "done" and world.buyer.collect(purchase).ok
+            ended(world, purchase, "Delivered", LOCKED, 1)
+
+
+def test_running_order_finishes_during_a_pause(world):
+    purchase, entered, release = world.buy(), threading.Event(), threading.Event()
+    real, verdicts = world.backend.generate, []
+
+    def slow(*args):
+        entered.set()
+        release.wait(20)
+        return real(*args)
+
+    world.backend.generate = slow
+    thread = threading.Thread(target=lambda: verdicts.append(world.buyer.collect(purchase)))
+    thread.start()
+    assert entered.wait(10)
+    world.provider.paused = True
+    world.provider.sweep()
+    release.set()
+    thread.join()
+    assert verdicts[0].ok
+    world.advance(61)
+    world.provider.sweep()
+    ended(world, purchase, "Settled", PAID, 1)

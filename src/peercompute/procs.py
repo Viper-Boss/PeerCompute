@@ -1,0 +1,46 @@
+"""Start and stop helper programs the same way on every system, without leaving children behind."""
+
+import os
+import signal
+import subprocess
+
+WINDOWS = os.name == "nt"
+
+
+def spawn(command: list, **options) -> subprocess.Popen:
+    """In a group of its own, so that it can be asked to stop without also stopping the caller."""
+    group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {"start_new_session": True}
+    return subprocess.Popen(command, **group, **options)
+
+
+def stop(process: subprocess.Popen, grace: float = 15) -> bool:
+    """Ask a spawned program to stop; after `grace` seconds kill it with its children. True if it obeyed."""
+    if process.poll() is not None:
+        return True
+    try:
+        # Windows cannot send SIGINT to a group; Ctrl+Break is its equivalent there.
+        process.send_signal(signal.CTRL_BREAK_EVENT if WINDOWS else signal.SIGINT)
+        process.wait(grace)
+        return True
+    except (subprocess.TimeoutExpired, OSError):
+        kill_tree(process)
+        return False
+
+
+def kill_tree(process: subprocess.Popen) -> None:
+    if WINDOWS:
+        taskkill = os.path.join(os.environ["SystemRoot"], "System32", "taskkill.exe")
+        subprocess.run([taskkill, "/T", "/F", "/PID", str(process.pid)], capture_output=True)
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    process.wait(10)
+
+
+def interrupt_on_termination() -> None:
+    """Treat a request to terminate like Ctrl+C, so that every `finally` runs."""
+    for name in ("SIGTERM", "SIGBREAK"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), lambda *_: signal.raise_signal(signal.SIGINT))

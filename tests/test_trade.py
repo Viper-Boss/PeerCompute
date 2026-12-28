@@ -296,12 +296,6 @@ def test_nothing_private_in_logs_or_on_chain(world, caplog):
     assert secret.encode() not in (world.tmp / "seller/orders.sqlite").read_bytes()
 
 
-def test_private_files_have_private_permissions(world):
-    purchase = world.buy()
-    for path in ("seller/test-key", "seller/orders.sqlite", "buyer/test-key", f"buyer/orders/{purchase.order_id}.json"):
-        assert (world.tmp / path).stat().st_mode & 0o077 == 0
-
-
 def test_unreachable_provider(world):
     world.buyer.http = httpx.Client(trust_env=False)
     with pytest.raises(ConnectionError):

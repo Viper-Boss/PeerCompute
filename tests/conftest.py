@@ -54,8 +54,7 @@ def rpc():
         port = probe.getsockname()[1]
     process = devchain.start_anvil(port)
     yield f"http://127.0.0.1:{port}"
-    process.terminate()
-    process.wait()
+    devchain.stop_anvil(process)
 
 
 @pytest.fixture

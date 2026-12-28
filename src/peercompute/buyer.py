@@ -1,6 +1,7 @@
 """Buyer: checks an offer before paying, and a delivery before confirming."""
 
 import json
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,7 +12,7 @@ from pydantic import ValidationError
 
 from .backends import is_loopback
 from .chain import Chain, Order
-from .local import write_private
+from .local import file_lock, write_private
 from .protocol import (
     CHAIN_ID,
     PROTOCOL,
@@ -148,34 +149,59 @@ class BuyerService:
         require_signer(quote, self.escrow, offer.signature, quote.seller)
 
     def fund(self, url: str, offer: Offer, prompt: str, max_tokens: int, temperature_milli: int = 0, seed: int = 0) -> Purchase:
-        """Spends test money. Call only after the user agreed to this exact offer."""
+        """Spends test money. Call only after the user agreed to this exact offer.
+
+        Repeating a call with the same offer and request resumes it and never pays twice. A different request
+        for the same offer is refused, and the recorded order stays as it is.
+        """
         if not 0 < len(prompt) <= offer.terms.max_prompt_chars:
             raise BuyerError(f"prompt must have 1 to {offer.terms.max_prompt_chars} characters")
         if not 0 < max_tokens <= offer.terms.max_output_tokens:
             raise BuyerError(f"output length must be 1 to {offer.terms.max_output_tokens} tokens")
-        amount = offer.quote.amount
-        if (held := self.chain.balance(self.address)) < amount:
-            raise BuyerError(f"insufficient balance: have {held}, need {amount}")
+        order_id = digest(offer.quote, self.escrow)
+        with self._locked():
+            purchase = self._read(order_id)
+            if purchase is None:
+                if (held := self.chain.balance(self.address)) < offer.quote.amount:
+                    raise BuyerError(f"insufficient balance: have {held}, need {offer.quote.amount}")
+                sent = self._sign_request(order_id, prompt, max_tokens, temperature_milli, seed)
+                purchase = Purchase(check_url(url), offer, sent)
+                self._write(purchase)  # before any money moves
+            else:
+                old = purchase.sent.request
+                same = (purchase.sent.prompt, old.maxTokens, old.temperatureMilli, old.seed)
+                if same != (prompt, max_tokens, temperature_milli, seed) or purchase.offer != offer:
+                    raise BuyerError(f"order {order_id} already has a different request; it was left unchanged")
+            self._pay(purchase)
+        return purchase
+
+    def _pay(self, purchase: Purchase) -> None:
+        if purchase.fund_tx is not None:
+            return
+        quote = purchase.offer.quote
+        if self.chain.order(purchase.order_id).state == "None":
+            # Should this fail or its answer get lost, the contract still accepts one payment per quote.
+            self.chain.approve(quote.amount)
+            purchase.fund_tx = self.chain.fund(quote, purchase.offer.signature)
+        else:
+            purchase.fund_tx = self.chain.find_fund_tx(purchase.order_id)
+        self._write(purchase)
+
+    def _sign_request(self, order_id: str, prompt: str, max_tokens: int, temperature_milli: int, seed: int):
         salt = new_salt()
         request = InferenceRequest(
-            orderId=digest(offer.quote, self.escrow),
+            orderId=order_id,
             promptDigest=salted_digest(salt, prompt),
             maxTokens=max_tokens,
             temperatureMilli=temperature_milli,
             seed=seed,
         )
-        sent = SignedInference(
+        return SignedInference(
             request=request,
             prompt=prompt,
             prompt_salt=salt,
             signature=sign(request, self.escrow, self.chain.account),
         )
-        purchase = Purchase(check_url(url), offer, sent)
-        self.save(purchase)  # before any money moves
-        self.chain.approve(amount)
-        purchase.fund_tx = self.chain.fund(offer.quote, offer.signature)
-        self.save(purchase)
-        return purchase
 
     def collect(self, purchase: Purchase, wait: float = 300) -> Verdict:
         """Ask for the inference, or for its stored result. Safe to repeat: an order runs at most once."""
@@ -205,7 +231,7 @@ class BuyerService:
         order = self.chain.order(purchase.order_id)
         verdict = self.verifier.check(purchase.offer, purchase.sent, delivery, order)
         purchase.delivery = delivery
-        self.save(purchase)
+        self._record(purchase, keep_old=not verdict.ok)
         return verdict
 
     def order(self, order_id: str) -> Order:
@@ -214,16 +240,40 @@ class BuyerService:
     def close(self, action: str, order_id: str) -> str:
         return self.chain.close(action, order_id)
 
-    def save(self, purchase: Purchase) -> None:
+    # -- records ------------------------------------------------------------------------------------
+    def _locked(self):
+        return file_lock(self.orders / ".lock", wait=90)
+
+    def _write(self, purchase: Purchase) -> None:
         write_private(self.orders / f"{purchase.order_id}.json", purchase.to_json())
 
-    def load(self, order_id: str) -> Purchase:
-        if len(order_id) != 66 or not all(c in "0123456789abcdefx" for c in order_id):
-            raise BuyerError("not an order id")
+    def _read(self, order_id: str) -> Purchase | None:
         try:
-            return Purchase.from_json((self.orders / f"{order_id}.json").read_text())
+            text = (self.orders / f"{order_id}.json").read_text(encoding="utf-8")
         except FileNotFoundError:
-            raise BuyerError("no such order in this buyer's records") from None
+            return None
+        return Purchase.from_json(text)
+
+    def _record(self, purchase: Purchase, keep_old: bool) -> None:
+        """Add a delivery to the stored order without losing anything already stored."""
+        with self._locked():
+            stored = self._read(purchase.order_id) or purchase
+            if stored.sent != purchase.sent:
+                raise BuyerError("the stored order has a different request; it was left unchanged")
+            if stored.delivery is None or not keep_old:
+                stored.delivery = purchase.delivery
+            stored.fund_tx = stored.fund_tx or self.chain.find_fund_tx(purchase.order_id)
+            purchase.fund_tx = stored.fund_tx
+            self._write(stored)
+
+    def load(self, order_id: str) -> Purchase:
+        if not re.fullmatch(r"0x[0-9a-f]{64}", order_id):
+            raise BuyerError("not an order id")
+        with self._locked():
+            purchase = self._read(order_id)
+        if purchase is None:
+            raise BuyerError("no such order in this buyer's records")
+        return purchase
 
     def list_ids(self) -> list[str]:
         return sorted(p.stem for p in self.orders.glob("0x*.json"))

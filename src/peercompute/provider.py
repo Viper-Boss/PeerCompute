@@ -9,8 +9,8 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from .backends import Backend
-from .chain import Chain, ChainError
+from .backends import Backend, BackendError
+from .chain import Chain, ChainError, Order
 from .config import ProviderConfig
 from .protocol import (
     CHAIN_ID,
@@ -97,7 +97,9 @@ class ProviderService:
             signature=sign(quote, self.escrow, self.chain.account),
         )
         order_id = digest(quote, self.escrow)
-        self.store.add_quote(order_id, offer.model_dump_json(), quote.expiresAt + quote.deliveryWindow)
+        self.store.add_quote(
+            order_id, offer.model_dump_json(), quote.expiresAt + quote.deliveryWindow, cfg.result_ttl
+        )
         log.info("quoted order=%s", order_id)
         return offer
 
@@ -149,6 +151,9 @@ class ProviderService:
             made = self.backend.generate(
                 sent.prompt, request.maxTokens, request.temperatureMilli / 1000, request.seed
             )
+            if made.completion_tokens > request.maxTokens:
+                # Known to break the buyer's limit, so it must never become payable.
+                raise BackendError("model server exceeded the requested output length")
             salt, now = new_salt(), self.chain.now()
             receipt = Receipt(
                 orderId=order_id,
@@ -199,7 +204,7 @@ class ProviderService:
         if state == "running":
             raise Refused(409, "running", "inference is still running")
         if state in ("failed", "refunded"):
-            raise Refused(502, "inference_failed", "inference failed; the order is being refunded")
+            raise Refused(502, "inference_failed", "no result was produced; the order is being refunded")
         return self._commit(order_id)
 
     def _check_funding(self, order_id: str, quote: Quote) -> None:
@@ -227,31 +232,45 @@ class ProviderService:
 
     # -- housekeeping -------------------------------------------------------------------------------
     def sweep(self) -> None:
-        """Collect overdue payments, return money for work not done, and erase old outputs."""
-        now = self.chain.now()
+        """Collect overdue payments, return money for work not done, and erase old outputs.
+
+        Deadlines are compared with block time, as the contract does. If the chain cannot be reached nothing
+        is erased: whether an output is still needed is only known from the chain.
+        """
+        now = self.chain.block_time()
         for row in self.store.open_orders():
             order_id, state = row["id"], row["state"]
             try:
-                if state == "quoted" and now > row["forget_after"]:
+                if state == "quoted" and (self.paused or now > row["forget_after"]):
                     if self.chain.order(order_id).state == "Funded":
-                        self.chain.close("refund", order_id)
-                    self.store.delete(order_id)
+                        # Loses to a request that starts the order at the same moment, and vice versa.
+                        self._give_back(order_id, "quoted")
+                    elif now > row["forget_after"]:
+                        self.store.forget_quote(order_id)
                 elif state == "failed":
                     self._refund_failed(order_id)
                 elif state == "done":
                     order = self.chain.order(order_id)
                     if order.state == "Funded" and now <= order.deliver_by:
                         self._commit(order_id)
-                    elif order.state == "Funded":
+                    elif order.state in ("Funded", "Refunded"):
                         self._give_back(order_id, "done")
-                    elif order.state == "Delivered" and now > order.review_by:
-                        log.info("claimed order=%s tx=%s", order_id, self.chain.close("claim", order_id))
-                        self.store.move(order_id, "done", "closed")
-                    elif order.state != "Delivered":
-                        self.store.move(order_id, "done", "closed")
+                    elif order.state == "Delivered" and now <= order.review_by:
+                        pass  # the buyer may still fetch the result and decide
+                    else:
+                        if order.state == "Delivered":
+                            log.info("claimed order=%s tx=%s", order_id, self.chain.close("claim", order_id))
+                        self.store.close_order(order_id, self._erase_after(row, order))
             except (ChainError, Refused, OSError) as error:
                 log.warning("sweep will retry order=%s error=%s", order_id, error)
-        self.store.erase_outputs(now - self.config.offer.result_ttl)
+        self.store.erase_outputs(now, self.config.offer.result_ttl)
+
+    def _erase_after(self, row, order: Order) -> int:
+        """Through the review window, and for the promised time since the result went on chain."""
+        # A replaced test chain does not know the order; then only the time of completion is left to go by.
+        committed = order.review_by - order.review_window if order.review_by else row["completed_at"]
+        promised = row["result_ttl"] or self.config.offer.result_ttl
+        return max(order.review_by, committed + promised)
 
     def _row(self, order_id: str):
         row = self.store.get(order_id)
