@@ -216,7 +216,8 @@ uv run peercompute buyer result 订单号 --show
 
 - 只读取本机的一个文件，不联网，不发交易，不新建或改写任何文件。放在别的目录时加 `--home 目录`
 - 不加 `--show` 只显示检查结果，不显示回答。加了之后回答在 `output` 里，控制字符以 JSON 转义显示
-- `result_received`：本机是否存有回答。`locally_consistent`：回答是否由卖家签名，并与这个订单、请求和模型配置一致。`checks_when_received`：当初收到时，包括链上摘要在内的检查是否通过；`not recorded` 表示旧版记录没有保存这一项
+- `result_received`：本机是否存有回答。`locally_consistent`：回答是否由卖家签名，并与这个订单、请求和模型配置一致。`checks_when_received`：当初收到时，包括链上摘要在内的检查结论，`passed` 通过，`failed` 没通过，`not recorded` 表示旧版记录没有保存这一项。`viewable`：现在能否显示，要求内容一致，且收到时没有检查失败
+- 这三项互相独立，在 `buyer status` 的 `local_result` 里含义相同。例如收到时与链上摘要不符的回答，`locally_consistent` 仍是 `true`，但 `checks_when_received` 是 `failed`，`viewable` 是 `false`
 - `chain_verified` 固定为 `false`：这个命令不查询链，不能说明订单已结算，也不能证明实际使用的模型。链上状态请用 `buyer status` 查询
 - 退出码：`0` 有回答且检查通过；`1` 没有可用的记录或回答；`3` 有回答但检查不通过，此时即使加 `--show` 也不会显示内容
 - 如果卖家已清除结果，本机也没有保存，回答就找不回来了

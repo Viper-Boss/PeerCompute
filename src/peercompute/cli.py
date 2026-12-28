@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 import unicodedata
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 
@@ -178,22 +179,47 @@ def buyer_info(url: str, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home
 NO_RECORD = "no record of this order in this folder, so its result cannot be fetched from here"
 
 
-def _answer_problems(purchase: Purchase) -> list[str]:
-    """Why the stored answer must not be trusted. Empty if nothing here speaks against it. Needs no network."""
-    problems = local_problems(purchase.offer, purchase.sent, purchase.delivery)
-    if purchase.delivery_ok is False:
-        problems.append("it failed the checks when it was received")
-    return problems
+@dataclass(frozen=True)
+class SavedAnswer:
+    """What can be said without any network about the answer in a buyer's record. All commands show this one view."""
+
+    order_id: str
+    problems: list[str]  # found now, in the stored content itself
+    delivery_ok: bool | None  # noted when it was received; includes the check against the chain
+
+    @classmethod
+    def of(cls, purchase: Purchase | None) -> "SavedAnswer | None":
+        if purchase is None or purchase.delivery is None:
+            return None
+        found = local_problems(purchase.offer, purchase.sent, purchase.delivery)
+        return cls(purchase.order_id, found, purchase.delivery_ok)
+
+    @property
+    def viewable(self) -> bool:
+        return not self.problems and self.delivery_ok is not False
+
+    @property
+    def command(self) -> str:
+        return f"buyer result {self.order_id}{' --show' if self.viewable else ''}"
+
+    def fields(self) -> dict:
+        return {
+            "locally_consistent": not self.problems,
+            "checks_when_received": {True: "passed", False: "failed", None: "not recorded"}[self.delivery_ok],
+            "viewable": self.viewable,
+        }
+
+    def trouble(self) -> str:
+        return "it does not pass the checks" if self.problems else "it failed the checks when it was received"
 
 
-def _saved_answer(purchase: Purchase | None) -> str:
+def _about(saved: SavedAnswer | None) -> str:
     """One line about the copy in the buyer's own record."""
-    if purchase is None or purchase.delivery is None:
+    if saved is None:
         return "no answer is stored on this computer"
-    if _answer_problems(purchase):
-        return "an answer is stored on this computer, but it does not pass the checks"
-    return (f"an answer received earlier is stored on this computer: `buyer result {purchase.order_id} --show`"
-            " shows it without any network")
+    if not saved.viewable:
+        return f"an answer is stored on this computer, but {saved.trouble()}"
+    return f"an answer received earlier is stored on this computer: `{saved.command}` shows it without any network"
 
 
 def _options(service: BuyerService, order_id: str, erased: bool = False) -> str:
@@ -207,7 +233,8 @@ def _options(service: BuyerService, order_id: str, erased: bool = False) -> str:
         record, problem = None, str(error)
     except BuyerError:
         record, problem = None, NO_RECORD
-    saved = _saved_answer(record) if erased or (record and record.delivery) else None
+    answer = SavedAnswer.of(record)
+    saved = _about(answer) if erased or answer else None
     if erased:
         saved = f"the seller has erased the result and cannot send it again; {saved}"
     try:
@@ -325,7 +352,7 @@ def buyer_result(
 def _stored_result(order_id: str, show_output: bool, home: Path) -> tuple[dict, int]:
     """Exit codes as for `buyer fetch`: 1 if there is no answer to look at, 3 if it does not pass the checks."""
     view = {"order": order_id, "record_status": "ok", "result_received": None, "locally_consistent": None,
-            "problems": [], "checks_when_received": None, "chain_verified": False, "usage_reported_by_seller": None,
+            "problems": [], "checks_when_received": None, "viewable": False, "chain_verified": False, "usage_reported_by_seller": None,
             "meaning": None, "notes": []}
     try:
         purchase = stored_purchase(home, order_id)
@@ -340,13 +367,10 @@ def _stored_result(order_id: str, show_output: bool, home: Path) -> tuple[dict, 
         view.update(meaning="no answer is stored on this computer",
                     notes=[f"`buyer status {order_id}` shows whether it can still be fetched from the seller"])
         return view, 1
-    receipt, problems = purchase.delivery.receipt, local_problems(purchase.offer, purchase.sent, purchase.delivery)
-    view.update(
-        locally_consistent=not problems, problems=problems,
-        checks_when_received={True: "passed", False: "failed", None: "not recorded"}[purchase.delivery_ok],
-    )
-    if _answer_problems(purchase):
-        view.update(meaning="an answer is stored, but it does not pass the checks, so it is not shown")
+    receipt, saved = purchase.delivery.receipt, SavedAnswer.of(purchase)
+    view.update(saved.fields(), problems=saved.problems)
+    if not saved.viewable:
+        view.update(meaning=f"an answer is stored, but {saved.trouble()}, so it is not shown")
         return view, 3
     view.update(
         usage_reported_by_seller={"prompt": receipt.promptTokens, "completion": receipt.completionTokens},
@@ -405,10 +429,9 @@ def _status(order_id: str, rpc: str, deployment: Path, home: Path) -> dict:
             "payment_noted": purchase.fund_tx is not None, "result_received": purchase.delivery is not None},
         "local_result": None,
     }
-    if purchase and purchase.delivery:
-        good = not _answer_problems(purchase)
-        view["local_result"] = {"locally_consistent": good, "command": f"buyer result {order_id}{' --show' * good}"}
-        view["notes"].append(_saved_answer(purchase))
+    if saved := SavedAnswer.of(purchase):
+        view["local_result"] = {**saved.fields(), "command": saved.command}
+        view["notes"].append(_about(saved))
     if problem:
         view["notes"].append(problem)
     try:

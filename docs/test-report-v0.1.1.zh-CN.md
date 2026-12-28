@@ -254,6 +254,17 @@
 
 清除后的取回、状态查询和本机查看前后，余额（4749999 / 250001 / 0）、交易数、订单状态和买家文件没有变化，模型累计 1 次。
 
+**后续修正**（`a5d5159` 上复现）：Python 中 `0 == False`、`1 == True`，所以 `delivery_ok` 写成数字也被接受，`0` 还会同时显示"收到时没通过"和回答内容。另外，两条命令的 `locally_consistent` 含义不同。现在按 JSON 类型严格检查，`url`、`fund_tx`、`delivery` 也一样；两条命令使用同一个判断，每次只验证一遍回答。
+
+| 记录里的 `delivery_ok` | `record_status` | `checks_when_received` | `viewable` | `result` 退出码 |
+|---|---|---|---|---|
+| 没有这一项，或 `null` | `ok` | `not recorded` | `true` | 0 |
+| `true` | `ok` | `passed` | `true` | 0 |
+| `false` | `ok` | `failed` | `false` | 3 |
+| `0`、`0.0`、`1`、`1.0`、文字、列表 | `unusable` | 空 | `false` | 1 |
+
+前三行的 `locally_consistent` 在两条命令里都是 `true`。记录不能使用时，链上状态和确认、拒收等操作不受影响。
+
 **剩余风险**：旧版记录没有保存检查结论。如果旧版收到的回答只在链上摘要这一项不符，离线无法发现，只能看到 `not recorded`。
 
 ## Windows

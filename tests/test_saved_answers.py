@@ -51,6 +51,7 @@ def result(world):
         assert all(c == "\n" or c.isprintable() for c in said.replace("\r\n", "\n"))
         assert view["chain_verified"] is False
         assert ("output" in view) is ("--show" in options and done.returncode == 0)
+        assert view["viewable"] is (done.returncode == 0)
         print("RESULT", done.returncode, view["record_status"], "received", view["result_received"], "consistent",
               view["locally_consistent"], "at receipt", view["checks_when_received"], "|", view["meaning"][:60])
         return view, done.returncode
@@ -119,7 +120,8 @@ def test_answer_outlives_the_seller_and_the_chain(world, ask, result, monkeypatc
     assert "buyer fetch" not in said and f"buyer result {order_id} --show" in said
     status = ask(order_id)
     assert commands(status) == ["fetch"] and status["local_record"] == {"payment_noted": True, "result_received": True}
-    assert status["local_result"] == {"locally_consistent": True, "command": f"buyer result {order_id} --show"}
+    assert status["local_result"] == {"locally_consistent": True, "checks_when_received": "passed", "viewable": True,
+                                      "command": f"buyer result {order_id} --show"}
 
     brief, code = result(order_id)
     assert code == 0 and brief["locally_consistent"] and brief["checks_when_received"] == "passed"
@@ -189,7 +191,8 @@ def test_inconsistent_answer_is_not_shown(world, ask, result, delivered, what): 
     assert view["checks_when_received"] == "passed", "only a note from then; it must not outweigh the check now"
     assert "forged" not in json.dumps(view)
     status = ask(delivered.order_id)
-    assert status["local_result"] == {"locally_consistent": False, "command": f"buyer result {delivered.order_id}"}
+    assert status["local_result"] == {"locally_consistent": False, "checks_when_received": "passed",
+                                      "viewable": False, "command": f"buyer result {delivered.order_id}"}
     assert "does not pass the checks" in " ".join(status["notes"])
 
 
@@ -202,11 +205,63 @@ def test_answer_that_failed_the_chain_check_is_not_shown(world, ask, result, mon
     assert verdict.problems == ("on-chain digest does not match",)
     view, code = result(purchase.order_id, "--show")
     assert code == 3 and view["locally_consistent"] is True and view["checks_when_received"] == "failed"
-    assert ask(purchase.order_id)["local_result"]["locally_consistent"] is False
+    assert ask(purchase.order_id)["local_result"] == {
+        "locally_consistent": True, "checks_when_received": "failed", "viewable": False,
+        "command": f"buyer result {purchase.order_id}"}
     monkeypatch.undo()
     assert world.buyer.collect(world.buyer.load(purchase.order_id), wait=5).ok
     view, code = result(purchase.order_id, "--show")
     assert code == 0 and view["checks_when_received"] == "passed" and world.backend.calls == 1
+
+
+ABSENT = object()
+NOTED = {  # value in the file: (record, checks when received, may be shown)
+    "absent": (ABSENT, "ok", "not recorded", True), "null": (None, "ok", "not recorded", True),
+    "true": (True, "ok", "passed", True), "false": (False, "ok", "failed", False),
+    **{name: (value, "unusable", None, False)
+       for name, value in {"0": 0, "0.0": 0.0, "1": 1, "1.0": 1.0, "text": "false", "list": []}.items()},
+}
+
+
+@pytest.mark.parametrize("name", NOTED)
+def test_both_commands_agree_on_every_noted_value(world, ask, result, delivered, name):  # noqa: F811
+    value, usable, noted, viewable = NOTED[name]
+    order_id = delivered.order_id
+    change(world, order_id, lambda raw: raw.pop("delivery_ok") if value is ABSENT else raw.update(delivery_ok=value))
+    before = everything(world, order_id)
+    view, code = result(order_id, "--show")
+    status = ask(order_id)
+    assert view["record_status"] == status["record_status"] == usable
+    assert (view["checks_when_received"], view["viewable"]) == (noted, viewable)
+    assert code == (0 if viewable else 3 if usable == "ok" else 1)
+    if usable == "ok":
+        assert view["locally_consistent"] is True
+        shared = {key: view[key] for key in ("locally_consistent", "checks_when_received", "viewable")}
+        assert status["local_result"] == {**shared, "command": f"buyer result {order_id}{' --show' * viewable}"}
+    else:
+        assert status["local_result"] is None and view["result_received"] is None
+    assert ("--show" in json.dumps(status)) is viewable
+    assert status["state"] == "Delivered" and "confirm" in commands(status), "the chain can still be acted on"
+    assert everything(world, order_id) == before
+
+
+@pytest.mark.parametrize("change_to", [{"delivery": 0}, {"delivery": False}, {"delivery": {}}, {"fund_tx": 1},
+                                       {"url": None}], ids=str)
+def test_other_fields_are_not_guessed_either(world, result, delivered, change_to):
+    change(world, delivered.order_id, lambda raw: raw.update(change_to))
+    assert result(delivered.order_id, "--show")[0]["record_status"] == "unusable"
+
+
+def test_an_answer_is_checked_once_per_command(world, monkeypatch, delivered):
+    real, checked = cli.local_problems, []
+    monkeypatch.setattr(cli, "local_problems", lambda *a: checked.append(1) or real(*a))
+    world.deployment.save(world.tmp / "deployment.json")
+    where = ["--home", str(world.buyer_home)]
+    chain = ["--rpc", world.rpc, "--deployment", str(world.tmp / "deployment.json")]
+    for command in (["result", delivered.order_id, "--show", *where], ["status", delivered.order_id, *where, *chain]):
+        assert CliRunner().invoke(cli.app, ["buyer", *command]).exit_code == 0
+        assert len(checked) == 1, command
+        checked.clear()
 
 
 def test_records_of_earlier_versions(world, result, delivered):

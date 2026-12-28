@@ -81,14 +81,18 @@ class Purchase:
     @classmethod
     def from_json(cls, text: str) -> "Purchase":
         raw = json.loads(text)
-        if (delivery_ok := raw.get("delivery_ok")) not in (True, False, None):
+        # By type: in Python 0 == False and 1 == True, but in a record a number is a mistake, not a verdict.
+        for name, kinds in (("url", str), ("fund_tx", str | None), ("delivery", dict | None)):
+            if not isinstance(raw[name], kinds):
+                raise ValueError(name)
+        if not isinstance(delivery_ok := raw.get("delivery_ok"), bool | None):
             raise ValueError("delivery_ok")
         return cls(
             raw["url"],
             Offer.model_validate(raw["offer"]),
             SignedInference.model_validate(raw["sent"]),
             raw["fund_tx"],
-            Delivery.model_validate(raw["delivery"]) if raw["delivery"] else None,
+            Delivery.model_validate(raw["delivery"]) if raw["delivery"] is not None else None,
             delivery_ok,
         )
 
