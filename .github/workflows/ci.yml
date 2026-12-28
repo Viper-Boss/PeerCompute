@@ -44,6 +44,12 @@ jobs:
         run: uv run --locked python scripts/sync_artifacts.py --check
       - name: Python tests
         run: uv run --locked pytest -ra --durations=10
+        env:
+          TWO_NODES_REPORT: two-nodes-report.json
+      - name: Report of the two-node acceptance run
+        if: always()
+        shell: bash
+        run: cat two-nodes-report.json
       - name: Simulated trade, first run
         run: uv run --locked python scripts/demo.py config/provider.simulated.toml
       - name: Simulated trade, second run

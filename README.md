@@ -34,6 +34,12 @@ uv sync
 uv run python scripts/demo.py config/provider.simulated.toml
 ```
 
+Two separate nodes on one computer, including killing either side during inference (loopback only, no real model) / 同一台电脑上的两个独立节点，含推理中强制结束任一方（仅本机回环，无真实模型）:
+
+```bash
+uv run python scripts/two_nodes.py
+```
+
 Real models, two computers and all commands / 真实模型、两台电脑及全部命令: **[使用指南（中文）](docs/guide.zh-CN.md)** · [测试报告](docs/test-report-v0.1.1.zh-CN.md)
 
 ### Known limits / 已知局限

@@ -1,7 +1,5 @@
 """Real `provider run` processes on one folder, with a model server that answers only when told to."""
 
-import http.server
-import json
 import socket
 import subprocess
 import sys
@@ -11,6 +9,7 @@ import time
 import httpx
 import pytest
 from conftest import PRICE, START
+from gated_model import GatedModel
 
 from peercompute.buyer import BuyerService
 from peercompute.procs import kill_tree, spawn, stop
@@ -20,34 +19,10 @@ CLI = [sys.executable, "-c", "from peercompute.cli import main; main()"]
 
 @pytest.fixture
 def model():
-    class Model(http.server.BaseHTTPRequestHandler):
-        calls, entered, release = 0, threading.Event(), threading.Event()
-
-        def do_POST(self):
-            self.rfile.read(int(self.headers["content-length"]))
-            Model.calls += 1
-            Model.entered.set()
-            Model.release.wait(60)
-            data = json.dumps({"choices": [{"message": {"content": "an answer"}}],
-                               "usage": {"prompt_tokens": 1, "completion_tokens": 2}}).encode()
-            try:
-                self.send_response(200)
-                self.send_header("content-length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-            except OSError:
-                pass  # the provider was killed
-
-        def log_message(self, *_):
-            pass
-
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
-    threading.Thread(target=server.serve_forever).start()
-    Model.url = f"http://127.0.0.1:{server.server_port}/v1"
-    yield Model
-    Model.release.set()
-    server.shutdown()
-    server.server_close()
+    model = GatedModel()
+    model.hold()
+    yield model
+    model.close()
 
 
 def free_port() -> int:
@@ -144,7 +119,7 @@ def test_second_process_exits_and_the_running_order_is_delivered(world, model):
             assert "another provider is running" in second.stderr
         time.sleep(6)  # at least one sweep of the first instance
         assert world.chain.order(purchase.order_id).state == "Funded"
-        model.release.set()
+        model.release()
         thread.join()
         assert results[0].ok
         assert outcome(world, purchase, model) == ("Delivered", (START - PRICE, 0, PRICE), 1)
