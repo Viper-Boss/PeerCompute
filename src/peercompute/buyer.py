@@ -153,7 +153,8 @@ def recorded_orders(home: Path) -> tuple[list[str], int] | None:
 class BuyerService:
     def __init__(self, chain: Chain, home: Path, verifier: Verifier | None = None, client=None):
         self.chain, self.home, self.orders = chain, home, home / "orders"
-        self.address, self.escrow = chain.account.address, chain.deployment.escrow
+        self.address = chain.account and chain.account.address  # without a key, only reading works
+        self.escrow = chain.deployment.escrow
         self.verifier = verifier or ConsistencyVerifier()
         self.http = client or httpx.Client(timeout=30, follow_redirects=False)
 
@@ -338,4 +339,5 @@ class BuyerService:
         return purchase
 
     def list_ids(self) -> list[str]:
-        return sorted(p.stem for p in self.orders.glob("0x*.json"))
+        found = recorded_orders(self.home)
+        return found[0] if found else []

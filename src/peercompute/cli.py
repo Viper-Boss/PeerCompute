@@ -161,8 +161,16 @@ def provider_resume(admin_port: AdminPort = 8701, home: Home = SELLER_HOME):
 
 
 # -- buyer ------------------------------------------------------------------------------------------
-def _buyer(rpc: str, deployment: Path, home: Path) -> BuyerService:
-    return BuyerService(Chain(rpc, Deployment.load(deployment), load_or_create_key(home)), home)
+def _buyer(rpc: str, deployment: Path, home: Path, key: str = "create") -> BuyerService:
+    """`key`: "create" one if there is none, "require" the one that made the order, or do "without"."""
+    if key == "require" and existing_address(home) is None:  # before anything is contacted or created
+        raise BuyerError(
+            f"no test key in {home}, so nothing can be done with its orders. Check that --home is the folder of the"
+            " original buyer and that its test-key file was restored; a new key could not act on them."
+            " Nothing was changed. `buyer orders --offline` lists the records in a folder"
+        )
+    account = None if key == "without" else load_or_create_key(home)
+    return BuyerService(Chain(rpc, Deployment.load(deployment), account), home)
 
 
 @buyer.command("address")
@@ -177,6 +185,7 @@ def buyer_info(url: str, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home
     show(_buyer(rpc, deployment, home).info(url))
 
 
+DO_NOT_ASSUME = "do not assume that it was paid, delivered or refunded"
 NO_RECORD = "no record of this order in this folder, so its result cannot be fetched from here"
 
 
@@ -307,7 +316,7 @@ def buyer_buy(
 @buyer.command("fetch")
 def buyer_fetch(order_id: str, wait: float = 300, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME):
     """Resume an order after a disconnect. Never pays or runs it twice."""
-    service = _buyer(rpc, deployment, home)
+    service = _buyer(rpc, deployment, home, "require")
     _deliver(service, service.load(order_id), wait)
 
 
@@ -321,7 +330,7 @@ def _send(service: BuyerService, action: str, order_id: str) -> str:
 
 def _close(action: str):
     def command(order_id: str, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME):
-        typer.echo(f"{action}: {_send(_buyer(rpc, deployment, home), action, order_id)}")
+        typer.echo(f"{action}: {_send(_buyer(rpc, deployment, home, 'require'), action, order_id)}")
 
     return command
 
@@ -336,13 +345,71 @@ def buyer_orders(
     rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME,
     offline: Annotated[bool, typer.Option("--offline", help="Only list what is stored here; no network.")] = False,
 ):
-    """Orders of this buyer with their on-chain state; with --offline, the records on this computer instead."""
+    """Orders of this buyer with their on-chain state; with --offline, the records on this computer instead.
+
+    Only reads, and needs no key. Exit code 1 if any order could not be verified, as with `buyer status`."""
     if offline:
         view, code = _stored_orders(home)
         typer.echo(_plain_json(view))
         raise typer.Exit(code)
-    service = _buyer(rpc, deployment, home)
-    show([{"order": i, "state": service.order(i).state, "amount": service.order(i).amount} for i in service.list_ids()])
+    try:
+        service = _buyer(rpc, deployment, home, "without")
+    except (ChainError, *UNREACHABLE, ValueError, TypeError) as error:
+        typer.echo(f"error: {_unreadable(error)}\n`buyer orders --offline` lists the records without the chain", err=True)
+        raise typer.Exit(1) from None
+    if recorded_orders(service.home) is None and existing_address(service.home) is None:
+        raise BuyerError(f"neither order records nor a test key in {service.home}; is --home right? Nothing was created")
+    entries = [_listed(service, order_id) for order_id in service.list_ids()]
+    typer.echo(_plain_json(entries))
+    if existing_address(service.home) is None:
+        typer.echo("no test key in this folder: its orders can be read, but nothing can be done with them", err=True)
+    if any(entry.get("verified") is False for entry in entries):
+        raise typer.Exit(1)
+
+
+def _listed(service: BuyerService, order_id: str) -> dict:
+    """What the chain says about one order. Further fields only if something is wrong with it."""
+    purchase, problem, _ = _own_record(service.home, order_id)
+    try:
+        order = service.order(order_id)
+        reason = _not_known(order, purchase, service.escrow)
+    except (ChainError, *UNREACHABLE, ValueError, TypeError) as error:
+        reason = _unreadable(error)
+    if reason is None:
+        return {"order": order_id, "state": order.state, "amount": order.amount,
+                **({"verified": True, "problem": problem} if problem else {})}
+    return {"order": order_id, "state": None, "amount": purchase and purchase.offer.quote.amount, "verified": False,
+            "problem": "; ".join(filter(None, (f"cannot be verified: {reason}", problem, DO_NOT_ASSUME)))}
+
+
+def _own_record(home: Path, order_id: str) -> tuple[Purchase | None, str | None, str]:
+    """The record if it can be used, otherwise what is wrong with it; and its status in one word."""
+    try:
+        purchase = stored_purchase(home, order_id)
+    except UnusableRecord as error:  # what the chain says is still worth showing
+        return None, str(error), "unusable"
+    return (purchase, None, "ok") if purchase else (None, NO_RECORD, "missing")
+
+
+def _unreadable(error: Exception) -> str:
+    if isinstance(error, ChainError):
+        return str(error)
+    if isinstance(error, UNREACHABLE):  # includes a missing deployment file
+        return "the test chain or the file with its contract addresses cannot be read"
+    return "the file with the contract addresses is damaged"
+
+
+def _not_known(order: Order, purchase: Purchase | None, escrow: str) -> str | None:
+    """Why the chain's "no such order" says nothing about this one; None if the answer can be relied on."""
+    if order.state != "None":
+        return None
+    if purchase is None:
+        return "the test chain does not know this order either"
+    if purchase.offer.escrow != escrow:
+        return "the order was made with another escrow contract than the configured one"
+    if purchase.fund_tx is not None:
+        return "a payment is recorded here, but this test chain does not know it; probably another or a new chain"
+    return None
 
 
 def _stored_orders(home: Path) -> tuple[dict, int]:
@@ -452,12 +519,7 @@ def buyer_status(order_id: str, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMEN
 
 def _status(order_id: str, rpc: str, deployment: Path, home: Path) -> dict:
     """`verified` is true only if the test chain knows the order. Without that, only what is recorded is shown."""
-    try:
-        purchase = stored_purchase(home, order_id)
-        problem = None if purchase else NO_RECORD
-        record_status = "ok" if purchase else "missing"
-    except UnusableRecord as error:  # what the chain says is still worth showing
-        purchase, problem, record_status = None, str(error), "unusable"
+    purchase, problem, record_status = _own_record(home, order_id)
     mine = existing_address(home)
     quote = purchase and purchase.offer.quote
     view = {
@@ -477,30 +539,22 @@ def _status(order_id: str, rpc: str, deployment: Path, home: Path) -> dict:
         chain = Chain(rpc, Deployment.load(deployment))
         order = chain.order(order_id)
         chain_time = chain.block_time()
-    except ChainError as error:
-        problem = str(error)
-    except UNREACHABLE:  # includes a missing deployment file
-        problem = "the test chain or the file with its contract addresses cannot be read"
-    except (ValueError, TypeError):
-        problem = "the file with the contract addresses is damaged"
+    except (ChainError, *UNREACHABLE, ValueError, TypeError) as error:
+        problem = _unreadable(error)
     else:
         view["chain_time"] = {"unix": chain_time, "local": moment(chain_time)}
         problem = _describe(view, order, chain_time, purchase, mine, chain.deployment.escrow)
     if problem:
         view["meaning"] = f"cannot be verified: {problem}"
-        view["notes"].append("do not assume that it was paid, delivered or refunded")
+        view["notes"].append(DO_NOT_ASSUME)
     return view
 
 
 def _describe(view: dict, order: Order, chain_time: int, purchase, mine: str | None, escrow: str) -> str | None:
     """Fill in what the chain says. Returns why that says nothing about this order, if so."""
+    if reason := _not_known(order, purchase, escrow):
+        return reason
     if order.state == "None":
-        if purchase is None:
-            return "the test chain does not know this order either"
-        if purchase.offer.escrow != escrow:
-            return "the order was made with another escrow contract than the configured one"
-        if purchase.fund_tx is not None:
-            return "a payment is recorded here, but this test chain does not know it; probably another or a new chain"
         pay_by = purchase.offer.quote.expiresAt
         late = passed(pay_by, chain_time)
         view.update(verified=True, state="None", deadlines={"payment": deadline_view(pay_by, chain_time)},
