@@ -106,8 +106,11 @@ def check_url(url: str) -> str:
     return url.rstrip("/")
 
 
+ORDER_ID = r"0x[0-9a-f]{64}"
+
+
 def _check_id(order_id: str) -> None:
-    if not re.fullmatch(r"0x[0-9a-f]{64}", order_id):
+    if not re.fullmatch(ORDER_ID, order_id):
         raise BuyerError("not an order id")
 
 
@@ -125,11 +128,26 @@ def stored_purchase(home: Path, order_id: str) -> Purchase | None:
             named.add(purchase.delivery.receipt.orderId)
     except FileNotFoundError:
         return None
-    except (ValueError, KeyError, TypeError, AttributeError):  # the details may quote the prompt
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):  # the details may quote the prompt
         raise UnusableRecord(f"the local record of order {order_id} is damaged; it was left unchanged") from None
+    except OSError:  # a folder of that name, no permission, ...
+        raise UnusableRecord(f"the local record of order {order_id} cannot be read") from None
     if named != {order_id}:
         raise UnusableRecord(f"the local record of order {order_id} belongs to another order; it was left unchanged")
     return purchase
+
+
+def recorded_orders(home: Path) -> tuple[list[str], int] | None:
+    """Order ids by file name, sorted, and how many other files there are. None if there is no folder.
+
+    Only a name that is exactly an order id counts; any other could be anything, so it is not even passed on.
+    """
+    try:
+        names = [path.name for path in (home / "orders").iterdir()]
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    ids = sorted(name[:-5] for name in names if re.fullmatch(ORDER_ID + r"\.json", name))
+    return ids, sum(not name.startswith(".") for name in names) - len(ids)
 
 
 class BuyerService:

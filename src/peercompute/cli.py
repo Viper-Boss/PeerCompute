@@ -17,7 +17,7 @@ from requests import RequestException
 
 from . import devchain
 from .advice import advise, as_text, deadline_view, deadlines, moment, passed
-from .buyer import BuyerError, BuyerService, ProviderRefused, Purchase, UnusableRecord, stored_purchase
+from .buyer import BuyerError, BuyerService, ProviderRefused, Purchase, UnusableRecord, recorded_orders, stored_purchase
 from .chain import UNREACHABLE, Chain, ChainError, Deployment, Order
 from .config import ProviderConfig, sha256_file
 from .local import LockedError, existing_address, load_or_create_key, load_or_create_token
@@ -331,10 +331,48 @@ buyer.command("refund", help="Take the money back after a missed delivery deadli
 
 
 @buyer.command("orders")
-def buyer_orders(rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME):
-    """Orders of this buyer with their on-chain state."""
+def buyer_orders(
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME,
+    offline: Annotated[bool, typer.Option("--offline", help="Only list what is stored here; no network.")] = False,
+):
+    """Orders of this buyer with their on-chain state; with --offline, the records on this computer instead."""
+    if offline:
+        view, code = _stored_orders(home)
+        typer.echo(_plain_json(view))
+        raise typer.Exit(code)
     service = _buyer(rpc, deployment, home)
     show([{"order": i, "state": service.order(i).state, "amount": service.order(i).amount} for i in service.list_ids()])
+
+
+def _stored_orders(home: Path) -> tuple[dict, int]:
+    """One entry per order record, whatever is wrong with others. Needs no key and no deployment file."""
+    view = {"offline": True, "folder_found": False, "orders": [], "other_files": 0, "notes": []}
+    found = recorded_orders(home)
+    if found is None:
+        view["notes"].append("there is no folder with order records here; is --home right?")
+        return view, 1
+    ids, view["other_files"] = found
+    view["folder_found"] = True
+    for order_id in ids:
+        entry = {"order": order_id, "record_status": "ok", "result_received": None, "viewable": False, "command": None}
+        try:
+            purchase = stored_purchase(home, order_id)
+        except UnusableRecord as error:
+            entry.update(record_status="unusable", problem=str(error))
+        else:
+            if purchase is None:  # removed since the folder was listed
+                continue
+            entry["result_received"] = purchase.delivery is not None
+            if saved := SavedAnswer.of(purchase):
+                entry.update(viewable=saved.viewable, command=saved.command)
+        view["orders"].append(entry)
+    view["notes"].append("only files on this computer were read: this does not say whether an order was paid, delivered"
+                         " or settled; `buyer status ORDER_ID` asks the chain")
+    if view["other_files"]:
+        view["notes"].append("other files in the folder were ignored; a record must be named ORDER_ID.json")
+    if home != BUYER_HOME and view["orders"]:
+        view["notes"].append("add the same --home to the commands shown")
+    return view, 0
 
 
 @buyer.command("result")

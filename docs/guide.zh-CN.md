@@ -150,6 +150,7 @@ uv run peercompute buyer buy http://127.0.0.1:8700 --max-spend 250000 --prompt "
 | 断线后取回结果（不会重复付款或推理） | `peercompute buyer fetch 订单号` |
 | 确认 / 拒收 / 超时退款 | `peercompute buyer confirm`、`reject`、`refund` 加订单号 |
 | 查看全部订单 | `peercompute buyer orders` |
+| 离线列出本机的订单记录 | `peercompute buyer orders --offline` |
 | 查看一个订单的金额、状态、截止时间和下一步 | `peercompute buyer status 订单号` |
 | 离线查看本机已保存的回答 | `peercompute buyer result 订单号 --show` |
 | 只接受指定卖家或权重 | `buyer buy` 加 `--seller 地址`、`--weights SHA256` |
@@ -163,6 +164,12 @@ uv run peercompute buyer buy http://127.0.0.1:8700 --max-spend 250000 --prompt "
 
 ```bash
 uv run peercompute buyer orders
+```
+
+连不上测试链，或只还原了订单记录、没有密钥和部署文件时，改用下面的命令。它只读取本机文件：
+
+```bash
+uv run peercompute buyer orders --offline
 ```
 
 2. 查看这个订单现在的状态和能做的事：
@@ -221,6 +228,26 @@ uv run peercompute buyer result 订单号 --show
 - `chain_verified` 固定为 `false`：这个命令不查询链，不能说明订单已结算，也不能证明实际使用的模型。链上状态请用 `buyer status` 查询
 - 退出码：`0` 有回答且检查通过；`1` 没有可用的记录或回答；`3` 有回答但检查不通过，此时即使加 `--show` 也不会显示内容
 - 如果卖家已清除结果，本机也没有保存，回答就找不回来了
+
+**离线列出订单**：`buyer orders --offline` 按订单号排序，不联网，不新建或改写任何文件，也不需要密钥和部署文件。放在别的目录时加 `--home 目录`，后续命令也要加同样的 `--home`。
+
+```json
+{
+  "offline": true,
+  "folder_found": true,
+  "orders": [
+    {"order": "0x…", "record_status": "ok", "result_received": true, "viewable": true,
+     "command": "buyer result 0x… --show"}
+  ],
+  "other_files": 0
+}
+```
+
+- 不显示回答、提示词和连接地址，也**不能说明**订单是否付款、交付或结算
+- `command` 是本机查看命令；没有收到回答或记录不能使用时为空。有回答但不能显示时，命令不带 `--show`，用来查看原因
+- 损坏或放错的记录标为 `unusable`，`problem` 说明原因，不影响其他订单
+- `other_files` 是文件名不是 `订单号.json` 的文件数量，例如复制时改了名的备份。改回原来的文件名才会列出
+- 目录不存在时退出码为 1；目录存在但没有订单时列表为空，退出码为 0
 
 **从备份还原**：把 `test-key` 和 `orders` 目录下的 `订单号.json` 一起放回买家目录。
 
