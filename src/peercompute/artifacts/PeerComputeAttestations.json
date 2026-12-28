@@ -1,0 +1,139 @@
+{
+ "abi": [
+  {
+   "type": "constructor",
+   "inputs": [
+    {
+     "name": "nodes_",
+     "type": "address",
+     "internalType": "contract PeerComputeNodes"
+    }
+   ],
+   "stateMutability": "nonpayable"
+  },
+  {
+   "type": "function",
+   "name": "MAX_LIFETIME",
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "",
+     "type": "uint64",
+     "internalType": "uint64"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "attest",
+   "inputs": [
+    {
+     "name": "node",
+     "type": "bytes32",
+     "internalType": "bytes32"
+    },
+    {
+     "name": "environment",
+     "type": "uint8",
+     "internalType": "enum PeerComputeAttestations.Environment"
+    },
+    {
+     "name": "expiresAt",
+     "type": "uint64",
+     "internalType": "uint64"
+    }
+   ],
+   "outputs": [],
+   "stateMutability": "nonpayable"
+  },
+  {
+   "type": "function",
+   "name": "nodes",
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "",
+     "type": "address",
+     "internalType": "contract PeerComputeNodes"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "revoke",
+   "inputs": [
+    {
+     "name": "node",
+     "type": "bytes32",
+     "internalType": "bytes32"
+    }
+   ],
+   "outputs": [],
+   "stateMutability": "nonpayable"
+  },
+  {
+   "type": "event",
+   "name": "Attested",
+   "inputs": [
+    {
+     "name": "verifier",
+     "type": "address",
+     "indexed": true,
+     "internalType": "address"
+    },
+    {
+     "name": "node",
+     "type": "bytes32",
+     "indexed": true,
+     "internalType": "bytes32"
+    },
+    {
+     "name": "environment",
+     "type": "uint8",
+     "indexed": false,
+     "internalType": "enum PeerComputeAttestations.Environment"
+    },
+    {
+     "name": "expiresAt",
+     "type": "uint64",
+     "indexed": false,
+     "internalType": "uint64"
+    }
+   ],
+   "anonymous": false
+  },
+  {
+   "type": "event",
+   "name": "Revoked",
+   "inputs": [
+    {
+     "name": "verifier",
+     "type": "address",
+     "indexed": true,
+     "internalType": "address"
+    },
+    {
+     "name": "node",
+     "type": "bytes32",
+     "indexed": true,
+     "internalType": "bytes32"
+    }
+   ],
+   "anonymous": false
+  },
+  {
+   "type": "error",
+   "name": "InvalidAttestation",
+   "inputs": [
+    {
+     "name": "reason",
+     "type": "string",
+     "internalType": "string"
+    }
+   ]
+  }
+ ],
+ "bytecode": "0x60a060405234801561000f575f5ffd5b5060405161058938038061058983398101604081905261002e91610094565b46617a69146100835760405162461bcd60e51b815260206004820152601560248201527f6c6f63616c207465737420636861696e206f6e6c790000000000000000000000604482015260640160405180910390fd5b6001600160a01b03166080526100c1565b5f602082840312156100a4575f5ffd5b81516001600160a01b03811681146100ba575f5ffd5b9392505050565b6080516104ab6100de5f395f8181607c015260f601526104ab5ff3fe608060405234801561000f575f5ffd5b506004361061004a575f3560e01c80632ba2a6651461004e5780635db82fa014610077578063856b11ba146100b6578063b75c7dc6146100cb575b5f5ffd5b6100596301e2850081565b60405167ffffffffffffffff90911681526020015b60405180910390f35b61009e7f000000000000000000000000000000000000000000000000000000000000000081565b6040516001600160a01b03909116815260200161006e565b6100c96100c436600461033f565b6100de565b005b6100c96100d9366004610381565b6102f8565b604051632864a37f60e11b8152600481018490525f907f00000000000000000000000000000000000000000000000000000000000000006001600160a01b0316906350c946fe90602401608060405180830381865afa158015610143573d5f5f3e3d5ffd5b505050506040513d601f19601f8201168201806040525081019061016791906103a8565b5190506001600160a01b0381166101b55760405163c472492160e01b815260206004820152600c60248201526b756e6b6e6f776e206e6f646560a01b60448201526064015b60405180910390fd5b336001600160a01b038216036101f95760405163c472492160e01b81526020600482015260086024820152676f776e206e6f646560c01b60448201526064016101ac565b5f83600481111561020c5761020c610439565b036102485760405163c472492160e01b815260206004820152600b60248201526a195b9d9a5c9bdb9b595b9d60aa1b60448201526064016101ac565b428267ffffffffffffffff16111580610277575061026a6301e285004261044d565b8267ffffffffffffffff16115b156102ae5760405163c472492160e01b815260206004820152600660248201526565787069727960d01b60448201526064016101ac565b83336001600160a01b03167fb82066f6b8bc08d9469a02655b0a3fdecfb9d853e287667aad2f11770e9f801a85856040516102ea929190610472565b60405180910390a350505050565b604051819033907f6e70be4be1a4aebd688b5523bd8b6278acac3963d71ebf2bd5ea50757047664b905f90a350565b67ffffffffffffffff8116811461033c575f5ffd5b50565b5f5f5f60608486031215610351575f5ffd5b83359250602084013560058110610366575f5ffd5b9150604084013561037681610327565b809150509250925092565b5f60208284031215610391575f5ffd5b5035919050565b80516103a381610327565b919050565b5f60808284031280156103b9575f5ffd5b506040516080810167ffffffffffffffff811182821017156103e957634e487b7160e01b5f52604160045260245ffd5b60405282516001600160a01b0381168114610402575f5ffd5b815261041060208401610398565b602082015261042160408401610398565b60408201526060928301519281019290925250919050565b634e487b7160e01b5f52602160045260245ffd5b8082018082111561046c57634e487b7160e01b5f52601160045260245ffd5b92915050565b604081016005841061049257634e487b7160e01b5f52602160045260245ffd5b92815267ffffffffffffffff919091166020909101529056"
+}

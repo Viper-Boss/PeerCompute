@@ -18,7 +18,8 @@ def render(name: str) -> str:
 
 def main() -> int:
     stale = False
-    for name in ("PeerComputeEscrow", "MockUSD", "PeerComputeMarket", "PeerComputeListings"):
+    for name in ("PeerComputeEscrow", "MockUSD", "PeerComputeMarket", "PeerComputeListings", "PeerComputeNodes",
+                 "PeerComputeNodeMarket", "PeerComputeAttestations"):
         path, text = TARGET / f"{name}.json", render(name)
         if "--check" in sys.argv:
             if not path.exists() or path.read_text(encoding="utf-8") != text:
