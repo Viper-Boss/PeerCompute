@@ -6,7 +6,9 @@ Starts a test chain, a seller, separate buyer programs and a counting stand-in f
 127.0.0.1 with free ports. Each node has its own working folder, key, order records and copy of the contract
 addresses; they share nothing but loopback HTTP and the test chain.
 
-Prints a JSON report. Exits with 0 only if every scenario passed and everything started here is gone again.
+Prints a JSON report of fixed words, numbers and true or false: never what a program or an exception said,
+because that could contain private data. Exits with 0 only if every scenario passed and everything started
+here is gone again.
 One computer, no real model: this does not show that two computers on different networks can trade.
 """
 
@@ -18,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -52,8 +55,28 @@ model = "stand-in"
 """
 
 
+ORDER_STATES = ("Funded", "Delivered", "Settled", "Rejected", "Refunded")
+JOURNAL_STATES = ("quoted", "running", "done", "closed", "failed", "refunded")
+
+
 class Failed(Exception):
-    pass
+    """Carries only words written in this file, so that it can be reported as it is.
+
+    Categories: check failed, timeout, program ended early, wrong exit code. Besides these the report knows
+    "interrupted" and "unexpected error"."""
+
+    def __init__(self, category: str, step: str, **numbers: int | None):
+        super().__init__(category)
+        self.details = {"category": category, "step": step, **numbers}
+
+
+def describe(error: BaseException) -> dict:
+    if isinstance(error, Failed):
+        return error.details
+    if isinstance(error, KeyboardInterrupt):
+        return {"category": "interrupted"}
+    here = [f.lineno for f in traceback.extract_tb(error.__traceback__) if Path(f.filename).name == Path(__file__).name]
+    return {"category": "unexpected error", "line": here[-1] if here else None}
 
 
 class Run:
@@ -75,7 +98,7 @@ class Run:
     def left(self, what: str) -> float:
         left = self.stop_at - time.monotonic()
         if left <= 0:
-            raise Failed(f"{what}: not done after {self.timeout:g} seconds in total")
+            raise Failed("timeout", what)
         return left
 
     @staticmethod
@@ -83,11 +106,6 @@ class Run:
         """Independent programs side by side: each needs about a second just to start."""
         with ThreadPoolExecutor() as pool:
             return [job.result() for job in [pool.submit(reading) for reading in readings]]
-
-    def redact(self, text: str) -> str:
-        for secret in self.secrets():
-            text = text.replace(secret, "[removed]")
-        return text
 
     def until(self, ready, what: str):
         while not (result := ready()):
@@ -102,10 +120,9 @@ class Run:
             done = subprocess.run([*CLI, *map(str, parts)], cwd=self.nodes[node], env=self.env,
                                   capture_output=True, encoding="utf-8", timeout=self.left(name))
         except subprocess.TimeoutExpired:
-            raise Failed(f"{name}: not done after {self.timeout:g} seconds in total") from None
+            raise Failed("timeout", name) from None
         if done.returncode != code:
-            said = self.redact(done.stderr)[-400:]
-            raise Failed(f"{name}: exit code {done.returncode}, expected {code}: {said}")
+            raise Failed("wrong exit code", name, exit_code=done.returncode, expected=code)
         return done
 
     def start(self, node: str, *parts) -> subprocess.Popen:
@@ -120,7 +137,7 @@ class Run:
     def wait_for(self, process: subprocess.Popen, ready, what: str) -> None:
         def check():
             if process.poll() is not None:
-                raise Failed(f"{what} exited with code {process.returncode}")
+                raise Failed("program ended early", what, exit_code=process.returncode)
             return ready()
 
         self.until(check, what)
@@ -157,7 +174,8 @@ class Run:
 
     def seller_status(self) -> dict:
         status = json.loads(self.cli("seller", "provider", "status", "--admin-port", self.admin).stdout)
-        return {"balance": int(status["balance"]), "orders": status["orders"], "paused": status["paused"]}
+        orders = {state: int(status["orders"][state]) for state in JOURNAL_STATES if state in status["orders"]}
+        return {"balance": int(status["balance"]), "orders": orders, "paused": bool(status["paused"])}
 
     # -- measuring ----------------------------------------------------------------------------------
     def measure(self) -> dict:
@@ -185,15 +203,15 @@ class Run:
         def check(what: str, passed: bool) -> None:
             checks[what] = bool(passed)
             if not passed:
-                raise Failed(f"check failed: {what}")
+                raise Failed("check failed", what)
 
         try:
             action(check, lambda: next(iter(set(self.buyer_orders()) - known), None))
             new = {i: s for i, s in self.buyer_orders().items() if i not in known}
             check("number of new orders in the buyer's records", len(new) == (state is not None))
             if state:
-                order_id, result["state"] = next(iter(new.items()))
-                result["order"] = order_id
+                order_id, seen = next(iter(new.items()))
+                result["state"] = seen if seen in ORDER_STATES else "unknown"
                 check("state seen by the buyer", result["state"] == state)
                 check("state on chain", self.chain.order(order_id).state == state)
                 final = "closed" if state == "Settled" else "refunded"
@@ -319,10 +337,9 @@ def run(timeout: float) -> dict:
         try:
             node_run.run_all()
             report["nodes_are_separate"] = node_run.separate()
-        except KeyboardInterrupt:
-            report["error"] = "interrupted"
-        except Exception as error:
-            report["error"] = node_run.redact(f"{type(error).__name__}: {error}")
+        except (Exception, KeyboardInterrupt) as error:
+            running = [r["name"] for r in node_run.results if not r["passed"]]
+            report["error"] = {"scenario": running[-1] if running else None, **describe(error)}
         finally:
             cleanup = node_run.stop_all()
             secrets = node_run.secrets()
@@ -340,14 +357,18 @@ def run(timeout: float) -> dict:
                                   "temporary_folder_removed": True}
     )
     if any(secret in json.dumps(report, ensure_ascii=False) for secret in secrets):
-        return {"passed": False, "error": "the report contained private data and was withheld"}
+        return {"passed": False, "error": {"category": "private data in the report"}}
     return report
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--timeout", type=float, default=300, help="seconds until the run is abandoned")
-    report = run(parser.parse_args().timeout)
+    timeout = parser.parse_args().timeout
+    try:
+        report = run(timeout)
+    except (Exception, KeyboardInterrupt) as error:  # while preparing or cleaning up; no traceback either
+        report = {"passed": False, "error": describe(error)}
     print(json.dumps(report, indent=2))
     return 0 if report["passed"] else 1
 

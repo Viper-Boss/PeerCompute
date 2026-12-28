@@ -14,6 +14,7 @@ from peercompute.procs import WINDOWS, spawn, stop
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts/two_nodes.py"
+WHOLE_RUN = 400  # seconds
 
 
 def start(tmp_path, *command) -> subprocess.Popen:
@@ -25,33 +26,35 @@ def start(tmp_path, *command) -> subprocess.Popen:
                  encoding="utf-8", env={**os.environ, **place, **foreign, "PYTHONUTF8": "1", "PYTHONPATH": paths})
 
 
-def finish(process, tmp_path, seconds) -> dict:
+def finish(process, tmp_path, seconds, cleaned=True) -> dict:
     try:
         out, err = process.communicate(timeout=seconds)
     except subprocess.TimeoutExpired:
         stop(process)
         raise
     print(out, err)
-    assert "Traceback" not in err
+    whole_run = process.args[1:] == [str(SCRIPT)]
+    if whole_run and seconds == WHOLE_RUN and (path := os.environ.get("TWO_NODES_REPORT")):
+        Path(path).write_text(out, encoding="utf-8")  # shown by the CI, also after a failure
+    assert err == "", "everything there is to say belongs in the report"
     report = json.loads(out)
     assert process.returncode == (0 if report["passed"] else 1)
-    assert report["cleanup"] == {"programs_that_had_to_be_killed": 0, "ports_still_open": 0,
-                                 "temporary_folder_removed": True}
+    if cleaned:
+        assert report["cleanup"] == {"programs_that_had_to_be_killed": 0, "ports_still_open": 0,
+                                     "temporary_folder_removed": True}
     assert not list(tmp_path.iterdir()), "files were left behind"
     assert two_nodes.PROMPT not in out and two_nodes.ANSWER not in out
     return report
 
 
-def changed(tmp_path, change: str) -> dict:
+def changed(tmp_path, change: str, cleaned=True) -> dict:
     """The same run with one thing altered, so that it has to fail."""
     code = f"import sys, two_nodes\nfrom two_nodes import *\n{change}\nsys.exit(two_nodes.main())"
-    return finish(start(tmp_path, "-c", code), tmp_path, 100)
+    return finish(start(tmp_path, "-c", code), tmp_path, 100, cleaned)
 
 
 def test_two_nodes_trade_and_recover(tmp_path):
-    report = finish(start(tmp_path, SCRIPT), tmp_path, 400)
-    if path := os.environ.get("TWO_NODES_REPORT"):
-        Path(path).write_text(json.dumps(report, indent=2), encoding="utf-8")
+    report = finish(start(tmp_path, SCRIPT), tmp_path, WHOLE_RUN)
     assert report["passed"] and report["nodes_are_separate"] and report["seller_log_is_clean"]
     price = two_nodes.PRICE
     paid, unchanged = (-price, price, 0), (0, 0, 0)
@@ -68,20 +71,59 @@ def test_two_nodes_trade_and_recover(tmp_path):
 
 def test_wrong_balance_fails_the_run(tmp_path):
     report = changed(tmp_path, "two_nodes.PAID = {**PAID, 'seller': PRICE - 1}")
-    assert not report["passed"] and report["error"] == "Failed: check failed: balance changes"
+    assert not report["passed"] and report["error"] == {
+        "scenario": "purchase", "category": "check failed", "step": "balance changes"}
     assert [r["passed"] for r in report["scenarios"]] == [False]
 
 
-def test_failure_during_inference_is_cleaned_up_without_private_data(tmp_path):
-    report = changed(tmp_path, """
+LEAKS = {
+    # An exception during inference, a program that prints private data and fails, and an error while cleaning up.
+    "exception": ("""
 def broken(self, check, new_order):
     self.model.hold()
     buyer = self.start("buyer", *self.buy())
     self.wait_for(buyer, self.model.entered.is_set, "buyer")
-    raise Failed(" ".join(self.secrets()))
-Run.purchase = broken""")
-    assert not report["passed"] and report["scenarios"][0]["payments"] == 1
-    assert report["error"] == "Failed: " + " ".join(["[removed]"] * 5)
+    raise RuntimeError(private(self))
+Run.purchase = broken""", {"scenario": "purchase", "category": "unexpected error"}),
+    "program": ("""
+def broken(self, check, new_order):
+    code = f"import sys; print({private(self)!r}); sys.exit({private(self)!r})"
+    two_nodes.CLI[:] = [sys.executable, "-c", code]
+    try:
+        self.cli("buyer", "buyer", "buy")
+    finally:
+        two_nodes.CLI[:] = real
+real = list(two_nodes.CLI)
+Run.purchase = broken""", {"scenario": "purchase", "category": "wrong exit code", "step": "buyer buy",
+                           "exit_code": 1, "expected": 0}),
+    "cleanup": ("""
+stop_all, Run.run_all = Run.stop_all, Run.set_up
+def broken(self):
+    stop_all(self)
+    raise RuntimeError(private(self))
+Run.stop_all = broken""", {"category": "unexpected error"}),
+}
+
+
+@pytest.mark.parametrize("source", LEAKS)
+def test_private_data_in_an_error_never_reaches_the_output(tmp_path, capfd, source):
+    change, expected = LEAKS[source]
+    copy = tmp_path.parent / f"{tmp_path.name}.private"
+    report = changed(tmp_path, f"""
+def private(run):
+    found = run.secrets()
+    Path({str(copy)!r}).write_text("\\n".join(found), encoding="utf-8")
+    return " ".join(found)
+{change}""", cleaned=source != "cleanup")
+    error = report["error"]
+    assert isinstance(error.pop("line", 1), int) and error == expected
+    private = copy.read_text(encoding="utf-8").splitlines()
+    copy.unlink()
+    assert len(private) == 5 and all(len(value) > 20 for value in private)
+    printed = "".join(capfd.readouterr())  # `finish` repeats all output of the run
+    assert '"passed": false' in printed and not any(value in printed for value in private)
+    if source == "exception":
+        assert report["scenarios"][0]["payments"] == 1
 
 
 def test_missing_scenario_fails_the_run(tmp_path):
@@ -92,7 +134,7 @@ def test_missing_scenario_fails_the_run(tmp_path):
 @pytest.mark.parametrize("limit", [0.5, 6])
 def test_timeout_fails_the_run(tmp_path, limit):
     report = finish(start(tmp_path, SCRIPT, "--timeout", limit), tmp_path, 100)
-    assert not report["passed"] and f"not done after {limit:g} seconds" in report["error"]
+    assert not report["passed"] and report["error"]["category"] == "timeout"
 
 
 def test_interrupted_run_is_cleaned_up(tmp_path):
@@ -107,4 +149,4 @@ def test_interrupted_run_is_cleaned_up(tmp_path):
         process.send_signal(signal.CTRL_BREAK_EVENT)
     else:
         process.terminate()
-    assert finish(process, tmp_path, 60)["error"] == "interrupted"
+    assert finish(process, tmp_path, 60)["error"] == {"scenario": None, "category": "interrupted"}
