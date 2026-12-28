@@ -6,8 +6,38 @@
 
 [English](#english) · [简体中文](#简体中文) · [License](LICENSE)
 
-> **Project status / 项目状态:** Early development · Planned milestones, not released features.
-> 目前处于原型开发阶段，以下为设计目标和路线图，尚未上线真实资产交易。
+> **Project status / 项目状态:** V0.1 prototype — one complete buyer–provider trade on a **local test chain with worthless tokens**. Everything else below is a plan, not a released feature.
+> V0.1 原型：已能在**本地测试链**上用无价值的测试币跑通一笔完整交易。下文其余内容是设计目标和路线图，尚未上线真实资产交易。
+
+## Try it / 快速试用
+
+Tested on Linux x86-64 with Python 3.11 and 3.13, Node.js 22 and [uv](https://docs.astral.sh/uv/). No GPU or model is needed for the simulated trade.
+已在 Linux x86-64、Python 3.11 / 3.13、Node.js 22 上测试。模拟交易不需要显卡和模型。
+
+```bash
+git clone https://github.com/Viper-Boss/PeerCompute.git && cd PeerCompute
+```
+
+```bash
+npm ci --prefix contracts && uv sync
+```
+
+```bash
+uv run python scripts/demo.py config/provider.simulated.toml
+```
+
+Real models, two computers and all commands / 真实模型、两台电脑及全部命令: **[使用指南（中文）](docs/guide.zh-CN.md)** · [测试报告](docs/test-report.zh-CN.md)
+
+### Known limits / 已知局限
+
+- **Not trustless.** If the buyer rejects a delivery, the price is split in half; if the buyer stays silent, the seller is paid. A dishonest buyer can keep the answer and pay half; a dishonest seller can deliver rubbish and keep half. Nobody arbitrates.
+  **并非无信任。** 买家拒收则双方各得一半，买家不操作则付款给卖家。不诚实的买家可以拿到结果只付一半，不诚实的卖家可以交垃圾结果拿走一半，没有仲裁。
+- **No proof of the model.** Checks cover signatures, ids and digests only.
+  **不能证明运行了指定模型。** 只校验签名、订单标识和摘要。
+- **The provider can read your prompt.** Do not send personal or confidential data.
+  **卖家能看到提示词。** 不要发送个人或机密数据。
+- Not audited. The contracts and the program refuse any chain other than the local test chain (id 31337).
+  未经审计。合约和程序只接受本地测试链（ID 31337）。
 
 ## English
 

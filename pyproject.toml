@@ -1,0 +1,31 @@
+[project]
+name = "peercompute"
+version = "0.1.0"
+description = "Peer-to-peer AI inference trade prototype (local test chain only)"
+readme = "README.md"
+license = "AGPL-3.0-only"
+requires-python = ">=3.11"
+dependencies = [
+  "eth-account==0.14.0",
+  "fastapi==0.169.1",
+  "httpx==0.29.0",
+  "typer==0.30.2",
+  "uvicorn==0.58.0",
+  "web3==8.0.0",
+]
+
+[project.scripts]
+peercompute = "peercompute.cli:main"
+
+[dependency-groups]
+dev = ["pytest==9.2.0"]
+
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/peercompute"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,389 @@
+"""Provider: signs quotes, runs each funded order once, and commits the result on the test chain."""
+
+import hmac
+import logging
+import threading
+import time
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
+from .backends import Backend
+from .chain import Chain, ChainError
+from .config import ProviderConfig
+from .protocol import (
+    CHAIN_ID,
+    NOT_PROOF,
+    PROTOCOL,
+    Address,
+    Delivery,
+    Offer,
+    ProtocolError,
+    Quote,
+    Receipt,
+    SignedFetch,
+    SignedInference,
+    digest,
+    new_salt,
+    require_signer,
+    salted_digest,
+    sign,
+)
+from .store import Store
+
+log = logging.getLogger("peercompute.provider")
+MAX_OPEN_ORDERS = 1000
+FETCH_MAX_AGE = 120
+CHAIN_MARGIN = 10  # seconds kept free for the delivery transaction
+
+
+class Refused(Exception):
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(message)
+        self.status, self.code, self.message = status, code, message
+
+
+class ProviderService:
+    def __init__(self, config: ProviderConfig, chain: Chain, backend: Backend, store: Store):
+        self.config, self.chain, self.backend, self.store = config, chain, backend, store
+        self.address = chain.account.address
+        self.escrow = chain.deployment.escrow
+        self.paused = False
+        self._slots = threading.BoundedSemaphore(config.offer.max_concurrency)
+
+    # -- quoting ------------------------------------------------------------------------------------
+    def info(self) -> dict:
+        offer = self.config.offer
+        return {
+            "protocol": PROTOCOL,
+            "chain_id": CHAIN_ID,
+            "escrow": self.escrow,
+            "token": self.chain.deployment.token,
+            "seller": self.address,
+            "accepting": not self.paused,
+            "price": str(offer.price),
+            "terms": self.config.terms.model_dump(),
+            "delivery_window": offer.delivery_window,
+            "review_window": offer.review_window,
+            "notice": NOT_PROOF,
+        }
+
+    def quote(self, buyer: str) -> Offer:
+        if self.paused:
+            raise Refused(503, "paused", "provider is not accepting orders")
+        if buyer == self.address:
+            raise Refused(400, "bad_buyer", "buyer and seller must differ")
+        if len(self.store.open_orders()) >= MAX_OPEN_ORDERS:
+            raise Refused(503, "busy", "too many open quotes")
+        cfg = self.config.offer
+        quote = Quote(
+            buyer=buyer,
+            seller=self.address,
+            token=self.chain.deployment.token,
+            amount=cfg.price,
+            termsHash=self.config.terms.hash(),
+            expiresAt=self.chain.now() + cfg.quote_ttl,
+            deliveryWindow=cfg.delivery_window,
+            reviewWindow=cfg.review_window,
+            nonce=new_salt(),
+        )
+        offer = Offer(
+            protocol=PROTOCOL,
+            chain_id=CHAIN_ID,
+            escrow=self.escrow,
+            terms=self.config.terms,
+            quote=quote,
+            signature=sign(quote, self.escrow, self.chain.account),
+        )
+        order_id = digest(quote, self.escrow)
+        self.store.add_quote(order_id, offer.model_dump_json(), quote.expiresAt + quote.deliveryWindow)
+        log.info("quoted order=%s", order_id)
+        return offer
+
+    # -- inference ----------------------------------------------------------------------------------
+    def infer(self, sent: SignedInference) -> Delivery:
+        request, order_id = sent.request, sent.request.orderId
+        row = self._row(order_id)
+        offer = Offer.model_validate_json(row["offer"])
+        self._require(request, sent.signature, offer.quote.buyer)
+        if request.promptDigest != salted_digest(sent.prompt_salt, sent.prompt):
+            raise Refused(400, "bad_prompt", "prompt does not match the signed digest")
+        if not 0 < len(sent.prompt) <= offer.terms.max_prompt_chars:
+            raise Refused(400, "bad_prompt", "prompt is empty or longer than agreed")
+        if not 0 < request.maxTokens <= offer.terms.max_output_tokens:
+            raise Refused(400, "bad_request", "output length is outside the agreed terms")
+
+        request_digest = digest(request, self.escrow)
+        if row["state"] in ("failed", "refunded"):
+            return self._existing(order_id)
+        if row["state"] != "quoted":
+            if row["request_digest"] != request_digest:
+                raise Refused(409, "order_used", "this order already has a different request")
+            return self._existing(order_id)
+
+        self._check_funding(order_id, offer.quote)
+        if self.paused or offer.terms != self.config.terms:
+            self._give_back(order_id, "quoted")
+            raise Refused(503, "refunded", "provider stopped accepting work; the order is being refunded")
+        if not self._slots.acquire(blocking=False):
+            raise Refused(503, "busy", "all slots are in use; retry before the delivery deadline")
+        try:
+            if not self.store.start(order_id, request_digest):
+                return self._existing(order_id)
+            return self._run(order_id, offer, sent, request_digest)
+        finally:
+            self._slots.release()
+
+    def result(self, sent: SignedFetch) -> Delivery:
+        order_id = sent.fetch.orderId
+        offer = Offer.model_validate_json(self._row(order_id)["offer"])
+        self._require(sent.fetch, sent.signature, offer.quote.buyer)
+        if abs(self.chain.now() - sent.fetch.issuedAt) > FETCH_MAX_AGE:
+            raise Refused(401, "stale", "signed fetch is too old")
+        return self._existing(order_id)
+
+    def _run(self, order_id: str, offer: Offer, sent: SignedInference, request_digest: str) -> Delivery:
+        request = sent.request
+        try:
+            made = self.backend.generate(
+                sent.prompt, request.maxTokens, request.temperatureMilli / 1000, request.seed
+            )
+            salt, now = new_salt(), self.chain.now()
+            receipt = Receipt(
+                orderId=order_id,
+                requestDigest=request_digest,
+                termsHash=offer.quote.termsHash,
+                outputDigest=salted_digest(salt, made.output),
+                promptTokens=made.prompt_tokens,
+                completionTokens=made.completion_tokens,
+                completedAt=now,
+            )
+            delivery = Delivery(
+                output=made.output,
+                output_salt=salt,
+                receipt=receipt,
+                signature=sign(receipt, self.escrow, self.chain.account),
+            )
+            self.store.finish(order_id, delivery.model_dump_json(), now)
+        except Exception as error:
+            log.warning("inference failed order=%s error=%s", order_id, type(error).__name__)
+            self._give_back(order_id, "running")
+            raise Refused(502, "inference_failed", "inference failed; the order is being refunded") from None
+        return self._commit(order_id)
+
+    def _commit(self, order_id: str) -> Delivery:
+        """Put the output digest on chain before showing the output to anyone."""
+        row = self.store.get(order_id)
+        if row is None or row["delivery"] is None:
+            raise Refused(410, "erased", "the result was erased after its retention period")
+        delivery = Delivery.model_validate_json(row["delivery"])
+        if delivery.deliver_tx is None:
+            try:
+                tx = self.chain.deliver(order_id, delivery.receipt.outputDigest)
+            except (ChainError, OSError) as error:
+                # A concurrent caller, or this process before a crash, may have committed it already.
+                if self.chain.order(order_id).output_digest == delivery.receipt.outputDigest:
+                    return delivery
+                log.warning("delivery not committed order=%s error=%s", order_id, error)
+                raise Refused(503, "chain_unavailable", "result is ready but not committed; retry") from None
+            delivery = delivery.model_copy(update={"deliver_tx": tx})
+            self.store.set_delivery(order_id, delivery.model_dump_json())
+            log.info("delivered order=%s tx=%s", order_id, tx)
+        return delivery
+
+    def _existing(self, order_id: str) -> Delivery:
+        state = self._row(order_id)["state"]
+        if state == "quoted":
+            raise Refused(409, "not_started", "no inference request received yet")
+        if state == "running":
+            raise Refused(409, "running", "inference is still running")
+        if state in ("failed", "refunded"):
+            raise Refused(502, "inference_failed", "inference failed; the order is being refunded")
+        return self._commit(order_id)
+
+    def _check_funding(self, order_id: str, quote: Quote) -> None:
+        order = self.chain.order(order_id)
+        if order.state != "Funded":
+            raise Refused(402, "not_funded", f"order is {order.state} on chain, not Funded")
+        if (order.buyer, order.seller, order.amount) != (quote.buyer, quote.seller, quote.amount):
+            raise Refused(402, "not_funded", "on-chain order differs from the quote")
+        if order.deliver_by - self.chain.now() < self.config.offer.inference_timeout + CHAIN_MARGIN:
+            self._give_back(order_id, "quoted")
+            raise Refused(409, "too_late", "not enough time left; the order is being refunded")
+
+    def _give_back(self, order_id: str, state: str) -> None:
+        # Only refund what is still in the state we decided on; another request may have started it.
+        if self.store.move(order_id, state, "failed"):
+            try:
+                self._refund_failed(order_id)
+            except (ChainError, OSError) as error:
+                log.warning("refund pending order=%s error=%s", order_id, error)
+
+    def _refund_failed(self, order_id: str) -> None:
+        if self.chain.order(order_id).state == "Funded":
+            log.info("refunded order=%s tx=%s", order_id, self.chain.close("refund", order_id))
+        self.store.move(order_id, "failed", "refunded")
+
+    # -- housekeeping -------------------------------------------------------------------------------
+    def sweep(self) -> None:
+        """Collect overdue payments, return money for work not done, and erase old outputs."""
+        now = self.chain.now()
+        for row in self.store.open_orders():
+            order_id, state = row["id"], row["state"]
+            try:
+                if state == "quoted" and now > row["forget_after"]:
+                    if self.chain.order(order_id).state == "Funded":
+                        self.chain.close("refund", order_id)
+                    self.store.delete(order_id)
+                elif state == "failed":
+                    self._refund_failed(order_id)
+                elif state == "done":
+                    order = self.chain.order(order_id)
+                    if order.state == "Funded" and now <= order.deliver_by:
+                        self._commit(order_id)
+                    elif order.state == "Funded":
+                        self._give_back(order_id, "done")
+                    elif order.state == "Delivered" and now > order.review_by:
+                        log.info("claimed order=%s tx=%s", order_id, self.chain.close("claim", order_id))
+                        self.store.move(order_id, "done", "closed")
+                    elif order.state != "Delivered":
+                        self.store.move(order_id, "done", "closed")
+            except (ChainError, Refused, OSError) as error:
+                log.warning("sweep will retry order=%s error=%s", order_id, error)
+        self.store.erase_outputs(now - self.config.offer.result_ttl)
+
+    def _row(self, order_id: str):
+        row = self.store.get(order_id)
+        if row is None:
+            raise Refused(404, "unknown_order", "unknown order")
+        return row
+
+    def _require(self, message, signature: str, buyer: str) -> None:
+        try:
+            require_signer(message, self.escrow, signature, buyer)
+        except ProtocolError:
+            raise Refused(401, "bad_signature", "not signed by the buyer of this order") from None
+
+
+# -- HTTP -------------------------------------------------------------------------------------------
+class RateLimit:
+    """One bucket for everybody: behind a tunnel all callers share an address."""
+
+    def __init__(self, per_minute: int):
+        self.rate, self.capacity = per_minute / 60, float(per_minute)
+        self.tokens, self.at, self.lock = self.capacity, time.monotonic(), threading.Lock()
+
+    def __call__(self) -> None:
+        with self.lock:
+            now = time.monotonic()
+            self.tokens = min(self.capacity, self.tokens + (now - self.at) * self.rate)
+            self.at = now
+            if self.tokens < 1:
+                raise Refused(429, "rate_limited", "too many requests")
+            self.tokens -= 1
+
+
+class BodyLimit:
+    """Stop reading a request body as soon as it is too large, whatever its headers claim."""
+
+    def __init__(self, app, limit: int):
+        self.app, self.limit = app, limit
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        chunks, size, more = [], 0, True
+        while more:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return None
+            chunks.append(message.get("body", b""))
+            size += len(chunks[-1])
+            more = message.get("more_body", False)
+            if size > self.limit:
+                error = JSONResponse({"error": "too_large", "message": "request body too large"}, 413)
+                return await error(scope, receive, send)
+        body = {"type": "http.request", "body": b"".join(chunks), "more_body": False}
+        pending = [body]
+
+        async def replay():
+            return pending.pop() if pending else await receive()
+
+        return await self.app(scope, replay, send)
+
+
+def _new_app() -> FastAPI:
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.exception_handler(Refused)
+    def refused(_, error: Refused):
+        return JSONResponse({"error": error.code, "message": error.message}, error.status)
+
+    @app.exception_handler(ChainError)
+    def chain_down(_, error: ChainError):
+        return JSONResponse({"error": "chain_unavailable", "message": "test chain unavailable"}, 503)
+
+    @app.exception_handler(RequestValidationError)
+    def invalid(_, error: RequestValidationError):
+        # The default handler echoes the input, which may contain the prompt.
+        fields = [".".join(map(str, e["loc"])) for e in error.errors()]
+        return JSONResponse({"error": "invalid", "message": "invalid fields", "fields": fields}, 422)
+
+    return app
+
+
+def public_app(service: ProviderService) -> FastAPI:
+    """The only surface other people may reach."""
+    app = _new_app()
+    limit = Depends(RateLimit(service.config.server.requests_per_minute))
+    app.add_middleware(BodyLimit, limit=service.config.terms.max_prompt_chars * 12 + 8192)
+
+    @app.get("/v0/info", dependencies=[limit])
+    def info():
+        return service.info()
+
+    @app.post("/v0/quotes/{buyer}", dependencies=[limit])
+    def quote(buyer: Address) -> Offer:
+        return service.quote(buyer)
+
+    @app.post("/v0/inference", dependencies=[limit])
+    def inference(sent: SignedInference) -> Delivery:
+        return service.infer(sent)
+
+    @app.post("/v0/result", dependencies=[limit])
+    def result(sent: SignedFetch) -> Delivery:
+        return service.result(sent)
+
+    return app
+
+
+def admin_app(service: ProviderService, token: str) -> FastAPI:
+    """Loopback only, on its own port, and never to be tunnelled."""
+
+    def authorize(authorization: str = Header("")):
+        if not hmac.compare_digest(authorization.encode(), f"Bearer {token}".encode()):
+            raise HTTPException(401, "bad admin token")
+
+    app = _new_app()
+
+    @app.get("/status", dependencies=[Depends(authorize)])
+    def status():
+        return {
+            "paused": service.paused,
+            "seller": service.address,
+            "balance": str(service.chain.balance(service.address)),
+            "orders": service.store.counts(),
+        }
+
+    @app.post("/pause", dependencies=[Depends(authorize)])
+    def pause():
+        service.paused = True
+        return {"paused": True}
+
+    @app.post("/resume", dependencies=[Depends(authorize)])
+    def resume():
+        service.paused = False
+        return {"paused": False}
+
+    return app

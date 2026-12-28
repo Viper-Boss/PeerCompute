@@ -1,0 +1,229 @@
+"""Buyer: checks an offer before paying, and a delivery before confirming."""
+
+import json
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import httpx
+from pydantic import ValidationError
+
+from .backends import is_loopback
+from .chain import Chain, Order
+from .local import write_private
+from .protocol import (
+    CHAIN_ID,
+    PROTOCOL,
+    Delivery,
+    InferenceRequest,
+    Offer,
+    ProtocolError,
+    ResultFetch,
+    SignedFetch,
+    SignedInference,
+    digest,
+    new_salt,
+    require_signer,
+    salted_digest,
+    sign,
+)
+from .verify import ConsistencyVerifier, Verdict, Verifier
+
+MAX_RESPONSE = 4_000_000
+RETRY = {"running", "busy", "chain_unavailable", "rate_limited"}
+
+
+class BuyerError(RuntimeError):
+    pass
+
+
+class ProviderRefused(BuyerError):
+    def __init__(self, code: str, message: str):
+        super().__init__(f"{code}: {message}")
+        self.code = code
+
+
+@dataclass
+class Purchase:
+    """Everything needed to resume after a crash. Contains the prompt, so it is kept in a private file."""
+
+    url: str
+    offer: Offer
+    sent: SignedInference
+    fund_tx: str | None = None
+    delivery: Delivery | None = None
+
+    @property
+    def order_id(self) -> str:
+        return self.sent.request.orderId
+
+    def to_json(self) -> str:
+        return json.dumps(
+            {
+                "url": self.url,
+                "offer": self.offer.model_dump(),
+                "sent": self.sent.model_dump(),
+                "fund_tx": self.fund_tx,
+                "delivery": self.delivery and self.delivery.model_dump(),
+            }
+        )
+
+    @classmethod
+    def from_json(cls, text: str) -> "Purchase":
+        raw = json.loads(text)
+        return cls(
+            raw["url"],
+            Offer.model_validate(raw["offer"]),
+            SignedInference.model_validate(raw["sent"]),
+            raw["fund_tx"],
+            Delivery.model_validate(raw["delivery"]) if raw["delivery"] else None,
+        )
+
+
+def check_url(url: str) -> str:
+    parts = urlsplit(url)
+    if parts.username or parts.password or parts.query or parts.fragment or not parts.hostname:
+        raise BuyerError("provider url must be plain, like https://host[:port]")
+    if parts.scheme != "https" and not (parts.scheme == "http" and is_loopback(parts.hostname)):
+        raise BuyerError("provider url must use https (http is allowed for this machine only)")
+    return url.rstrip("/")
+
+
+class BuyerService:
+    def __init__(self, chain: Chain, home: Path, verifier: Verifier | None = None, client=None):
+        self.chain, self.orders = chain, home / "orders"
+        self.address, self.escrow = chain.account.address, chain.deployment.escrow
+        self.verifier = verifier or ConsistencyVerifier()
+        self.http = client or httpx.Client(timeout=30, follow_redirects=False)
+
+    def _call(self, method: str, url: str, body: dict | None = None, timeout: float = 30) -> dict:
+        try:
+            with self.http.stream(method, url, json=body, timeout=timeout) as response:
+                data = bytearray()
+                for chunk in response.iter_bytes():
+                    data += chunk
+                    if len(data) > MAX_RESPONSE:
+                        raise BuyerError("provider response is too large")
+            parsed = json.loads(data)
+        except httpx.HTTPError as error:
+            raise ConnectionError(f"provider unreachable: {type(error).__name__}") from error
+        except ValueError as error:
+            raise BuyerError("provider sent something that is not JSON") from error
+        if response.status_code != 200 or not isinstance(parsed, dict):
+            detail = parsed if isinstance(parsed, dict) else {}
+            raise ProviderRefused(str(detail.get("error", response.status_code)), str(detail.get("message", "")))
+        return parsed
+
+    def info(self, url: str) -> dict:
+        return self._call("GET", check_url(url) + "/v0/info")
+
+    def request_offer(self, url: str, max_spend: int, seller: str | None = None, weights: str | None = None) -> Offer:
+        raw = self._call("POST", f"{check_url(url)}/v0/quotes/{self.address}")
+        try:
+            offer = Offer.model_validate(raw)
+        except ValidationError as error:
+            raise ProtocolError("malformed offer") from error
+        self.check_offer(offer, max_spend, seller, weights)
+        return offer
+
+    def check_offer(self, offer: Offer, max_spend: int, seller: str | None = None, weights: str | None = None) -> None:
+        """Compare with what this buyer knows independently, never with what the provider claims."""
+        quote, now = offer.quote, self.chain.now()
+        for problem, bad in (
+            ("unsupported protocol", offer.protocol != PROTOCOL),
+            ("quote is for another chain", offer.chain_id != CHAIN_ID),
+            ("quote uses an unknown escrow contract", offer.escrow != self.escrow),
+            ("quote uses an unknown token", quote.token != self.chain.deployment.token),
+            ("quote is for another buyer", quote.buyer != self.address),
+            ("quote is from an unexpected seller", seller is not None and quote.seller != seller),
+            ("terms do not match the signed quote", offer.terms.hash() != quote.termsHash),
+            ("weights are not the expected ones", weights is not None and offer.terms.weights_sha256 != weights),
+            ("quote has expired", quote.expiresAt <= now),
+            ("quote is valid for suspiciously long", quote.expiresAt > now + 3600 + 60),
+            (f"price {quote.amount} is above the limit {max_spend}", quote.amount > max_spend),
+        ):
+            if bad:
+                raise ProtocolError(problem)
+        require_signer(quote, self.escrow, offer.signature, quote.seller)
+
+    def fund(self, url: str, offer: Offer, prompt: str, max_tokens: int, temperature_milli: int = 0, seed: int = 0) -> Purchase:
+        """Spends test money. Call only after the user agreed to this exact offer."""
+        if not 0 < len(prompt) <= offer.terms.max_prompt_chars:
+            raise BuyerError(f"prompt must have 1 to {offer.terms.max_prompt_chars} characters")
+        if not 0 < max_tokens <= offer.terms.max_output_tokens:
+            raise BuyerError(f"output length must be 1 to {offer.terms.max_output_tokens} tokens")
+        amount = offer.quote.amount
+        if (held := self.chain.balance(self.address)) < amount:
+            raise BuyerError(f"insufficient balance: have {held}, need {amount}")
+        salt = new_salt()
+        request = InferenceRequest(
+            orderId=digest(offer.quote, self.escrow),
+            promptDigest=salted_digest(salt, prompt),
+            maxTokens=max_tokens,
+            temperatureMilli=temperature_milli,
+            seed=seed,
+        )
+        sent = SignedInference(
+            request=request,
+            prompt=prompt,
+            prompt_salt=salt,
+            signature=sign(request, self.escrow, self.chain.account),
+        )
+        purchase = Purchase(check_url(url), offer, sent)
+        self.save(purchase)  # before any money moves
+        self.chain.approve(amount)
+        purchase.fund_tx = self.chain.fund(offer.quote, offer.signature)
+        self.save(purchase)
+        return purchase
+
+    def collect(self, purchase: Purchase, wait: float = 300) -> Verdict:
+        """Ask for the inference, or for its stored result. Safe to repeat: an order runs at most once."""
+        stop, started = time.monotonic() + wait, False
+        while True:
+            try:
+                if started:
+                    fetch = ResultFetch(orderId=purchase.order_id, issuedAt=self.chain.now())
+                    signature = sign(fetch, self.escrow, self.chain.account)
+                    path, body = "/v0/result", SignedFetch(fetch=fetch, signature=signature).model_dump()
+                else:
+                    path, body = "/v0/inference", purchase.sent.model_dump()
+                raw = self._call("POST", purchase.url + path, body, timeout=max(1, stop - time.monotonic()))
+                break
+            except ProviderRefused as error:
+                if error.code not in RETRY or time.monotonic() + 1 > stop:
+                    raise
+                started = error.code == "running"
+            except ConnectionError:
+                if time.monotonic() + 1 > stop:
+                    raise
+            time.sleep(1)
+        try:
+            delivery = Delivery.model_validate(raw)
+        except ValidationError as error:
+            raise ProtocolError("malformed delivery") from error
+        order = self.chain.order(purchase.order_id)
+        verdict = self.verifier.check(purchase.offer, purchase.sent, delivery, order)
+        purchase.delivery = delivery
+        self.save(purchase)
+        return verdict
+
+    def order(self, order_id: str) -> Order:
+        return self.chain.order(order_id)
+
+    def close(self, action: str, order_id: str) -> str:
+        return self.chain.close(action, order_id)
+
+    def save(self, purchase: Purchase) -> None:
+        write_private(self.orders / f"{purchase.order_id}.json", purchase.to_json())
+
+    def load(self, order_id: str) -> Purchase:
+        if len(order_id) != 66 or not all(c in "0123456789abcdefx" for c in order_id):
+            raise BuyerError("not an order id")
+        try:
+            return Purchase.from_json((self.orders / f"{order_id}.json").read_text())
+        except FileNotFoundError:
+            raise BuyerError("no such order in this buyer's records") from None
+
+    def list_ids(self) -> list[str]:
+        return sorted(p.stem for p in self.orders.glob("0x*.json"))

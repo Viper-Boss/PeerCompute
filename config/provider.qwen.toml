@@ -1,0 +1,29 @@
+# Real inference through a local OpenAI-compatible server (llama.cpp or Ollama). See README.
+[server]
+public_port = 8700        # publish this one through your HTTPS tunnel
+admin_port = 8701         # never publish this one
+requests_per_minute = 60
+
+[offer]
+price = 250000            # base units: 0.25 mUSD per request
+quote_ttl = 120           # seconds
+delivery_window = 300
+review_window = 600
+result_ttl = 3600         # outputs are erased after this
+max_concurrency = 1
+inference_timeout = 120
+
+[terms]                   # signed claims about what is sold; not a proof
+model = "Qwen/Qwen2.5-0.5B-Instruct-GGUF"
+revision = "9217f5db79a29953eb74d5343926648285ec7e67"
+weights_sha256 = "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"
+quantization = "q4_k_m"
+license = "Apache-2.0"
+backend = "openai"
+max_prompt_chars = 4000
+max_output_tokens = 256
+
+[backend]
+url = "http://127.0.0.1:8080/v1"
+model = "qwen2.5-0.5b-instruct"
+# weights_file = "models/qwen2.5-0.5b-instruct-q4_k_m.gguf"   # if set, its hash is checked at start
