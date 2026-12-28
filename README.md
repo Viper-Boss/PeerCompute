@@ -6,8 +6,8 @@
 
 [English](#english) · [简体中文](#简体中文) · [License](LICENSE)
 
-> **Project status / 项目状态:** V0.1.1 prototype — one complete buyer–provider trade on a **local test chain with worthless tokens**. Everything else below is a plan, not a released feature.
-> V0.1.1 原型：已能在**本地测试链**上用无价值的测试币跑通一笔完整交易。下文其余内容是设计目标和路线图，尚未上线真实资产交易。
+> **Project status / 项目状态:** V0.1.1 prototype — one complete buyer–provider trade, directly or through a first decentralized market, on a **local test chain with worthless tokens**. Everything else below is a plan, not a released feature.
+> V0.1.1 原型：已能在**本地测试链**上用无价值的测试币跑通一笔完整交易，可直接成交，也可通过初版去中心化市场成交。下文其余内容是设计目标和路线图，尚未上线真实资产交易。
 
 ## Try it / 快速试用
 
@@ -40,6 +40,14 @@ Two separate nodes on one computer, including killing either side during inferen
 uv run python scripts/two_nodes.py
 ```
 
+The decentralized market: two sellers list themselves, a buyer compares and buys, and 1% of the seller's proceeds goes to a maintenance address (one computer, no real model) / 去中心化市场：两个卖家自主挂牌，买家比价购买，从卖家收入中扣 1% 维护费（单机，无真实模型）:
+
+```bash
+uv run python scripts/market_nodes.py
+```
+
+How to use it, and where the fee goes / 用法与费用去向: **[市场指南（中文）](docs/market.zh-CN.md)**. Direct trades remain free of any fee / 直接交易仍不收费。
+
 Real models, two computers and all commands / 真实模型、两台电脑及全部命令: **[使用指南（中文）](docs/guide.zh-CN.md)** · [测试报告](docs/test-report-v0.1.1.zh-CN.md)
 
 ### Known limits / 已知局限
@@ -50,6 +58,8 @@ Real models, two computers and all commands / 真实模型、两台电脑及全�
   **不能证明运行了指定模型。** 只校验签名、订单标识和摘要。
 - **The provider can read your prompt.** Do not send personal or confidential data.
   **卖家能看到提示词。** 不要发送个人或机密数据。
+- **A listing is only a claim.** Anyone can list anything. There is no reputation and no protection against one seller posing as many.
+  **挂牌只是卖家自己的说法。** 任何人都能挂牌，没有信誉记录，也不能防止一个卖家冒充多个。
 - Not audited. The contracts and the program refuse any chain other than the local test chain (id 31337).
   未经审计。合约和程序只接受本地测试链（ID 31337）。
 

@@ -12,7 +12,7 @@ jobs:
   test:
     name: ${{ matrix.os }} / Python ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -46,10 +46,15 @@ jobs:
         run: uv run --locked pytest -ra --durations=10
         env:
           TWO_NODES_REPORT: two-nodes-report.json
+          MARKET_REPORT: market-report.json
       - name: Report of the two-node acceptance run
         if: always()
         shell: bash
         run: cat two-nodes-report.json
+      - name: Report of the acceptance run of the market
+        if: always()
+        shell: bash
+        run: cat market-report.json
       - name: Simulated trade, first run
         run: uv run --locked python scripts/demo.py config/provider.simulated.toml
       - name: Simulated trade, second run

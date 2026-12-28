@@ -106,6 +106,16 @@ def test_board_is_rebuilt_filtered_and_sorted(fair):
     assert fair.router.paths == [] and fair.alice.service.store.open_count() == 0, "no seller was asked"
 
 
+def test_repeated_or_shuffled_events_change_nothing(fair, monkeypatch):
+    fair.alice.publish()
+    fair.alice.publish(price=PRICE + 1)
+    fair.bob.publish()
+    expected, logs = fair.board(), fair.chain.logs
+    monkeypatch.setattr(fair.chain, "logs", lambda *args: [e for e in reversed(logs(*args)) for _ in range(2)])
+    found, replaced = fair.board()
+    assert (sorted(found, key=lambda e: e.seller), replaced) == (sorted(expected[0], key=lambda e: e.seller), expected[1])
+
+
 def test_withdrawn_expired_renewed_and_replaced(fair):
     fair.alice.publish(lifetime=60)
     ref, chain = f"{fair.alice.address}/chat", fair.alice.chain
@@ -294,7 +304,8 @@ def test_books_of_several_orders(fair):
         trading.ledger(fair.chain, "0x" + "ab" * 32)
 
 
-def test_books_that_do_not_add_up_are_reported(fair, monkeypatch):
+@pytest.mark.parametrize("net", [0, -1])  # -1: buyer and total still look right
+def test_books_that_do_not_add_up_are_reported(fair, monkeypatch, net):
     fair.alice.publish()
     purchase = fair.buy(entry(fair, f"{fair.alice.address}/chat"))
     fair.buyer.collect(purchase, wait=5)
@@ -304,6 +315,7 @@ def test_books_that_do_not_add_up_are_reported(fair, monkeypatch):
     def tampered(*args):
         books = read(*args)
         books[purchase.order_id].fee += 1
+        books[purchase.order_id].seller_net += net
         return books
 
     monkeypatch.setattr(trading, "read_books", tampered)

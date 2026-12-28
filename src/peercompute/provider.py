@@ -154,12 +154,13 @@ class ProviderService:
             "token": self.chain.deployment.token,
             "seller": self.address,
             "accepting": not self.paused,
-            "free_orders": max(0, offer.max_open_orders - self.store.open_count()),
             "price": str(offer.price),
             "terms": self.config.terms.model_dump(),
             "delivery_window": offer.delivery_window,
             "review_window": offer.review_window,
             "notice": NOT_PROOF,
+            # Sellers in the market say whether there is a place. How many there are remains their own business.
+            **({"has_free_place": self.store.open_count() < offer.max_open_orders} if self.chain.fee_bps else {}),
         }
 
     def quote(self, buyer: str) -> Offer:

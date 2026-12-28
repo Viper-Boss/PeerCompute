@@ -330,6 +330,8 @@ inference_timeout = 120   # 单次推理的超时（秒）
 
 重启 `dev chain` 会得到一条全新的链，旧订单随之消失。
 
+多个卖家挂牌、买家比价和 1% 维护费见[市场指南](market.zh-CN.md)。本页的直接交易不收费。
+
 ## 5. 真实模型
 
 示例使用 [Qwen2.5-0.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF)（Apache-2.0，可商用，491 MB，CPU 可运行）：

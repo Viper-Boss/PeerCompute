@@ -80,13 +80,15 @@ def describe(error: BaseException) -> dict:
 
 
 class Run:
+    names = ("operator", "seller", "buyer")
+
     def __init__(self, folder: Path, timeout: float):
         self.folder, self.stop_at, self.timeout = folder, time.monotonic() + timeout, timeout
         self.processes, self.logs, self.results = [], [], []
         self.model = GatedModel(ANSWER)
         self.chain_port, self.public, self.admin = free_port(), free_port(), free_port()
         self.url = f"http://127.0.0.1:{self.public}"
-        self.nodes = {name: folder / name for name in ("operator", "seller", "buyer")}
+        self.nodes = {name: folder / name for name in self.names}
         for node in self.nodes.values():
             node.mkdir()
         # Nothing from the caller's environment may redirect a node, or its traffic, elsewhere.

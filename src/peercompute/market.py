@@ -124,7 +124,7 @@ def availability(service: BuyerService, entry: Entry) -> str:
         return "differs from listing"
     if info.get("accepting") is not True:
         return "paused"
-    return "available" if info.get("free_orders") else "full"
+    return "available" if info.get("has_free_place") is True else "full"
 
 
 def availabilities(service: BuyerService, entries: list[Entry]) -> list[str]:
