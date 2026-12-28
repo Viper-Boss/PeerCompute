@@ -13,7 +13,7 @@ from eth_utils import keccak
 from web3 import HTTPProvider, Web3
 from web3.exceptions import Web3Exception
 
-from .protocol import CHAIN_ID, FEE_BPS, STATES, Quote
+from .protocol import CHAIN_ID, FEE_BPS, STATES, Offer, Quote
 
 
 class ChainError(RuntimeError):
@@ -29,6 +29,10 @@ class Deployment:
     market: str | None = None
     listings: str | None = None
     maintenance: str | None = None
+    # Orders bound to nodes: a second market contract next to the first, which keeps its orders.
+    node_market: str | None = None
+    nodes: str | None = None
+    attestations: str | None = None
 
     @classmethod
     def load(cls, path: Path) -> "Deployment":
@@ -60,7 +64,7 @@ def load_artifact(name: str) -> dict:
 
 def _error_names() -> dict[str, str]:
     names = {}
-    for contract in ("PeerComputeEscrow", "MockUSD", "PeerComputeListings"):
+    for contract in ("PeerComputeEscrow", "MockUSD", "PeerComputeListings", "PeerComputeNodes", "PeerComputeAttestations"):
         for item in load_artifact(contract)["abi"]:
             if item["type"] == "error":
                 types = ",".join(i["type"] for i in item["inputs"])
@@ -100,7 +104,7 @@ def connect(rpc_url: str) -> Web3:
 class Chain:
     """One settlement contract on the test chain: here the one without a fee."""
 
-    artifact, fee_bps = "PeerComputeEscrow", 0
+    artifact, fee_bps, bound = "PeerComputeEscrow", 0, False
 
     def __init__(self, rpc_url: str, deployment: Deployment, account=None):
         self.w3 = connect(rpc_url)
@@ -110,7 +114,7 @@ class Chain:
         self.base_escrow = deployment.escrow  # the contract without a fee
         self.account = account
         self._send_lock = threading.Lock()
-        self._rpc_url, self._market = rpc_url, None
+        self._rpc_url, self._others = rpc_url, {}
         self.escrow = self.w3.eth.contract(deployment.escrow, abi=load_artifact(self.artifact)["abi"])
         self.token = self.w3.eth.contract(deployment.token, abi=load_artifact("MockUSD")["abi"])
         if not self.w3.eth.get_code(deployment.escrow):
@@ -119,9 +123,30 @@ class Chain:
             raise ChainError("escrow uses a different token than configured")
 
     def market(self) -> "MarketChain":
-        if self._market is None:
-            self._market = MarketChain(self._rpc_url, self.deployment, self.account)
-        return self._market
+        return self._other(MarketChain)
+
+    def node_market(self) -> "NodeMarketChain":
+        return self._other(NodeMarketChain)
+
+    def _other(self, kind: type) -> "MarketChain":
+        if type(self) is kind:
+            return self
+        if kind not in self._others:
+            self._others[kind] = kind(self._rpc_url, self.deployment, self.account)
+            self._others[kind].base_escrow = self.base_escrow
+        return self._others[kind]
+
+    def markets(self) -> list["MarketChain"]:
+        """Every settlement contract of the market that the deployment file names."""
+        known = ((self.deployment.market, self.market), (self.deployment.node_market, self.node_market))
+        return [get() for address, get in known if address]
+
+    def settling(self, escrow: str) -> "Chain | None":
+        """The one of the known contracts that has this address."""
+        if escrow == self.deployment.escrow:
+            return self
+        return {self.deployment.market: self.market, self.deployment.node_market: self.node_market}.get(
+            escrow, lambda: None)()
 
     def block_time(self) -> int:
         """Time of the latest block. A deadline has passed for the contract only once this is beyond it."""
@@ -173,6 +198,9 @@ class Chain:
     def fund(self, quote: Quote, signature: str) -> str:
         return self._send(self.escrow.functions.fund(tuple(quote.model_dump().values()), signature))
 
+    def fund_offer(self, offer: Offer) -> str:
+        return self.fund(offer.quote, offer.signature)
+
     def height(self) -> int:
         return self.w3.eth.block_number
 
@@ -204,12 +232,12 @@ class Chain:
 class MarketChain(Chain):
     """The settlement contract of the market, checked against the rules this program knows, and its notice board."""
 
-    artifact, fee_bps = "PeerComputeMarket", FEE_BPS
+    artifact, fee_bps, needed = "PeerComputeMarket", FEE_BPS, ("market", "listings", "maintenance")
 
     def __init__(self, rpc_url: str, deployment: Deployment, account=None):
-        if not (deployment.market and deployment.listings and deployment.maintenance):
-            raise ChainError("the deployment file names no market; `dev chain` of this version creates one")
-        super().__init__(rpc_url, replace(deployment, escrow=deployment.market), account)
+        if not all(getattr(deployment, name) for name in self.needed):
+            raise ChainError("the deployment file names no market of this kind; `dev chain` of this version creates one")
+        super().__init__(rpc_url, replace(deployment, escrow=getattr(deployment, self.needed[0])), account)
         self.base_escrow = deployment.escrow
         rules = self.escrow.functions
         try:
@@ -243,3 +271,54 @@ class MarketChain(Chain):
 
     def withdraw(self, service_id: bytes, revision: int) -> str:
         return self._send(self.board.functions.withdraw(service_id, revision))
+
+
+@dataclass(frozen=True)
+class Node:
+    seller: str
+    version: int
+    since: int
+    pool: str
+
+
+class NodeMarketChain(MarketChain):
+    """The market contract that ties every order to a node of the seller and its declared configuration."""
+
+    artifact, bound = "PeerComputeNodeMarket", True
+    needed = ("node_market", "listings", "maintenance", "nodes", "attestations")
+
+    def __init__(self, rpc_url: str, deployment: Deployment, account=None):
+        super().__init__(rpc_url, deployment, account)
+        self.nodes = self.w3.eth.contract(deployment.nodes, abi=load_artifact("PeerComputeNodes")["abi"])
+        self.attestations = self.w3.eth.contract(
+            deployment.attestations, abi=load_artifact("PeerComputeAttestations")["abi"])
+        try:
+            same = {c.functions.nodes().call() for c in (self.escrow, self.attestations)} == {deployment.nodes}
+        except Web3Exception:
+            same = False
+        if not same:
+            raise ChainError("market, nodes and attestations of the deployment file do not belong together")
+
+    def node_id(self, name: str) -> str:
+        return "0x" + bytes(self.nodes.functions.nodeId(self.account.address, keccak(text=name)).call()).hex()
+
+    def node(self, node: str) -> Node | None:
+        """Its current version, or None if it was never registered."""
+        seller, version, since, pool = tuple(self.nodes.functions.getNode(node).call())
+        return Node(seller, version, since, "0x" + bytes(pool).hex()) if version else None
+
+    def configure(self, name: str, pool: str, version: int, data: bytes) -> str:
+        return self._send(self.nodes.functions.configure(keccak(text=name), keccak(text=pool), version, data))
+
+    def fund_offer(self, offer: Offer) -> str:
+        if offer.binding is None:
+            raise ChainError("this market takes only orders for a node")
+        return self._send(self.escrow.functions.fundBound(
+            tuple(offer.quote.model_dump().values()), offer.signature, offer.terms.hash(), offer.binding.node,
+            offer.binding.version))
+
+    def attest(self, node: str, environment: int, expires_at: int) -> str:
+        return self._send(self.attestations.functions.attest(node, environment, expires_at))
+
+    def revoke(self, node: str) -> str:
+        return self._send(self.attestations.functions.revoke(node))

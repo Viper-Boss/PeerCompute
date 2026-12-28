@@ -10,6 +10,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from . import nodes
 from .backends import Backend, BackendError
 from .chain import UNREACHABLE, Chain, ChainError, Order
 from .config import ProviderConfig
@@ -86,18 +87,20 @@ class ProviderService:
         self.address = chain.account.address
         self.escrow = chain.deployment.escrow
         self._require_own_contract()
+        self.binding = nodes.current_binding(chain, config) if chain.bound else None
         self._pausing = threading.Lock()
         # "open", "paused" or, for a moment while resuming, "switching". A pause survives a restart.
         self._mode = "paused" if store.setting("paused") else "open"
-        self._slots = Slots(config.offer.max_concurrency)
+        self._slots = nodes.slots(config) or Slots(config.offer.max_concurrency)
         self._payments_seen = -1  # last block whose payments are in the journal; starts over with each run
 
     def _require_own_contract(self) -> None:
         """This run could neither deliver nor settle orders of the other of the two contracts."""
-        others = {self.chain.deployment.market, self.chain.base_escrow} - {self.escrow, None}
+        known = self.chain.deployment
+        others = {known.market, known.node_market, self.chain.base_escrow} - {self.escrow, None}
         if any(json.loads(offer)["escrow"] in others for offer in self.store.open_offers()):
             self.store.close()
-            raise ChainError("this folder has open orders made the other way (direct, or through the market);"
+            raise ChainError("this folder has open orders made the other way (direct, through the market, or for a node);"
                              " run it that way until they are finished, or use another --home")
 
     # -- pausing ------------------------------------------------------------------------------------
@@ -160,6 +163,7 @@ class ProviderService:
             "review_window": offer.review_window,
             "notice": NOT_PROOF,
             # Sellers in the market say whether there is a place. How many there are remains their own business.
+            **({"node": self.binding.model_dump()} if self.binding else {}),
             **({"has_free_place": self.store.open_count() < offer.max_open_orders} if self.chain.fee_bps else {}),
         }
 
@@ -173,22 +177,21 @@ class ProviderService:
         cfg, full = self.config.offer, Refused(503, "busy", "too many open orders; try again later")
         if self.store.open_count() >= cfg.max_open_orders:  # spares the signature; `add_quote` decides
             raise full
+        draft = {"protocol": PROTOCOL, "chain_id": CHAIN_ID, "escrow": self.escrow, "terms": self.config.terms,
+                 "binding": self.binding}
         quote = Quote(
             buyer=buyer,
             seller=self.address,
             token=self.chain.deployment.token,
             amount=cfg.price,
-            termsHash=self.config.terms.hash(),
+            termsHash=Offer.model_construct(**draft).terms_hash(),
             expiresAt=self.chain.now() + cfg.quote_ttl,
             deliveryWindow=cfg.delivery_window,
             reviewWindow=cfg.review_window,
             nonce=new_salt(),
         )
         offer = Offer(
-            protocol=PROTOCOL,
-            chain_id=CHAIN_ID,
-            escrow=self.escrow,
-            terms=self.config.terms,
+            **draft,
             quote=quote,
             signature=sign(quote, self.escrow, self.chain.account),
         )
@@ -271,7 +274,7 @@ class ProviderService:
 
     def _require_open(self, order_id: str, offer: Offer) -> None:
         """Friendly early answer for a paid order. What actually prevents a start is `Store.start`."""
-        if self.paused or offer.terms != self.config.terms:
+        if self.paused or offer.terms != self.config.terms or offer.binding != self.binding:
             self._give_back(order_id, "quoted")
             raise Refused(503, "refunded", "provider stopped accepting work; the order is being refunded")
         if self._mode == "switching":

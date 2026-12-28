@@ -16,15 +16,24 @@ import uvicorn
 from requests import RequestException
 from web3.exceptions import Web3Exception
 
-from . import devchain
+from . import devchain, nodes, worldid
 from . import market as trading
 from .advice import advise, as_text, deadline_view, deadlines, moment, passed
-from .buyer import BuyerError, BuyerService, ProviderRefused, Purchase, UnusableRecord, recorded_orders, stored_purchase
+from .buyer import (
+    BuyerError,
+    BuyerService,
+    ProviderRefused,
+    Purchase,
+    UnusableRecord,
+    check_url,
+    recorded_orders,
+    stored_purchase,
+)
 from .chain import UNREACHABLE, Chain, ChainError, Deployment, MarketChain, Order
 from .config import ProviderConfig, sha256_file
-from .local import LockedError, existing_address, load_or_create_key, load_or_create_token
+from .local import LockedError, existing_address, load_or_create_key, load_or_create_token, write_private
 from .procs import interrupt_on_termination
-from .protocol import NOT_PROOF, ProtocolError
+from .protocol import NOT_PROOF, ProtocolError, sign
 from .provider import ProviderService, admin_app, public_app
 from .store import Store
 from .verify import local_problems
@@ -43,11 +52,13 @@ app = typer.Typer(no_args_is_help=True, help="PeerCompute V0.1.1 prototype. " + 
 dev = typer.Typer(no_args_is_help=True, help="Local test chain.")
 provider = typer.Typer(no_args_is_help=True, help="Sell inference from this machine.")
 market = typer.Typer(no_args_is_help=True, help="Find sellers, compare, buy and check the books. " + FEE_RULE)
+verifier_cli = typer.Typer(no_args_is_help=True, help="Check operators through World ID and say so on the chain. Optional.")
 buyer = typer.Typer(no_args_is_help=True, help="Buy inference from a provider.")
 app.add_typer(dev, name="dev")
 app.add_typer(provider, name="provider")
 app.add_typer(buyer, name="buyer")
 app.add_typer(market, name="market")
+app.add_typer(verifier_cli, name="verifier")
 
 Rpc = Annotated[str, typer.Option("--rpc", envvar="PEERCOMPUTE_RPC", help="Test chain RPC url.")]
 Deployed = Annotated[Path, typer.Option("--deployment", envvar="PEERCOMPUTE_DEPLOYMENT", help="Contract addresses.")]
@@ -111,7 +122,7 @@ def provider_run(
     settings = ProviderConfig.load(config)
     chain = Chain(rpc, Deployment.load(deployment), load_or_create_key(home))
     if through_market:
-        chain = chain.market()
+        chain = chain.node_market() if settings.node else chain.market()
     service = ProviderService(settings, chain, settings.build_backend(), Store(home / "orders.sqlite"))
     token = load_or_create_token(home)
 
@@ -197,12 +208,14 @@ def _buyer(rpc: str, deployment: Path, home: Path, key: str = "create", order_id
 
 def _contract_of(chain: Chain, order_id: str, purchase: Purchase | None) -> Chain:
     """Direct orders and those of the market are settled by different contracts. An order id commits to one of
-    them, so at most one knows it; which one is in the record, and without a record both can be asked."""
-    if not chain.deployment.market:
-        return chain
-    if purchase is None:
-        return chain.market() if chain.order(order_id).state == "None" else chain
-    return chain.market() if purchase.offer.escrow == chain.deployment.market else chain
+    them, so at most one knows it; which one is in the record, and without a record all can be asked."""
+    if purchase is not None:
+        return chain.settling(purchase.offer.escrow) or chain
+    if chain.order(order_id).state == "None":
+        for contract in chain.markets():
+            if contract.order(order_id).state != "None":
+                return contract
+    return chain
 
 
 @buyer.command("address")
@@ -624,14 +637,152 @@ def _market(rpc: str, deployment: Path, home: Path | None = None, key: bool = Fa
     return Chain(rpc, Deployment.load(deployment), load_or_create_key(home) if key else None).market()
 
 
+Verifiers = Annotated[Path | None, typer.Option(
+    "--verifiers", envvar="PEERCOMPUTE_VERIFIERS", help="File naming the World ID verifiers you trust.")]
+ORDERING = (
+    "sellers that do not fit your filters or take no orders are left out; then nodes whose operator is certified by a"
+    " verifier you trust come first; within each group the lowest total price"
+)
+
+
+def _checked(chain: MarketChain, verifiers: Path | None) -> dict[str, worldid.Certification]:
+    if verifiers is None or not chain.deployment.node_market:
+        return {}
+    return worldid.certifications(chain.node_market(), worldid.Trust.load(verifiers))
+
+
+def _valid(checked: dict[str, worldid.Certification]) -> set[str]:
+    return {node for node, found in checked.items() if found.status == "certified"}
+
+
+NOT_CHECKED = {"status": "not certified", "meaning": "optional; such a node can be used like any other"}
+
+
+@market.command("register")
+def market_register(config: Path, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = SELLER_HOME):
+    """Publish the [node] section of a configuration: a lasting node id and the hardware you declare.
+
+    Repeat it after every change; earlier versions remain visible. Existing listings must then be published again."""
+    chain = _market(rpc, deployment, home, key=True).node_market()
+    show(nodes.register(chain, ProviderConfig.load(config)))
+
+
+@market.command("node")
+def market_node(node: str, verifiers: Verifiers = None, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
+    """One node: declared configurations with the time each applied, certification, and how its orders ended."""
+    chain = _market(rpc, deployment).node_market()
+    versions = nodes.read_nodes(chain).get(node)
+    if versions is None:
+        raise BuyerError("no such node")
+    checked, record = _checked(chain, verifiers).get(node), trading.records(chain)
+    typer.echo(_plain_json({
+        "node": node, "seller": versions[0].seller, "operator_check": checked.view() if checked else NOT_CHECKED,
+        "configurations": [
+            {"version": v.version, "pool": v.pool, "from": moment(v.since), "until": v.until and moment(v.until),
+             "declared_hardware": v.hardware and v.hardware.model_dump(exclude={"version"})} for v in versions],
+        "record": {"this_node": trading.record_view(record.get(node)),
+                   "whole_seller": trading.record_view(record.get(versions[0].seller))},
+        "orders": [{"order": i, "configuration": bound.version}
+                   for i, (bound, _) in nodes.read_bindings(chain).items() if bound.node == node],
+        "notice": "hardware is declared by the seller and not verified; orders without a node count for the seller only",
+    }))
+
+
+@market.command("certify-request")
+def market_certify_request(
+    config: Path, verifier: Annotated[str, typer.Option(help="Address of the verifier's service.")],
+    out: Annotated[Path, typer.Option(help="Private file for the request.")],
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = SELLER_HOME,
+):
+    """Optional World ID check, step 1: ask a verifier for a challenge about your node."""
+    chain = _market(rpc, deployment, home, key=True).node_market()
+    node = nodes.current_binding(chain, ProviderConfig.load(config)).node
+    request = _asker(chain, home)._call("POST", check_url(verifier) + "/v0/challenges", {"node": node})
+    message = worldid.message_of(request, chain)
+    write_private(out, json.dumps(request, indent=2))
+    typer.echo(worldid.SIMULATED if message.environment == 1 else "real World ID request")
+    typer.echo(f"valid until {moment(request['expires_at'])}; saved in {out}")
+
+
+@market.command("certify-submit")
+def market_certify_submit(
+    request: Path, result: Path, verifier: Annotated[str, typer.Option(help="Address of the verifier's service.")],
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = SELLER_HOME,
+):
+    """Step 2: sign the challenge with the seller's key and hand in the result that World ID gave for it."""
+    chain = _market(rpc, deployment, home, key=True).node_market()
+    message = worldid.message_of(json.loads(request.read_text(encoding="utf-8")), chain)
+    body = {"nonce": message.nonce, "signature": sign(message, chain.deployment.attestations, chain.account),
+            "result": json.loads(result.read_text(encoding="utf-8"))}
+    show(_asker(chain, home)._call("POST", check_url(verifier) + "/v0/certifications", body, timeout=60))
+
+
+# -- verifier ---------------------------------------------------------------------------------------
+VERIFIER_HOME = Path(".peercompute/verifier")
+
+
+@verifier_cli.command("address")
+def verifier_address(home: Home = VERIFIER_HOME):
+    """This verifier's test address, which buyers have to name to trust it."""
+    typer.echo(load_or_create_key(home).address)
+
+
+def _verifier(config: Path, rpc: str, deployment: Path, home: Path) -> worldid.VerifierService:
+    chain = _market(rpc, deployment, home, key=True).node_market()
+    return worldid.VerifierService(worldid.VerifierConfig.load(config), chain, home)
+
+
+@verifier_cli.command("run")
+def verifier_run(config: Path, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = VERIFIER_HOME):
+    """Answer sellers on 127.0.0.1 until Ctrl+C."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    service = _verifier(config, rpc, deployment, home)
+    environment, port = service.config.environment, service.config.port
+    typer.echo(f"verifier {service.address}, environment {environment}, http://127.0.0.1:{port}")
+    if environment == "test":
+        typer.echo(worldid.SIMULATED)
+    try:
+        uvicorn.run(worldid.verifier_app(service), host="127.0.0.1", port=port, access_log=False)
+    finally:
+        service.close()
+
+
+@verifier_cli.command("revoke")
+def verifier_revoke(config: Path, node: str, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = VERIFIER_HOME):
+    """Take back what this verifier said about a node. Stop `verifier run` first."""
+    service = _verifier(config, rpc, deployment, home)
+    try:
+        typer.echo(f"revoked in {service.revoke(node)}")
+    finally:
+        service.close()
+
+
+@verifier_cli.command("simulate")
+def verifier_simulate(
+    request: Path, person: Annotated[str, typer.Option(help="Any made-up name; never a real one.")],
+    out: Annotated[Path, typer.Option(help="Private file for the result.")], home: Home = VERIFIER_HOME,
+):
+    """TEST ONLY: stand in for the World ID app. Works only for the test verifier with this same folder."""
+    asked = json.loads(request.read_text(encoding="utf-8"))
+    if asked.get("environment") != "test":
+        raise BuyerError("this request is for a real check, which cannot be simulated")
+    if existing_address(home) is None:
+        raise BuyerError(f"no verifier in {home}")
+    write_private(out, json.dumps(worldid.simulator(home).prove(asked, person)))
+    typer.echo(worldid.SIMULATED)
+
+
 @market.command("publish")
 def market_publish(
     config: Path, name: ServiceName, lifetime: Lifetime = 86400,
     rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = SELLER_HOME,
 ):
     """List what a provider configuration offers, or replace the listing of that name. Public on the test chain."""
-    chain = _market(rpc, deployment, home, key=True)
-    listing = trading.listing_from(ProviderConfig.load(config), name, chain)
+    chain, settings = _market(rpc, deployment, home, key=True), ProviderConfig.load(config)
+    if settings.node:
+        chain = chain.node_market()
+    listing = trading.listing_from(settings, name, chain)
     typer.echo(_plain_json(trading.publish(chain, listing, lifetime)))
 
 
@@ -663,13 +814,20 @@ def market_list(
     model: Annotated[str, typer.Option(help="Only models whose name contains this.")] = "",
     max_price: Annotated[int | None, typer.Option(help="Only up to this price in base units.")] = None,
     seller: Annotated[str | None, typer.Option(help="Only this seller address.")] = None,
-    available: Annotated[bool, typer.Option("--available", help="Ask the sellers; keep those that take orders.")] = False,
+    available: Annotated[bool, typer.Option("--available/--unchecked", help="Ask the sellers and leave out those"
+                                            " that take no orders, or show all without asking.")] = True,
+    verifiers: Verifiers = None,
     rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT,
 ):
-    """Current listings, cheapest first. Needs no key, places no order and takes no place with a seller."""
+    """Current listings. Needs no key, places no order and takes no place with a seller.
+
+    Nodes certified by a verifier you trust come first, then the lowest price. You choose; nothing is bought."""
     chain = _market(rpc, deployment)
     entries, replaced = trading.read_board(chain)
-    found = trading.choose(entries, model, max_price, seller)
+    checked = _checked(chain, verifiers)
+    found = trading.choose(entries, model, max_price, seller, _valid(checked))
+    record = trading.records(chain)
+    known = nodes.read_nodes(chain.node_market()) if chain.deployment.node_market else {}
     now = [None] * len(found)
     if available:
         now = trading.availabilities(_asker(chain), found)
@@ -678,14 +836,32 @@ def market_list(
         "listings": [
             {"listing": e.ref, "revision": e.revision, "price": e.listing.price, "capacity": e.listing.capacity,
              **({"now": state} if state else {}), "expires_at": moment(e.expires_at), "url": e.listing.url,
-             "terms": e.listing.terms.model_dump()}
+             "terms": e.listing.terms.model_dump(), **_trust_view(e, checked, record, known)}
             for e, state in zip(found, now, strict=True) if state in (None, "available")
         ],
         "not_taking_orders": [{"listing": e.ref, "now": state} for e, state in zip(found, now, strict=True)
                               if state not in (None, "available")],
         "ignored": {**ignored, "replaced_revisions": replaced},
+        "ordering": ORDERING,
         "notice": FOUND_ONLY,
     }))
+
+
+def _trust_view(entry, checked: dict, record: dict, known: dict) -> dict:
+    """Identity and performance side by side, never mixed into one."""
+    found, node = checked.get(entry.node), None
+    if entry.node:
+        version = known[entry.node][-1]
+        node = {"id": entry.node, "configuration": version.version, "pool": version.pool,
+                "declared_hardware": version.hardware and version.hardware.model_dump(exclude={"version"})}
+    first = found is not None and found.status == "certified"
+    return {
+        "node": node,
+        "operator_check": found.view() if found else NOT_CHECKED,
+        "listed_first": "its operator is certified by a verifier you trust" if first else None,
+        "record": {"this_node": trading.record_view(record.get(entry.node)) if entry.node else None,
+                   "whole_seller": trading.record_view(record.get(entry.seller))},
+    }
 
 
 def _asker(chain: MarketChain, home: Path = BUYER_HOME) -> BuyerService:
@@ -694,14 +870,17 @@ def _asker(chain: MarketChain, home: Path = BUYER_HOME) -> BuyerService:
 
 
 @market.command("quote")
-def market_quote(listing: str, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
+def market_quote(listing: str, verifiers: Verifiers = None, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
     """What an order would cost whom. An estimate: it signs nothing, pays nothing and takes no place."""
     chain = _market(rpc, deployment)
     entry = trading.find(trading.read_board(chain)[0], listing)
+    known = nodes.read_nodes(chain.node_market()) if chain.deployment.node_market else {}
+    chain = chain.settling(entry.listing.market)
     typer.echo(_plain_json({
         "listing": entry.ref, "revision": entry.revision, "now": trading.availability(_asker(chain), entry),
         "estimate": trading.costs(chain, entry.listing.price), "terms": entry.listing.terms.model_dump(),
         "deliver_within_s": entry.listing.delivery_window, "review_within_s": entry.listing.review_window,
+        **_trust_view(entry, _checked(chain, verifiers), trading.records(chain), known),
         "notice": FOUND_ONLY,
         "buy_with": f"market buy {entry.ref} --revision {entry.revision} --max-spend {entry.listing.price}",
     }))
@@ -724,8 +903,9 @@ def market_buy(
     """Buy from exactly this listing. Never changes to another seller; other `buyer` commands work as usual after."""
     text = prompt_file.read_text(encoding="utf-8-sig") if prompt_file else prompt
     chain = _market(rpc, deployment, home, key=True)
-    service = _asker(chain, home)
     entry = trading.find(trading.read_board(chain)[0], listing)
+    chain = chain.settling(entry.listing.market)
+    service = _asker(chain, home)
     if entry.revision != revision:
         raise BuyerError(f"the listing changed: you named revision {revision}, now it is {entry.revision}."
                          " Nothing was paid; look at it again with `market quote`")
@@ -743,7 +923,7 @@ def market_ledger(
     rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT,
 ):
     """Who got what, rebuilt from the chain each time. Only reads. Exit code 1 if the books do not add up."""
-    view = trading.ledger(_market(rpc, deployment), order, party)
+    view = trading.ledgers(_market(rpc, deployment), order, party)
     typer.echo(_plain_json(view))
     if not view["books_agree"]:
         raise typer.Exit(1)

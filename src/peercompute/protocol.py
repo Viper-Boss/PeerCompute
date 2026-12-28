@@ -7,7 +7,7 @@ from typing import Annotated, Any
 from eth_account import Account
 from eth_account.messages import encode_typed_data
 from eth_utils import keccak, to_checksum_address
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_serializer
 
 PROTOCOL = "peercompute/0.1"
 CHAIN_ID = 31337
@@ -62,6 +62,13 @@ class Quote(Message):
     nonce: Bytes32
 
 
+class Binding(Message):
+    """The seller's node, and which of its declared configurations. Only orders of the node market have one."""
+
+    node: Bytes32
+    version: Annotated[int, Field(gt=0, lt=2**64, strict=True)]
+
+
 class Offer(Message):
     protocol: str
     chain_id: int
@@ -69,6 +76,23 @@ class Offer(Message):
     terms: Terms
     quote: Quote
     signature: Signature
+    binding: Binding | None = None
+
+    @model_serializer(mode="wrap")
+    def _without_empty_binding(self, handler):
+        """Earlier versions refuse fields they do not know, so other offers must look as they always did."""
+        data = handler(self)
+        if data["binding"] is None:
+            del data["binding"]
+        return data
+
+    def terms_hash(self) -> str:
+        """What the signed quote has to commit to."""
+        if self.binding is None:
+            return self.terms.hash()
+        kind = keccak(text="BoundTerms(bytes32 terms,bytes32 node,uint64 version)")
+        parts = (bytes.fromhex(self.terms.hash()[2:]), bytes.fromhex(self.binding.node[2:]))
+        return _hex(keccak(kind + b"".join(parts) + self.binding.version.to_bytes(32, "big")))
 
 
 class InferenceRequest(Message):
@@ -94,6 +118,18 @@ class ResultFetch(Message):
 class SignedFetch(Message):
     fetch: ResultFetch
     signature: Signature
+
+
+class NodeChallenge(Message):
+    """Signed by a seller to have a node certified; its digest is also what the World ID proof is bound to."""
+
+    verifier: Address
+    seller: Address
+    node: Bytes32
+    action: Bytes32
+    environment: UInt
+    nonce: Bytes32
+    expiresAt: UInt
 
 
 class Receipt(Message):
@@ -132,6 +168,15 @@ _TYPES: dict[type[Message], list[tuple[str, str]]] = {
         ("maxTokens", "uint64"),
         ("temperatureMilli", "uint64"),
         ("seed", "uint64"),
+    ],
+    NodeChallenge: [
+        ("verifier", "address"),
+        ("seller", "address"),
+        ("node", "bytes32"),
+        ("action", "bytes32"),
+        ("environment", "uint64"),
+        ("nonce", "bytes32"),
+        ("expiresAt", "uint64"),
     ],
     ResultFetch: [("orderId", "bytes32"), ("issuedAt", "uint64")],
     Receipt: [

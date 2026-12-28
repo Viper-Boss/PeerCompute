@@ -200,7 +200,7 @@ class BuyerService:
             ("quote is from an unexpected seller", seller is not None and quote.seller != seller),
             ("the seller is the maintenance address of the market",
              self.chain.fee_bps > 0 and quote.seller == self.chain.deployment.maintenance),
-            ("terms do not match the signed quote", offer.terms.hash() != quote.termsHash),
+            ("terms do not match the signed quote", offer.terms_hash() != quote.termsHash),
             ("weights are not the expected ones", weights is not None and offer.terms.weights_sha256 != weights),
             ("quote has expired", quote.expiresAt <= now),
             ("quote is valid for suspiciously long", quote.expiresAt > now + 3600 + 60),
@@ -209,6 +209,15 @@ class BuyerService:
             if bad:
                 raise ProtocolError(problem)
         require_signer(quote, self.escrow, offer.signature, quote.seller)
+        if (offer.binding is not None) != self.chain.bound:
+            raise ProtocolError("orders of this contract must name a node" if self.chain.bound else
+                                "the quote names a node, which this contract does not know")
+        if offer.binding is not None:
+            node = self.chain.node(offer.binding.node)
+            if node is None or node.seller != quote.seller:
+                raise ProtocolError("the quote names a node of somebody else")
+            if node.version != offer.binding.version:
+                raise ProtocolError("the node has another configuration by now")
 
     def fund(self, url: str, offer: Offer, prompt: str, max_tokens: int, temperature_milli: int = 0, seed: int = 0) -> Purchase:
         """Spends test money. Call only after the user agreed to this exact offer.
@@ -249,7 +258,7 @@ class BuyerService:
             # use it, and only for the amount of a quote.
             if self.chain.allowance() < quote.amount:
                 self.chain.approve(quote.amount)
-            purchase.fund_tx = self.chain.fund(quote, purchase.offer.signature)
+            purchase.fund_tx = self.chain.fund_offer(purchase.offer)
         else:
             purchase.fund_tx = self.chain.find_fund_tx(purchase.order_id)
         self._write(purchase)

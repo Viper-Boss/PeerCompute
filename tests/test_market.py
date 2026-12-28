@@ -18,6 +18,7 @@ from peercompute.buyer import BuyerError, BuyerService
 from peercompute.chain import Chain, ChainError, Deployment, MarketChain
 from peercompute.config import ProviderConfig
 from peercompute.local import load_or_create_key
+from peercompute.nodes import register
 from peercompute.protocol import ProtocolError
 from peercompute.provider import ProviderService, public_app
 from peercompute.store import Store
@@ -46,13 +47,16 @@ def fair(rpc, tmp_path):
     key = load_or_create_key(tmp_path / "buyer")
     devchain.faucet(rpc, deployment, key.address, START)
 
-    def seller(name, port, **offer):
+    def seller(name, port, node=None, **offer):
         key = load_or_create_key(tmp_path / name)
-        chain = Chain(rpc, deployment, key).market()
+        chain = Chain(rpc, deployment, key)
+        chain = chain.node_market() if node else chain.market()
         config = ProviderConfig.model_validate({
-            **CONFIG, "offer": {**CONFIG["offer"], **offer}, "server": {"public_port": port, "requests_per_minute": 1000}})
+            **CONFIG, "node": node, "offer": {**CONFIG["offer"], **offer}, "server": {"public_port": port, "requests_per_minute": 1000}})
+        if node:
+            register(chain, config)
         backend = CountingBackend()
-        service = ProviderService(config, chain, backend, Store(tmp_path / name / "orders.sqlite"))
+        service = ProviderService(config, chain, backend, Store(tmp_path / name / f"orders-{port}.sqlite"))
         router.apps[port] = TestClient(public_app(service), base_url="http://127.0.0.1")
 
         def publish(lifetime=3600, name="chat", **changes):
@@ -210,7 +214,7 @@ def test_the_two_ways_do_not_mix(fair, tmp_path):
     other = Chain(fair.rpc, fair.deployment, fair.alice.chain.account)
     fair.alice.service.store.close()
     with pytest.raises(ChainError, match="the other way"):  # the quote above is still open in the seller's journal
-        ProviderService(fair.alice.config, other, fair.alice.backend, Store(fair.alice.home / "orders.sqlite"))
+        ProviderService(fair.alice.config, other, fair.alice.backend, Store(fair.alice.home / f"orders-{ALICE}.sqlite"))
     service = ProviderService(fair.bob.config, Chain(fair.rpc, fair.deployment, fair.bob.chain.account),
                               fair.bob.backend, Store(tmp_path / "direct.sqlite"))
     fair.router.apps[BOB] = TestClient(public_app(service), base_url="http://127.0.0.1")

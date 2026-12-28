@@ -38,7 +38,7 @@ def local_problems(offer: Offer, sent: SignedInference, delivery: Delivery) -> l
     for name, actual, expected in (
         ("order id", receipt.orderId, digest(offer.quote, offer.escrow)),
         ("request", receipt.requestDigest, digest(sent.request, offer.escrow)),
-        ("model terms", receipt.termsHash, offer.terms.hash()),
+        ("model terms", receipt.termsHash, offer.terms_hash()),
         ("output digest", receipt.outputDigest, salted_digest(delivery.output_salt, delivery.output)),
     ):
         if actual != expected:

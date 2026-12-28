@@ -74,7 +74,12 @@ def deploy(rpc_url: str, maintenance: str | None = None) -> Deployment:
     token = create("MockUSD")
     escrow = create("PeerComputeEscrow", token, MAX_ORDER)
     market = create("PeerComputeMarket", token, MAX_ORDER, maintenance)
-    return Deployment(CHAIN_ID, escrow, token, market, create("PeerComputeListings"), maintenance)
+    listings, nodes = create("PeerComputeListings"), create("PeerComputeNodes")
+    return Deployment(
+        CHAIN_ID, escrow, token, market, listings, maintenance,
+        create("PeerComputeNodeMarket", token, MAX_ORDER, maintenance, nodes), nodes,
+        create("PeerComputeAttestations", nodes),
+    )
 
 
 def faucet(rpc_url: str, deployment: Deployment, address: str, amount: int) -> None:

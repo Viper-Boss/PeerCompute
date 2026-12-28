@@ -7,6 +7,7 @@ seller's freshly signed quote, compared with the listing the buyer chose.
 
 import re
 from collections import Counter
+from collections.abc import Collection
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Annotated, Literal
@@ -17,7 +18,8 @@ from pydantic import Field, ValidationError
 from .buyer import BuyerError, BuyerService
 from .chain import ChainError, MarketChain
 from .config import ProviderConfig
-from .protocol import STATES, Address, Message, Offer, ProtocolError, Terms, UInt, _canonical, fee_on
+from .nodes import current_binding, read_bindings, read_nodes
+from .protocol import STATES, Address, Binding, Message, Offer, ProtocolError, Terms, UInt, _canonical, fee_on
 
 NAME = r"[a-z0-9][a-z0-9-]{0,39}"
 MAX_LISTING = 2048  # bytes; the contract refuses more
@@ -26,7 +28,7 @@ MAX_LISTING = 2048  # bytes; the contract refuses more
 class Listing(Message):
     """What a seller publishes. For this prototype only sellers on this very computer can be listed."""
 
-    version: Literal[1]
+    version: Literal[1, 2]  # 2: for a node, whose current configuration it names
     name: str = Field(pattern=f"^{NAME}$")
     url: str = Field(pattern=r"^http://127\.0\.0\.1:[1-9][0-9]{0,4}$")
     market: Address  # the settlement contract; it stands for the token and the fee rules, too
@@ -35,9 +37,10 @@ class Listing(Message):
     delivery_window: UInt
     review_window: UInt
     terms: Terms
+    binding: Binding | None = None
 
     def to_bytes(self) -> bytes:
-        return _canonical(self.model_dump())
+        return _canonical(self.model_dump(exclude_none=True))
 
 
 def service_id(name: str) -> bytes:
@@ -58,6 +61,10 @@ class Entry:
     listing: Listing | None = None
 
     @property
+    def node(self) -> str | None:
+        return self.listing.binding.node if self.listing and self.listing.binding else None
+
+    @property
     def ref(self) -> str:
         return f"{self.seller}/{self.listing.name}"
 
@@ -68,6 +75,7 @@ def read_board(chain: MarketChain) -> tuple[list[Entry], int]:
     A replaced revision never comes back: if the newest one is unusable or withdrawn, so is the service.
     """
     now, latest, seen = chain.block_time(), {}, set()
+    known = read_nodes(chain.node_market()) if chain.deployment.node_market else {}
     events = chain.board.events
     for log in chain.logs(chain.height(), events.Listed, events.Withdrawn):
         args = log["args"]
@@ -77,27 +85,37 @@ def read_board(chain: MarketChain) -> tuple[list[Entry], int]:
             continue
         entry = latest[key] = Entry(*key, revision, "withdrawn")
         if log["event"] == "Listed":
-            entry.expires_at, entry.listing = args["expiresAt"], _parse(args["data"], key, chain)
+            entry.expires_at, entry.listing = args["expiresAt"], _parse(args["data"], key, chain, known)
             entry.state = "invalid" if entry.listing is None else "active" if entry.expires_at > now else "expired"
     return list(latest.values()), len(seen) - len(latest)
 
 
-def _parse(data: bytes, key: tuple[str, bytes], chain: MarketChain) -> Listing | None:
+def _parse(data: bytes, key: tuple[str, bytes], chain: MarketChain, known: dict) -> Listing | None:
     try:
         listing = Listing.model_validate_json(data)
     except (ValidationError, ValueError):
         return None
-    usable = (keccak(text=listing.name) == key[1] and listing.market == chain.deployment.escrow
+    if listing.version == 1:
+        settled_by, belongs = chain.deployment.market, listing.binding is None
+    else:  # the node must be the publisher's own, and the configuration still the current one
+        settled_by, bound = chain.deployment.node_market, listing.binding
+        node = known[bound.node][-1] if bound and bound.node in known else None
+        belongs = node is not None and (node.seller, node.version) == (key[0], bound.version)
+    usable = (keccak(text=listing.name) == key[1] and listing.market == settled_by and belongs
               and int(listing.url.rsplit(":", 1)[1]) < 65536 and key[0] != chain.maintenance)
     return listing if usable else None
 
 
-def choose(entries: list[Entry], model: str = "", max_price: int | None = None, seller: str | None = None) -> list[Entry]:
-    """Active listings that fit, cheapest first. The rest of the order only has to be the same for everybody."""
+def choose(entries: list[Entry], model: str = "", max_price: int | None = None, seller: str | None = None,
+           certified: Collection[str] = ()) -> list[Entry]:
+    """Active listings that fit: nodes with a valid certification first, then by total price.
+
+    The rest of the order only has to be the same for everybody and to survive a new name for a listing."""
     found = [e for e in entries if e.state == "active" and model.casefold() in e.listing.terms.model.casefold()
              and (max_price is None or e.listing.price <= max_price)
              and (seller is None or e.seller.lower() == seller.lower())]
-    return sorted(found, key=lambda e: (e.listing.price, e.seller.lower(), e.listing.name))
+    return sorted(found, key=lambda e: (e.node is None or e.node not in certified, e.listing.price, e.seller.lower(),
+                                        e.node or "", e.listing.name))
 
 
 def find(entries: list[Entry], ref: str) -> Entry:
@@ -118,7 +136,8 @@ def availability(service: BuyerService, entry: Entry) -> str:
         info = service.info(listing.url, timeout=3)
     except (BuyerError, ConnectionError):
         return "unreachable"
-    if (info.get("seller"), info.get("escrow"), info.get("price"), info.get("terms")) != (
+    binding = listing.binding and listing.binding.model_dump()
+    if info.get("node") != binding or (info.get("seller"), info.get("escrow"), info.get("price"), info.get("terms")) != (
         entry.seller, listing.market, str(listing.price), listing.terms.model_dump()
     ):
         return "differs from listing"
@@ -155,6 +174,7 @@ def check_against_listing(offer: Offer, entry: Entry) -> None:
     for what, same in (
         ("price", quote.amount == listing.price),
         ("terms", offer.terms == listing.terms),
+        ("node", offer.binding == listing.binding),
         ("deadlines", (quote.deliveryWindow, quote.reviewWindow) == (listing.delivery_window, listing.review_window)),
     ):
         if not same:
@@ -168,7 +188,7 @@ def listing_from(config: ProviderConfig, name: str, chain: MarketChain) -> Listi
         raise ChainError(f"the market accepts at most {chain.max_amount()} per order")
     try:
         listing = Listing(
-            version=1, name=name, url=f"http://127.0.0.1:{config.server.public_port}", market=chain.deployment.escrow,
+            version=2 if chain.bound else 1, binding=current_binding(chain, config) if chain.bound else None, name=name, url=f"http://127.0.0.1:{config.server.public_port}", market=chain.deployment.escrow,
             price=offer.price, capacity=offer.max_concurrency, delivery_window=offer.delivery_window,
             review_window=offer.review_window, terms=config.terms,
         )
@@ -240,6 +260,54 @@ def read_books(chain: MarketChain, last: int) -> dict[str, Account]:
         else:
             order.gross, order.fee, order.fee_events = args["gross"], args["fee"], order.fee_events + 1
     return books
+
+
+def records(chain: MarketChain) -> dict[str, Counter]:
+    """How the orders of each seller, and of each node, ended. Counts from the chain, not a judgement.
+
+    Orders of the first market contract name no node, so they count for the seller only."""
+    found: dict[str, Counter] = {}
+    for contract in chain.markets():
+        nodes = read_bindings(contract) if contract.bound else {}
+        for order_id, order in read_books(contract, contract.height()).items():
+            for key in (order.seller, *((nodes[order_id][0].node,) if order_id in nodes else ())):
+                found.setdefault(key, Counter())[order.state] += 1
+    return found
+
+
+def record_view(counts: Counter | None) -> dict:
+    counts = counts or Counter()
+    return {"settled": counts["Settled"], "refunded": counts["Refunded"], "rejected": counts["Rejected"],
+            "open": counts["Funded"] + counts["Delivered"]}
+
+
+def ledgers(chain: MarketChain, order_id: str | None = None, party: str | None = None) -> dict:
+    """The books of all market contracts of this deployment in one view."""
+    views, missing = [], None
+    for contract in chain.markets():
+        try:
+            views.append(ledger(contract, order_id, party))
+        except BuyerError as error:  # the order is in the other contract, or in none
+            missing = error
+    if not views:
+        raise missing
+    if len(views) == 1:
+        return views[0]
+    whole, one = views[0]["whole_market"], views[0]
+    return {
+        "market": one["market"],
+        "node_market": views[1]["market"],
+        "maintenance_address": one["maintenance_address"],
+        "orders": [{**order, "contract": view["market"]} for view in views for order in view["orders"]],
+        "whole_market": {
+            "orders": dict(sum((Counter(v["whole_market"]["orders"]) for v in views), Counter())),
+            **{key: sum(v["whole_market"][key] for v in views)
+               for key in ("locked", "maintenance_fees_booked", "held_by_contract")},
+            "balance_of_maintenance_address": whole["balance_of_maintenance_address"],
+        },
+        "books_agree": all(v["books_agree"] for v in views),
+        "orders_that_do_not_add_up": [i for v in views for i in v["orders_that_do_not_add_up"]],
+    }
 
 
 def ledger(chain: MarketChain, order_id: str | None = None, party: str | None = None) -> dict:
