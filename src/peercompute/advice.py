@@ -39,8 +39,21 @@ def deadlines(order: Order) -> dict[str, int]:
     return found
 
 
-def advise(order: Order, chain_time: int, recorded: bool = True) -> Advice:
-    """`recorded`: this buyer still has its record, without which no result can be asked for."""
+def advise(order: Order, chain_time: int, recorded: bool = True, yours: bool | None = True) -> Advice:
+    """`recorded`: there is a usable record, without which no result can be asked for.
+    `yours`: whether the key at hand is the buyer's; None if there is no key."""
+    if yours is False:
+        return Advice("this order belongs to another buyer", notes=["the key in this folder cannot act on it"])
+    advice = _advise(order, chain_time, recorded)
+    if yours is None:
+        advice.now, advice.later = [], []
+        advice.notes.append("no test key in this folder, so nothing can be done from here")
+    if order.state in ("Funded", "Delivered"):
+        advice.notes.append(TIMING)
+    return advice
+
+
+def _advise(order: Order, chain_time: int, recorded: bool) -> Advice:
     fetch = [("buyer fetch", "ask the seller for the result; never pays or runs it again")] if recorded else []
     if order.state == "Funded":
         if passed(order.deliver_by, chain_time):
@@ -80,8 +93,7 @@ def deadline_view(deadline: int, chain_time: int) -> dict:
             "seconds_left": max(0, deadline - chain_time)}
 
 
-def as_text(order_id: str, order: Order, chain_time: int) -> str:
-    advice = advise(order, chain_time)
+def as_text(order_id: str, order: Order, chain_time: int, advice: Advice) -> str:
     lines = [f"order {order_id} is {order.state}: {advice.meaning}"]
     for name, deadline in deadlines(order).items():
         left = "passed" if passed(deadline, chain_time) else f"{deadline - chain_time} s left"
@@ -89,6 +101,4 @@ def as_text(order_id: str, order: Order, chain_time: int) -> str:
             lines.append(f"{name} deadline: {moment(deadline)} ({left})")
     lines += [f"  {command} {order_id}   {effect}" for command, effect in advice.now + advice.later]
     lines += [f"  {note}" for note in advice.notes]
-    if order.state in ("Funded", "Delivered"):
-        lines.append(f"  {TIMING}")
     return "\n".join(lines)

@@ -47,6 +47,23 @@ def _restrict_windows_acl(path: str) -> None:
             raise PermissionError(f"cannot restrict access to {path}; use a folder on an NTFS drive")
 
 
+def _patiently(action):
+    """Windows refuses to open or replace a file at the very moment another program uses it; then try again."""
+    stop = time.monotonic() + 5
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if os.name != "nt" or time.monotonic() > stop:
+                raise
+            time.sleep(0.01)
+
+
+def read_private(path: Path) -> str:
+    """Complete even while `write_private` replaces the file, without a lock: reading must not create one."""
+    return _patiently(lambda: path.read_text(encoding="utf-8"))
+
+
 def write_private(path: Path, text: str, exclusive: bool = False) -> None:
     _make_parent(path)
     if exclusive:
@@ -57,7 +74,7 @@ def write_private(path: Path, text: str, exclusive: bool = False) -> None:
         return
     temporary = path.with_name(f".{path.name}.{secrets.token_hex(4)}")
     write_private(temporary, text, exclusive=True)
-    os.replace(temporary, path)
+    _patiently(lambda: os.replace(temporary, path))
 
 
 def hold_lock(path: Path, wait: float = 0) -> int:

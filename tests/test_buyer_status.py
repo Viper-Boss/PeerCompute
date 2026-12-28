@@ -5,6 +5,7 @@
 
 import json
 import os
+import socket
 import subprocess
 import sys
 from dataclasses import replace
@@ -45,7 +46,7 @@ def steps(advice):
 def test_rules(order, at, now, later):
     assert steps(advise(order, at)) == (now, later)
     assert "fetch" not in steps(advise(order, at, recorded=False))[0]
-    text = as_text("0x1", order, at)
+    text = as_text("0x1", order, at, advise(order, at))
     assert [name for name in ("fetch", "confirm", "reject", "refund") if f"buyer {name} 0x1" in text] == [*now, *later]
 
 
@@ -274,13 +275,25 @@ def test_paid_order_is_not_called_unpaid_on_another_chain(world, ask):
     second.save(world.tmp / "second.json")
     view = ask(purchase.order_id, deployment=world.tmp / "second.json")
     assert not view["verified"] and view["state"] is None and "another escrow contract" in view["meaning"]
-    # A restarted test chain has the same addresses and none of the orders.
-    path = world.buyer_home / f"orders/{purchase.order_id}.json"
-    unknown = "0x" + "cd" * 32
-    path.with_name(f"{unknown}.json").write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
-    view = ask(unknown)
-    assert not view["verified"] and "a payment is recorded here, but this test chain does not know it" in view["meaning"]
     assert "cannot be read" in ask(purchase.order_id, deployment=world.tmp / "missing.json")["meaning"]
+
+
+def test_paid_order_is_not_called_unpaid_after_a_chain_restart(world, ask):
+    """A restarted test chain has the same addresses and none of the orders."""
+    purchase = world.buy(PROMPT)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    fresh = devchain.start_anvil(port)
+    try:
+        assert devchain.deploy(f"http://127.0.0.1:{port}") == world.deployment
+        view = ask(purchase.order_id, rpc=f"http://127.0.0.1:{port}")
+    finally:
+        devchain.stop_anvil(fresh)
+    assert not view["verified"] and view["state"] is None and view["record_status"] == "ok"
+    assert "a payment is recorded here, but this test chain does not know it" in view["meaning"]
+    assert "do not assume that it was paid, delivered or refunded" in view["notes"] and view["next_steps"] == []
+    assert ask(purchase.order_id)["state"] == "Funded"
 
 
 def test_orders_output_is_unchanged(world, monkeypatch):

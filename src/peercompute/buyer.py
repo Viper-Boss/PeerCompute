@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from .backends import is_loopback
 from .chain import Chain, ChainError, Order
-from .local import file_lock, write_private
+from .local import file_lock, read_private, write_private
 from .protocol import (
     CHAIN_ID,
     PROTOCOL,
@@ -45,8 +45,8 @@ class ProviderRefused(BuyerError):
         self.code = code
 
 
-class DamagedRecord(BuyerError):
-    pass
+class UnusableRecord(BuyerError):
+    """The file of an order exists, but must not be used for it. Messages never quote what is in it."""
 
 
 @dataclass
@@ -100,32 +100,30 @@ def _check_id(order_id: str) -> None:
         raise BuyerError("not an order id")
 
 
-def _read(orders: Path, order_id: str) -> Purchase | None:
+def stored_purchase(home: Path, order_id: str) -> Purchase | None:
+    """The buyer's record of exactly this order, if there is one. The only way records are read.
+
+    Creates nothing: no folder, no lock, no key. The name of a file proves nothing, since files get restored or
+    copied by hand; the order id is recomputed from the signed quote, and request and result must name it too.
+    """
+    _check_id(order_id)
     try:
-        return Purchase.from_json((orders / f"{order_id}.json").read_text(encoding="utf-8"))
+        purchase = Purchase.from_json(read_private(home / "orders" / f"{order_id}.json"))
+        named = {purchase.order_id, digest(purchase.offer.quote, purchase.offer.escrow)}
+        if purchase.delivery:
+            named.add(purchase.delivery.receipt.orderId)
     except FileNotFoundError:
         return None
     except (ValueError, KeyError, TypeError, AttributeError):  # the details may quote the prompt
-        raise DamagedRecord(f"the local record of order {order_id} is damaged; it was left unchanged") from None
-
-
-def _lock(orders: Path):
-    return file_lock(orders / ".lock", wait=90)
-
-
-def stored_purchase(home: Path, order_id: str) -> Purchase | None:
-    """The buyer's record, if there is one. Creates nothing: no folder, no key, no record."""
-    _check_id(order_id)
-    orders = home / "orders"
-    if not (orders / f"{order_id}.json").exists():
-        return None
-    with _lock(orders):  # on Windows an open file could not be replaced by a purchase under way
-        return _read(orders, order_id)
+        raise UnusableRecord(f"the local record of order {order_id} is damaged; it was left unchanged") from None
+    if named != {order_id}:
+        raise UnusableRecord(f"the local record of order {order_id} belongs to another order; it was left unchanged")
+    return purchase
 
 
 class BuyerService:
     def __init__(self, chain: Chain, home: Path, verifier: Verifier | None = None, client=None):
-        self.chain, self.orders = chain, home / "orders"
+        self.chain, self.home, self.orders = chain, home, home / "orders"
         self.address, self.escrow = chain.account.address, chain.deployment.escrow
         self.verifier = verifier or ConsistencyVerifier()
         self.http = client or httpx.Client(timeout=30, follow_redirects=False)
@@ -279,13 +277,13 @@ class BuyerService:
 
     # -- records ------------------------------------------------------------------------------------
     def _locked(self):
-        return _lock(self.orders)
+        return file_lock(self.orders / ".lock", wait=90)
 
     def _write(self, purchase: Purchase) -> None:
         write_private(self.orders / f"{purchase.order_id}.json", purchase.to_json())
 
     def _read(self, order_id: str) -> Purchase | None:
-        return _read(self.orders, order_id)
+        return stored_purchase(self.home, order_id)
 
     def _record(self, purchase: Purchase, keep_old: bool) -> None:
         """Add a delivery to the stored order without losing anything already stored."""
@@ -300,11 +298,14 @@ class BuyerService:
             self._write(stored)
 
     def load(self, order_id: str) -> Purchase:
-        _check_id(order_id)
-        with self._locked():
-            purchase = self._read(order_id)
+        """A record that is safe to act on. It holds a signed request, which would work without this key."""
+        purchase = self._read(order_id)
         if purchase is None:
             raise BuyerError("no such order in this buyer's records")
+        if purchase.offer.quote.buyer != self.address:
+            raise UnusableRecord(f"the local record of order {order_id} belongs to another buyer")
+        if purchase.offer.escrow != self.escrow:
+            raise UnusableRecord(f"order {order_id} was made with another escrow contract than the configured one")
         return purchase
 
     def list_ids(self) -> list[str]:

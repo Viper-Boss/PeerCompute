@@ -14,8 +14,8 @@ import uvicorn
 from requests import RequestException
 
 from . import devchain
-from .advice import TIMING, advise, as_text, deadline_view, deadlines, moment, passed
-from .buyer import BuyerError, BuyerService, DamagedRecord, stored_purchase
+from .advice import advise, as_text, deadline_view, deadlines, moment, passed
+from .buyer import BuyerError, BuyerService, UnusableRecord, stored_purchase
 from .chain import UNREACHABLE, Chain, ChainError, Deployment, Order
 from .config import ProviderConfig, sha256_file
 from .local import LockedError, existing_address, load_or_create_key, load_or_create_token
@@ -173,11 +173,24 @@ def buyer_info(url: str, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home
     show(_buyer(rpc, deployment, home).info(url))
 
 
+NO_RECORD = "no record of this order in this folder, so its result cannot be fetched from here"
+
+
 def _options(service: BuyerService, order_id: str) -> str:
     """Where a troubled order stands and what the buyer can do. Nothing is decided for them."""
     try:
+        record, problem = service.load(order_id), None
+    except UnusableRecord as error:
+        record, problem = None, str(error)
+    except BuyerError:
+        record, problem = None, NO_RECORD
+    try:
         order = service.order(order_id)
-        return as_text(order_id, order, service.chain.block_time())
+        chain_time = service.chain.block_time()
+        advice = advise(order, chain_time, record is not None, order.state == "None" or order.buyer == service.address)
+        if problem:
+            advice.notes.insert(0, problem)
+        return as_text(order_id, order, chain_time, advice)
     except (ChainError, *UNREACHABLE):
         return (f"the state of order {order_id} is unknown: test chain unreachable. Do not assume that it was paid,"
                 f" delivered or refunded; `buyer status {order_id}` shows it later")
@@ -280,21 +293,23 @@ def buyer_status(order_id: str, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMEN
 
 def _status(order_id: str, rpc: str, deployment: Path, home: Path) -> dict:
     """`verified` is true only if the test chain knows the order. Without that, only what is recorded is shown."""
-    no_record = "no record of this order in this folder, so its result cannot be fetched from here"
     try:
         purchase = stored_purchase(home, order_id)
-    except DamagedRecord as error:  # what the chain says is still worth showing
-        purchase, no_record = None, str(error)
+        problem = None if purchase else NO_RECORD
+        record_status = "ok" if purchase else "missing"
+    except UnusableRecord as error:  # what the chain says is still worth showing
+        purchase, problem, record_status = None, str(error), "unusable"
     mine = existing_address(home)
     quote = purchase and purchase.offer.quote
     view = {
         "order": order_id, "verified": False, "state": None, "amount": quote and quote.amount, "chain_time": None,
         "deadlines": {}, "meaning": None, "next_steps": [], "later_steps": [], "notes": [],
+        "record_status": record_status,
         "local_record": purchase and {
             "payment_noted": purchase.fund_tx is not None, "result_received": purchase.delivery is not None},
     }
-    if purchase is None:
-        view["notes"].append(no_record)
+    if problem:
+        view["notes"].append(problem)
     try:
         chain = Chain(rpc, Deployment.load(deployment))
         order = chain.order(order_id)
@@ -331,23 +346,14 @@ def _describe(view: dict, order: Order, chain_time: int, purchase, mine: str | N
         view["notes"].append("nothing is locked; a new purchase needs a new quote" if late else
                              "nothing is locked; a purchase that is still running may pay until the payment deadline")
         return None
-    yours = mine and order.buyer == mine
-    advice = advise(order, chain_time, purchase is not None)
+    advice = advise(order, chain_time, purchase is not None, order.buyer == mine if mine else None)
     view.update(
         verified=True, state=order.state, amount=order.amount, meaning=advice.meaning,
         deadlines={name: deadline_view(at, chain_time) for name, at in deadlines(order).items()},
     )
-    if yours:
-        for key, steps in (("next_steps", advice.now), ("later_steps", advice.later)):
-            view[key] = [{"command": f"{command} {view['order']}", "effect": effect} for command, effect in steps]
-        view["notes"] += advice.notes
-    elif mine:
-        view["meaning"] = "this order belongs to another buyer"
-        view["notes"].append("the key in this folder cannot act on it")
-    else:
-        view["notes"] += [*advice.notes, "no test key in this folder, so nothing can be done from here"]
-    if order.state in ("Funded", "Delivered"):
-        view["notes"].append(TIMING)
+    for key, steps in (("next_steps", advice.now), ("later_steps", advice.later)):
+        view[key] = [{"command": f"{command} {view['order']}", "effect": effect} for command, effect in steps]
+    view["notes"] += advice.notes
     return None
 
 
