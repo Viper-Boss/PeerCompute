@@ -421,12 +421,12 @@ def test_pause_and_start_at_the_same_moment(world, monkeypatch, winner):
         def late(order_id, old, new):
             if old == "quoted" and not results:
                 results.append(None)
+                world.provider.paused = False
                 if winner == "still running":
                     results.append(store.start(order_id, "a request"))
                 else:
-                    world.provider.paused = False
                     results.append(world.provider.infer(purchase.sent))
-                    world.provider.paused = True
+                world.provider.paused = True
             return move(order_id, old, new)
 
         monkeypatch.setattr(store, "move", late)
@@ -554,6 +554,118 @@ def test_payment_after_its_check_but_before_the_end_of_the_pause(world, admin, m
     world.provider.sweep()
     assert world.buyer.collect(later).ok
     ended(world, later, "Delivered", LOCKED, 1)
+
+
+def post_inference(world, purchase):
+    return in_background(lambda: world.http.post("/v0/inference", json=purchase.sent.model_dump()))
+
+
+def still_sells(world):
+    """The only slot is free again and a new order goes through."""
+    calls, purchase = world.backend.calls, world.buy()
+    assert world.buyer.collect(purchase).ok and world.backend.calls == calls + 1
+    assert world.chain.order(purchase.order_id).state == "Delivered"
+
+
+@pytest.mark.parametrize("held", ["before taking a slot", "before the start is stored"])
+@pytest.mark.parametrize("resumed", [False, True])
+def test_order_not_started_when_the_pause_is_confirmed_never_starts(world, admin, monkeypatch, held, resumed):
+    purchase = world.buy()
+    owner, name = (world.provider._slots, "acquire") if "slot" in held else (world.provider.store, "start")
+    with monkeypatch.context() as patch:
+        hold = Barrier(patch, owner, name, after=False)
+        reply = post_inference(world, purchase)
+        assert hold.reached.wait(10)
+        assert admin("/pause").json() == {"paused": True}
+        assert world.http.get("/v0/info").json()["accepting"] is False
+        assert world.provider.store.get(purchase.order_id)["state"] == "quoted" and world.backend.calls == 0
+        if resumed:  # both answers are in before the request goes on
+            assert admin("/resume").json() == {"paused": False}
+        hold.go_on.set()
+        assert reply().status_code in (502, 503)
+    assert world.provider.paused is not resumed
+    world.provider.sweep()
+    ended(world, purchase, "Refunded", UNPAID, 0)
+    admin("/resume")
+    still_sells(world)
+
+
+def test_order_started_before_the_pause_is_confirmed_runs_once(world, admin, monkeypatch):
+    purchase = world.buy()
+    with monkeypatch.context() as patch:
+        hold = Barrier(patch, world.provider.store, "start", after=True)
+        reply = post_inference(world, purchase)
+        assert hold.reached.wait(10) and hold.value is True
+        assert admin("/pause").json() == {"paused": True}, "a running order must not hold up the pause"
+        world.provider.sweep()
+        assert world.provider.store.get(purchase.order_id)["state"] == "running"
+        hold.go_on.set()
+        assert reply().status_code == 200
+    world.provider.sweep()
+    assert world.provider.paused
+    ended(world, purchase, "Delivered", LOCKED, 1)
+    assert admin("/resume").status_code == 200
+    assert world.buyer.collect(purchase).ok and world.backend.calls == 1
+    still_sells(world)
+
+
+def test_order_about_to_start_while_switching_waits_for_the_decision(world, admin, monkeypatch):
+    purchase = world.buy()
+    start = Barrier(monkeypatch, world.provider.store, "start", after=False)
+    reply = post_inference(world, purchase)
+    assert start.reached.wait(10)
+    monkeypatch.setattr(world.provider.chain, "close", unavailable)  # so the pause itself cannot refund it
+    monkeypatch.setattr(world.provider.store, "quoted_ids", lambda: [])
+    admin("/pause")
+    height = Barrier(monkeypatch, world.provider.chain, "height", after=False)
+    resumed = in_background(lambda: admin("/resume").json())
+    assert height.reached.wait(10)
+    start.go_on.set()
+    answer = reply()
+    assert (answer.status_code, answer.json()["error"]) == (503, "busy")
+    height.go_on.set()
+    assert resumed() == {"paused": False}
+    monkeypatch.undo()
+    world.provider.sweep()
+    ended(world, purchase, "Refunded", UNPAID, 0)
+    still_sells(world)
+
+
+def test_no_quote_is_issued_once_the_pause_is_confirmed(world, admin, monkeypatch):
+    hold = Barrier(monkeypatch, world.provider.store, "add_quote", after=False)
+    reply = in_background(lambda: world.http.post(f"/v0/quotes/{world.buyer_address}"))
+    assert hold.reached.wait(10)
+    admin("/pause")
+    hold.go_on.set()
+    answer = reply()
+    assert (answer.status_code, answer.json()["error"]) == (503, "paused")
+    assert world.provider.store.quoted_ids() == []
+
+
+def test_pause_stored_by_an_earlier_commit_is_inherited_once(world, admin):
+    path = world.tmp / "seller/orders.sqlite"
+
+    def edit(*statements):
+        world.provider.store.close()
+        db = sqlite3.connect(path)
+        for statement in statements:
+            db.execute(statement)
+        db.commit()
+        db.close()
+
+    # As left behind by 10fac0f: a `flags` table and no `settings`.
+    edit("DROP TABLE settings", "CREATE TABLE flags (name TEXT PRIMARY KEY)", "INSERT INTO flags VALUES ('paused')")
+    assert world.restart().paused and world.http.get("/v0/info").json()["accepting"] is False
+    assert world.restart().paused
+    assert admin("/resume").status_code == 200
+    for _ in range(2):
+        assert not world.restart().paused, "paused again by the old record"
+    # The same table without the entry means it was not paused; and a newer setting always wins.
+    edit("DROP TABLE settings", "DELETE FROM flags")
+    assert not world.restart().paused
+    edit("INSERT INTO flags VALUES ('paused')")
+    assert not world.restart().paused
+    still_sells(world)
 
 
 def pay_two(world):

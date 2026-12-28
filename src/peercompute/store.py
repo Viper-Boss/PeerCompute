@@ -23,6 +23,10 @@ CREATE TABLE IF NOT EXISTS orders (
 )
 """
 
+# Part of the statements that quote and start, so that the database itself orders them against a pause: once
+# the pause is stored, neither can happen until `end_pause` has decided which orders are refunded.
+NOT_PAUSED = "NOT EXISTS (SELECT 1 FROM settings WHERE name='paused' AND value<>0)"
+
 
 class Store:
     """Belongs to one running provider at a time. Opening it recovers from a crash, which means giving up on
@@ -46,6 +50,12 @@ class Store:
         self._db.execute("PRAGMA secure_delete=ON")
         self._db.execute(SCHEMA)
         self._db.execute("CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value INTEGER NOT NULL)")
+        if self._db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flags'").fetchone():
+            # A development version (10fac0f) kept its pause here. Taken over once: afterwards a setting exists.
+            self._db.execute(
+                "INSERT OR IGNORE INTO settings"
+                " SELECT 'paused', EXISTS (SELECT 1 FROM flags WHERE name='paused')"
+            )
         self._lock = threading.Lock()
         columns = {row["name"] for row in self._all("PRAGMA table_info(orders)")}
         for added_in_0_1_1 in {"result_ttl", "erase_after"} - columns:
@@ -92,9 +102,10 @@ class Store:
                 raise
         return failed
 
-    def add_quote(self, order_id: str, offer: str, forget_after: int, result_ttl: int) -> None:
-        self._run(
-            "INSERT INTO orders (id, offer, forget_after, result_ttl) VALUES (?,?,?,?)",
+    def add_quote(self, order_id: str, offer: str, forget_after: int, result_ttl: int) -> bool:
+        """False if a pause came first; then the quote must not be handed out."""
+        return 1 == self._run(
+            f"INSERT INTO orders (id, offer, forget_after, result_ttl) SELECT ?,?,?,? WHERE {NOT_PAUSED}",
             order_id, offer, forget_after, result_ttl,
         )
 
@@ -103,9 +114,9 @@ class Store:
         return rows[0] if rows else None
 
     def start(self, order_id: str, request_digest: str) -> bool:
-        """Atomically claim the only run this order will ever get."""
+        """Atomically claim the only run this order will ever get. False if taken, closed or paused."""
         return 1 == self._run(
-            "UPDATE orders SET state='running', request_digest=? WHERE id=? AND state='quoted'",
+            f"UPDATE orders SET state='running', request_digest=? WHERE id=? AND state='quoted' AND {NOT_PAUSED}",
             request_digest,
             order_id,
         )

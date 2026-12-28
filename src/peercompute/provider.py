@@ -145,9 +145,10 @@ class ProviderService:
             signature=sign(quote, self.escrow, self.chain.account),
         )
         order_id = digest(quote, self.escrow)
-        self.store.add_quote(
+        if not self.store.add_quote(
             order_id, offer.model_dump_json(), quote.expiresAt + quote.deliveryWindow, cfg.result_ttl
-        )
+        ):
+            raise Refused(503, "paused", "provider is not accepting orders")
         log.info("quoted order=%s", order_id)
         return offer
 
@@ -173,19 +174,26 @@ class ProviderService:
             return self._existing(order_id)
 
         self._check_funding(order_id, offer.quote)
+        self._require_open(order_id, offer)
+        if not self._slots.acquire(blocking=False):
+            raise Refused(503, "busy", "all slots are in use; retry before the delivery deadline")
+        try:
+            if self.store.start(order_id, request_digest):
+                return self._run(order_id, offer, sent, request_digest)
+        finally:
+            self._slots.release()
+        if self._row(order_id)["state"] == "quoted":  # a pause was stored after the check above
+            self._require_open(order_id, offer)
+            raise Refused(503, "busy", "provider is just pausing or resuming; retry")
+        return self._existing(order_id)
+
+    def _require_open(self, order_id: str, offer: Offer) -> None:
+        """Friendly early answer for a paid order. What actually prevents a start is `Store.start`."""
         if self.paused or offer.terms != self.config.terms:
             self._give_back(order_id, "quoted")
             raise Refused(503, "refunded", "provider stopped accepting work; the order is being refunded")
         if self._mode == "switching":
             raise Refused(503, "busy", "provider is just resuming; retry")
-        if not self._slots.acquire(blocking=False):
-            raise Refused(503, "busy", "all slots are in use; retry before the delivery deadline")
-        try:
-            if not self.store.start(order_id, request_digest):
-                return self._existing(order_id)
-            return self._run(order_id, offer, sent, request_digest)
-        finally:
-            self._slots.release()
 
     def result(self, sent: SignedFetch) -> Delivery:
         order_id = sent.fetch.orderId
