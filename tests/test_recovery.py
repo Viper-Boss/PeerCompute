@@ -47,18 +47,19 @@ def of_buyer(w):
 # -- wherever a program ends ----------------------------------------------------------------------------
 def test_ended_anywhere_and_older_folders(tmp_path):
     """Some of the trials of scripts/recovery_lab.py; the report in docs/results has all of them."""
-    wrong, held, steps = [], 0, set()
+    crashed = [(side, kind, None, end) for side, end in (("buyer", 11), ("seller", 9)) for kind in recovery_lab.KINDS]
+    # From before the order, which was paid since; and one from the middle of it.
+    lost = [("buyer", "fixed", 1, 9), ("buyer", "metered", 3, 10), ("buyer", "staged", 0, 10), ("seller", "fixed", 0, 5), ("seller", "metered", 0, 11)]
+    behind = [("seller", "metered", 6, 13), ("seller", "staged", 13, 23), ("buyer", "staged", 6, 16)]
+    done = {}
     with recovery_lab.Lab(tmp_path) as lab:
-        lengths = {(side, kind): (15, 9)[side == "seller"] for side in recovery_lab.SIDES for kind in recovery_lab.KINDS}
-        crashes = [((side, kind, None, end), {}) for (side, kind) in lengths for end in ((4, 7) if side == "seller" else (5, 8, 11))]
-        older = [w for w in recovery_lab.plan(lengths, seed=22, older=1) if w[0][2]]
-        for what, more in crashes + older:
-            said = recovery_lab.trial(lab, *what, **more)
-            held, steps = held + bool(said["held"]), steps | {said["step"]}
-            if said["wrong"]:
-                wrong.append(said)
-    assert not wrong, json.dumps(wrong)
-    assert held and len(steps) > 6
+        for what in crashed + lost + behind:
+            done[what] = recovery_lab.trial(lab, *what)
+        for what in lost[3:4] + behind[:1]:
+            done[(*what, "database only")] = recovery_lab.trial(lab, *what, whole=False)
+    assert not (wrong := [said for said in done.values() if said["wrong"]]), json.dumps(wrong)
+    assert all(done[what]["held"] == [what[0]] and done[what]["refused_while_held"] in ("older_records", "paused") for what in lost)
+    assert not any(done[what]["held"] for what in crashed)
 
 
 # -- seller ---------------------------------------------------------------------------------------------
@@ -157,10 +158,15 @@ def test_lost_delivery_is_collected_once(world):
     assert w.provider.takes_orders()  # nothing can happen twice to a delivered order
     w.provider.sweep()
     assert w.balances()[1] == 0
+    after = w.buy("paid before another restart")
+    w.restart()  # the lost one was seen before, so it says nothing about the records of today
+    w.buyer.collect(after, wait=5)
+    w.buyer.close("confirm", after.order_id)
+    assert w.backend.calls == 2 and w.balances() == (START - 2 * PRICE, PRICE, PRICE)
     w.advance(200)
     for _ in range(3):
         w.provider.sweep()
-    assert w.balances() == (START - PRICE, PRICE, 0)
+    assert w.balances() == (START - 2 * PRICE, 2 * PRICE, 0)
 
 
 def test_nothing_is_promised_or_run_before_the_first_comparison(world, monkeypatch):
@@ -198,6 +204,19 @@ def test_chain_that_goes_back(world):
     assert w.backend.calls == 1 and w.chain.order(delivered.order_id).state == "Delivered" and w.chain.order(refunded.order_id).state == "Refunded"
     w.buyer.close("confirm", delivered.order_id)
     assert w.balances() == (START - PRICE, PRICE, 0)
+
+
+def test_delivery_that_the_chain_has_forgotten(world):
+    """In review here, and paid but not delivered there: the stored answer is delivered again."""
+    w, order = world, world.buy()
+    rpc = w.chain.w3.provider.make_request
+    point = rpc("evm_snapshot", [])["result"]
+    w.buyer.collect(order, wait=5)
+    w.provider.sweep()
+    assert rpc("evm_revert", [point])["result"] and w.chain.order(order.order_id).state == "Funded"
+    w.provider.sweep()
+    w.provider.sweep()
+    assert w.chain.order(order.order_id).state == "Delivered" and w.backend.calls == 1
 
 
 def test_payment_that_the_chain_has_forgotten(world):
@@ -338,6 +357,10 @@ def test_after_the_owners_word_open_records_promise_the_whole_amount(staged):
     kept = w.buyer().record(stream.order_id)
     assert kept.forgot and int(buyer.view(kept)["if_ended_now"]["most"]) == kept.offer.cap
     assert buyer.run(kept, wait=30).problems == []  # and is read as usual
+    lost = w.buy(buyer, most=40)
+    (w.tmp / "buyer" / "staged" / f"{lost.order_id}.json").unlink()
+    with pytest.raises(BuyerError, match="have no record here"):
+        w.buy(w.buyer(), most=40)
 
 
 # -- command line ---------------------------------------------------------------------------------------
