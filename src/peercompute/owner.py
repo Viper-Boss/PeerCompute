@@ -20,7 +20,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import disputes, idle, market
-from .chain import UNREACHABLE, ChainError
+from .chain import UNREACHABLE, ChainError, StagedOrder
 from .config import ProviderConfig
 from .protocol import Delivery, fee_on
 from .provider import ProviderService, Refused
@@ -226,23 +226,26 @@ class Owner:
         if not chain.deployment.disputes:
             return {"orders": None, "total": 0}
         block = chain.height()
-        known, orders = disputes.Register(chain).cases(block), disputes.rejected(chain, self.service.address, block)
+        known, orders = disputes.all_cases(chain, block), disputes.rejected(chain, self.service.address, block)
         now, found = chain.w3.eth.get_block(block)["timestamp"], []
         for order in orders[:50]:
             case = known.get(order) or disputes.Case(order, now)
-            amount = next(o.amount for c in chain.contracts() if (o := c.order(order)).state != "None")
-            found.append({"order": order, "amount": str(amount), "status": case.status(),
+            made = next(o for c in [*chain.contracts(), *chain.staged_contracts()] if (o := c.order(order)).state != "None")
+            by_use = isinstance(made, StagedOrder)
+            found.append({"order": order, "amount": str(made.amount), "by_use": {
+                "reported": made.output_units, "confirmed": made.confirmed_output} if by_use else None, "status": case.status(),
                           "entries": [{"entry": e.kind, "at": e.at} for e in case.entries], "review_by": case.review_by})
         return {"orders": found, "total": len(orders)}
 
     def appeal(self, wanted: AppealWanted) -> dict:
         output = None
         if wanted.with_answer:
-            row = self.service.store.get(wanted.order)
-            if row is None or row["delivery"] is None:
+            staged, row = self.service.staged, self.service.store.get(wanted.order)
+            if row is not None and row["delivery"] is not None:
+                made = Delivery.model_validate_json(row["delivery"])
+                output = made.output, made.output_salt
+            elif (output := staged and staged.answer(wanted.order)) is None:
                 raise Refused(409, "erased", "the answer is no longer kept here")
-            made = Delivery.model_validate_json(row["delivery"])
-            output = made.output, made.output_salt
         try:
             return disputes.submit(self.service.chain, self.home, wanted.entry, wanted.order, wanted.text, output=output)
         except disputes.DisputeError as error:

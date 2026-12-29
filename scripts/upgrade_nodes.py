@@ -188,13 +188,13 @@ class UpgradeRun(Run):
     # -- measuring ----------------------------------------------------------------------------------
     def money(self) -> dict[str, int]:
         held = {n: self.chain.balance(a) for n, a in self.parties.items()}
-        contracts = (self.deployment.escrow, self.deployment.market, self.deployment.node_market, self.deployment.metered,
-                     self.deployment.metered_market)
+        contracts = (self.deployment.escrow, self.deployment.market, self.deployment.node_market,
+                     *(c.deployment.escrow for c in self.chain.by_use()))
         return held | {"maintenance": self.chain.balance(self.deployment.maintenance), "contracts": sum(map(self.chain.balance, contracts))}
 
     def payments(self) -> list[str]:
         """The order of every payment that any contract ever took."""
-        found = [*self.chain.contracts(), self.chain.metered(), self.chain.direct().metered()]
+        found = [*self.chain.contracts(), *self.chain.by_use()]
         return ["0x" + bytes(e["args"]["orderId"]).hex() for c in found for e in c.escrow.events.Funded.get_logs(from_block=0)]
 
     def scenario(self, name: str, action, changes: dict, payments: int, inferences: int) -> None:
@@ -287,6 +287,7 @@ class UpgradeRun(Run):
         check("and nothing was paid", len(self.payments()) == before)
         by_use = ask("by use, this", "new-seller", "metered")["peercompute"]
         check("by use from this seller", (by_use["billing"], by_use["cost"]) == ("metered", str(BY_USE)))
+        check("confirmed in steps, as both of this version can", by_use.get("rule") == "staged")
         http.post(f"/orders/{by_use['order']}/confirm")
         either = ask("whatever fits", "old-seller", "auto")
         if self.reserves:

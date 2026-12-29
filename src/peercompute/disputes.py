@@ -2,7 +2,9 @@
 
 On the chain stands only which order, what kind of entry, by whom, and a salted digest. The texts stay in the private
 folders of the two sides, who may show them to a reviewer. Nothing here moves money, changes an order or says whose
-fault it was. The market keeps ranking by the original record; what a correction would change is shown next to it.
+fault it was. For orders with a fixed price the market keeps ranking by the original record; what a correction would
+change is shown next to it. For orders paid by use and confirmed in steps, a rejection that is over leaves the score
+(see comparison.History); every entry stays on record. Orders of the earlier rule for paying by use have no register.
 """
 
 import json
@@ -14,9 +16,9 @@ from typing import Annotated, Literal
 from pydantic import Field, ValidationError
 from web3.exceptions import ContractLogicError
 
-from .chain import UNREACHABLE, Chain, ChainError, load_artifact
+from .chain import UNREACHABLE, Chain, ChainError, StagedChain, StagedOrder, load_artifact
 from .local import file_lock, read_private, write_private
-from .protocol import Address, Bytes32, Message, new_salt, salted_digest
+from .protocol import Address, Bytes32, Message, new_salt, salted_digest, units
 
 EXERCISE = "exercise on the local test chain: no money moves, nobody is found at fault"
 POSITIONS = ("taken back", "against the rejection", "for the rejection", "unclear")
@@ -120,10 +122,10 @@ EVENTS = {"Appealed": ("appeal", "seller"), "Answered": ("answer", "buyer"), "Re
 
 
 class Register:
-    """The contract with the index, for any contract of this deployment."""
+    """The contract with the index, for all contracts with a fixed price or for those confirmed in steps."""
 
-    def __init__(self, chain: Chain):
-        address = chain.deployment.disputes
+    def __init__(self, chain: Chain, staged: bool = False):
+        address = chain.deployment.staged_disputes if staged else chain.deployment.disputes
         if not address:
             raise DisputeError("no_register", "the deployment file names no register of appeals;"
                                " `dev chain` of this version creates one")
@@ -132,7 +134,7 @@ class Register:
         if not chain.w3.eth.get_code(address):
             raise DisputeError("no_register", "no register of appeals at the configured address")
         known = self.contract.functions.isEscrow
-        if not all(known(c.deployment.escrow).call() for c in chain.contracts()):
+        if not all(known(c.deployment.escrow).call() for c in (chain.staged_contracts() if staged else chain.contracts())):
             raise DisputeError("no_register", "the register of appeals belongs to other contracts")
 
     def cases(self, block: int | None = None, order: str | None = None) -> dict[str, Case]:
@@ -173,12 +175,23 @@ class Register:
         }[said.kind]())
 
 
+def register_of(chain: Chain, contract: Chain) -> Register:
+    return Register(chain, staged=isinstance(contract, StagedChain))
+
+
+def all_cases(chain: Chain, block: int) -> dict[str, Case]:
+    kinds = ((False, chain.deployment.disputes), (True, chain.deployment.staged_disputes))
+    return {order: case for staged, there in kinds if there for order, case in Register(chain, staged).cases(block).items()}
+
+
 def _contract_of(chain: Chain, order: str):
     """The contract that knows this order, and the order. An order id commits to one contract."""
-    for contract in chain.contracts():
+    for contract in [*chain.contracts(), *chain.staged_contracts()]:
         found = contract.order(order)
         if found.state != "None":
             return contract, found
+    if any(c.order(order).state != "None" for c in chain.by_use()):
+        raise DisputeError("earlier_rule", "orders of the earlier rule for paying by use have no register")
     raise DisputeError("no_order", "no contract of this deployment knows this order")
 
 
@@ -191,7 +204,7 @@ def submit(chain: Chain, home: Path, kind: Kind, order: str, text: str, position
     """Keep the text here first, then put its digest on the chain.
 
     Sending again after a crash or a lost answer finds the kept text, uses its salt and makes no second entry."""
-    register, me = Register(chain), chain.account.address
+    me = chain.account.address
     text = text.strip()
     if not 0 < len(text) <= MAX_TEXT:
         raise DisputeError("bad_text", f"a text of 1 to {MAX_TEXT} characters is needed")
@@ -199,6 +212,7 @@ def submit(chain: Chain, home: Path, kind: Kind, order: str, text: str, position
         raise DisputeError("bad_position", "no such position")
     with file_lock(home / "disputes.lock", wait=60):
         contract, found = _contract_of(chain, order)
+        register = register_of(chain, contract)
         case = register.case(order)
         mine = [e for e in case.entries if e.kind == kind and e.by == me]
         number = len(mine) if kind == "review-correction" else 0
@@ -275,7 +289,7 @@ def public_view(chain: Chain, order: str, trust=None, block: int | None = None) 
     """What everybody can know about one order: original events, entries, state. No text and no reason."""
     block = chain.height() if block is None else block
     contract, found = _contract_of(chain, order)
-    case, trusted = Register(chain).case(order, block), trust.reviewers if trust else []
+    case, trusted = register_of(chain, contract).case(order, block), trust.reviewers if trust else []
     role = {found.buyer: "buyer", found.seller: "seller"}
     names = {"Funded": "paid", "Delivered": "delivered", "Closed": None}
     original = []
@@ -293,7 +307,16 @@ def public_view(chain: Chain, order: str, trust=None, block: int | None = None) 
         "review_by": case.review_by, "reviews_not_counted": len(unknown),
         "second_count_leaves_it_out": case.leaves_out(trusted),
         "money": "unchanged", "fault": "never decided here", "note": EXERCISE,
+        **({"use": _use(contract, found, order, block)} if isinstance(found, StagedOrder) else {}),
     }
+
+
+def _use(contract, found: StagedOrder, order: str, block: int) -> dict:
+    """The three counts of characters as [question, answer]: of the seller, confirmed by the buyer, and of the objection."""
+    logs = contract.escrow.events.Disputed.get_logs(argument_filters={"orderId": order}, from_block=0, to_block=block)
+    return {"reported": [found.input_units, found.output_units], "confirmed": [found.confirmed_input, found.confirmed_output],
+            "counted_by_buyer": [logs[0]["args"]["inputUnits"], logs[0]["args"]["outputUnits"]] if logs else None,
+            "score": "a rejection leaves the score once it is over; the history stays"}
 
 
 def examine(chain: Chain, order: str, files: list[Statement]) -> dict:
@@ -301,9 +324,9 @@ def examine(chain: Chain, order: str, files: list[Statement]) -> dict:
 
     It compares, and does not judge. Two answers that differ cannot both be the delivered one."""
     contract, found = _contract_of(chain, order)
-    case = Register(chain).case(order)
+    case = register_of(chain, contract).case(order)
     entered = {(e.kind, e.by, e.digest) for e in case.entries}
-    findings, outputs = [], set()
+    findings, outputs, counts = [], set(), None
     for said in dict.fromkeys(files):
         fits = (said.order, said.escrow) == (order, contract.deployment.escrow) and (said.kind, said.by, said.digest()) in entered
         shown = None
@@ -311,10 +334,13 @@ def examine(chain: Chain, order: str, files: list[Statement]) -> dict:
             digest = salted_digest(said.output_salt, said.output)
             shown = "the delivered one" if digest == found.output_digest else "not the delivered one"
             outputs.add(digest)
+            if isinstance(found, StagedOrder) and digest == found.output_digest:
+                counts = "as reported" if units(said.output) == found.output_units else "not as reported"
         findings.append({"statement": said.kind, "by": {found.buyer: "buyer", found.seller: "seller"}.get(said.by, "reviewer"),
                          "text": "as entered on the chain" if fits else "not what was entered on the chain", "answer": shown})
     missing = len(entered - {(s.kind, s.by, s.digest()) for s in files})
     return {"order": order, "findings": findings, "entries_without_a_text": missing,
+            **({"length_of_the_delivered_answer": counts or "unknown"} if isinstance(found, StagedOrder) else {}),
             "answers": "none shown" if not outputs else "contradictory" if len(outputs) > 1 else "the same",
             "enough": bool(findings) and not missing and all(f["text"].startswith("as") for f in findings) and len(outputs) < 2,
             "fault": "never decided here"}
@@ -323,7 +349,7 @@ def examine(chain: Chain, order: str, files: list[Statement]) -> dict:
 def rejected(chain: Chain, seller: str, block: int) -> list[str]:
     """Rejected orders of one seller over all contracts, the latest first."""
     found = []
-    for contract in chain.contracts():
+    for contract in [*chain.contracts(), *chain.staged_contracts()]:
         paid = contract.escrow.events.Funded.get_logs(argument_filters={"seller": seller}, from_block=0, to_block=block)
         own = {bytes(log["args"]["orderId"]) for log in paid}
         found += [(log["blockNumber"], "0x" + bytes(log["args"]["orderId"]).hex())

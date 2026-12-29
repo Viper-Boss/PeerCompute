@@ -128,7 +128,7 @@ def test_small_numbers_stay_hidden_and_cannot_be_subtracted():
 
     node, loose = trades("n", 25, 12), trades("l", 3, 3)
     history.trades = defaultdict(list, {"node": node, "seller": node + loose})
-    history.without_node = {"seller": loose}
+    history.without_node, history.events = {"seller": loose}, defaultdict(list)
     assert history.record("node")["settled"] == 25
     assert "settled" not in history.record("seller", settled=False)
     row = comparison._row("x", "m", 10, 1, history.trades["seller"], [], 1741564800, countable=loose)

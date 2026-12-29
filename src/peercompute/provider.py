@@ -26,7 +26,6 @@ from .protocol import (
     PROTOCOL,
     Address,
     Delivery,
-    MeteredOffer,
     Offer,
     PricedOffer,
     PriceTag,
@@ -37,6 +36,7 @@ from .protocol import (
     SignedAnswer,
     SignedBid,
     SignedFetch,
+    SignedProgress,
     SignedInference,
     SignedQuoteRequest,
     SignedRead,
@@ -51,7 +51,7 @@ from .protocol import (
     sign,
 )
 from .store import FINISHED, Store
-from .streaming import Streams
+from .streaming import StagedStreams, Streams
 from .tape import Tape, View, service_of
 
 log = logging.getLogger("peercompute.provider")
@@ -117,21 +117,29 @@ class ProviderService:
         self._asked: dict[str, float] = {}
         self._inference: dict[str, float] = {}
         self._times: dict[str, dict] = {}
-        self.streams = self._streams()
+        # Orders paid by use, one for each contract: by the earlier rule, and confirmed in steps.
+        self.by_use, self.by_use_lock = [], threading.Lock()
+        self.streams = self._sales(Streams, self.chain.metered)
+        self.staged = self._sales(StagedStreams, self.chain.staged)
         self._payments_seen = -1  # last block whose payments are in the journal; starts over with each run
 
-    def _streams(self) -> Streams | None:
+    def _sales(self, kind: type[Streams], contract) -> Streams | None:
         """Orders paid by use: if they are offered, or if earlier ones are not finished."""
-        if not (Streams.prepare(self.store) or self.config.metered):
+        unfinished = kind.prepare(self.store)
+        if not (unfinished or self.config.metered):
             return None
         try:
-            if (chain := self.chain.metered()) is None:
+            if (chain := contract()) is None:
+                if kind is StagedStreams and not unfinished:
+                    return None  # an earlier test chain: the earlier rule only
                 raise ChainError("[metered] needs a contract that the deployment file does not name;"
                                  " `dev chain` of this version creates one")
-            return Streams(self, chain, self.config.metered)
+            made = kind(self, chain, self.config.metered)
         except BaseException:
             self.store.close()
             raise
+        self.by_use.append(made)
+        return made
 
     def _require_own_contract(self) -> None:
         """This run could neither deliver nor settle orders of another contract. It would even take them for unpaid."""
@@ -259,7 +267,7 @@ class ProviderService:
         if self.fleet is not None:
             with self._reserving:  # so that no reservation is between its seat and its record
                 needed = self.store.needing_seats(int(time.time()))
-                self.fleet.keep_only(needed | (self.streams.needing_seats() if self.streams else set()))
+                self.fleet.keep_only(needed.union(*(kind.needing_seats() for kind in self.by_use)))
 
     def seat(self, sent: SignedFetch) -> SeatProof:
         """The promises of the other machines, for the buyer of the order."""
@@ -325,12 +333,13 @@ class ProviderService:
             extra["fleet"] = seats = self.fleet.view()
             if can_start:
                 can_start = bool(seats["free"]) if seats["confirmed"] else None  # None: nobody can say
-        if self.streams and (metered := self.streams.announce()):
-            extra["metered"] = metered
+        for kind in self.by_use:
+            if said := kind.announce():
+                extra[kind.name] = said
         return {
             **extra,
             "protocol": PROTOCOL,
-            "capabilities": compat.announce(priced=self.rule is not None, metered="metered" in extra),
+            "capabilities": compat.announce(priced=self.rule is not None, metered="metered" in extra, staged="staged" in extra),
             "chain_id": CHAIN_ID,
             "escrow": self.escrow,
             "token": self.chain.deployment.token,
@@ -520,7 +529,7 @@ class ProviderService:
             },
             **({"idle": self.guard.view()} if self.guard else {}),
             **({"fleet": self.fleet.view()} if self.fleet else {}),
-            **({"metered": self.streams.status()} if self.streams else {}),
+            **{kind.name: kind.status() for kind in self.by_use},
             "resumed_after_block": self.store.setting("resumed_after_block"),
             "seller": self.address,
             "balance": str(self.chain.balance(self.address)),
@@ -768,8 +777,8 @@ class ProviderService:
                         self.store.close_order(order_id, self._erase_after(row, order))
             except Exception as error:  # whatever it is, the other orders must not wait for this one
                 log.warning("sweep will retry order=%s error=%s", order_id, _why(error))
-        if self.streams:
-            self.streams.sweep(now)
+        for kind in self.by_use:
+            kind.sweep(now)
         self._tidy_seats()
         self.store.erase_outputs(now, self.config.offer.result_ttl)
         self.store.forget_reservations(int(time.time()) - 86400)
@@ -936,27 +945,15 @@ def public_app(service: ProviderService) -> FastAPI:
     def timing(sent: SignedFetch) -> dict:
         return service.timing(sent)
 
-    if (streams := service.streams) is not None:
-        @app.post("/v0/metered/quotes", dependencies=[limit])
-        def metered_quote(sent: SignedQuoteRequest) -> MeteredOffer:
-            return streams.quote(sent)
+    for kind in service.by_use:
+        _sell_by_use(app, kind, limit)
+    if service.staged is not None:
+        # One for every step, so many more than anything else. Each is refused unless its order is being written.
+        often = Depends(RateLimit(10 * service.config.server.requests_per_minute))
 
-        @app.post("/v0/metered/start", dependencies=[limit])
-        def metered_start(sent: SignedStream) -> dict:
-            return streams.start(sent)
-
-        @app.post("/v0/metered/read", dependencies=[limit])
-        def metered_read(sent: SignedRead):
-            return StreamingResponse(streams.read(sent), media_type="application/x-ndjson")
-
-        @app.post("/v0/metered/stop", dependencies=[limit])
-        def metered_stop(sent: SignedStop) -> dict:
-            return streams.stop(sent)
-
-        if service.fleet is not None:
-            @app.post("/v0/metered/seat", dependencies=[limit])
-            def metered_seat(sent: SignedFetch) -> SeatProof:
-                return streams.seat(sent)
+        @app.post("/v0/staged/confirm", dependencies=[often])
+        def confirm(sent: SignedProgress) -> dict:
+            return service.staged.confirm(sent)
 
     if service.fleet is not None:
         @app.post("/v0/seat", dependencies=[limit])
@@ -964,6 +961,31 @@ def public_app(service: ProviderService) -> FastAPI:
             return service.seat(sent)
 
     return app
+
+
+def _sell_by_use(app: FastAPI, streams: Streams, limit) -> None:
+    at = f"/v0/{streams.name}"
+
+    @app.post(at + "/quotes", dependencies=[limit])
+    def quote(sent: SignedQuoteRequest) -> streams.offer_type:
+        return streams.quote(sent)
+
+    @app.post(at + "/start", dependencies=[limit])
+    def start(sent: SignedStream) -> dict:
+        return streams.start(sent)
+
+    @app.post(at + "/read", dependencies=[limit])
+    def read(sent: SignedRead):
+        return StreamingResponse(streams.read(sent), media_type="application/x-ndjson")
+
+    @app.post(at + "/stop", dependencies=[limit])
+    def stop(sent: SignedStop) -> dict:
+        return streams.stop(sent)
+
+    if streams.service.fleet is not None:
+        @app.post(at + "/seat", dependencies=[limit])
+        def seat(sent: SignedFetch) -> SeatProof:
+            return streams.seat(sent)
 
 
 def admin_app(service: ProviderService, token: str, owner=None) -> FastAPI:

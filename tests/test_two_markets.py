@@ -31,7 +31,8 @@ WRONG_SIGNATURE = b"signature".hex()  # the reason in InvalidQuote
 def two(rpc, tmp_path):
     """The same seller and the same buyer in two markets. Only the contracts differ."""
     first = devchain.deploy(rpc)
-    of_a_market = dict.fromkeys(("market", "listings", "maintenance", "node_market", "nodes", "attestations", "disputes", "metered_market"))
+    of_a_market = dict.fromkeys(("market", "listings", "maintenance", "node_market", "nodes", "attestations", "disputes", "metered_market",
+                                 "staged_market", "staged_disputes"))
     second = devchain.extend(rpc, replace(first, **of_a_market), "0x" + "5a" * 20)
     assert second.token == first.token and second.maintenance != first.maintenance and second.market != first.market
     config, made = ProviderConfig.model_validate(CONFIG | {"metered": METERED}), []
@@ -51,7 +52,8 @@ def two(rpc, tmp_path):
     yield made
     for m in made:
         m.served.stop()
-        m.service.streams.wait(5)
+        for kind in m.service.by_use:
+            kind.wait(5)
         m.service.store.close()
 
 

@@ -35,6 +35,31 @@ async function main() {
     await box.getByRole("checkbox").check();
     await (twice ? go.dblclick() : go.click());
   }
+  // The seller appeals, the buyer explains and then takes the rejection back. The money stays where it is.
+  async function disputed(page, seller, card) {
+    async function enter(where, words, name) {
+      await where.locator("dialog textarea").fill(words);
+      await where.locator("dialog").getByRole("checkbox").last().check();
+      await where.locator("dialog").getByRole("button", {name}).click();
+    }
+    await seller.reload();
+    const paid = await card.getByText("退给你").locator("xpath=following-sibling::*[1]").textContent();
+    await seller.getByRole("button", {name: "申诉", exact: true}).first().click();
+    await enter(seller, "卖家的私下说明", "登记申诉");
+    await seller.getByText("已申诉").first().waitFor({timeout: 15000});
+    await fits(seller, "appeal of the seller");
+    await picture(seller, "metered-appeal");
+    await card.getByRole("button", {name: "争议与更正"}).click();
+    await card.getByText("已申诉，待复核").waitFor();
+    await card.getByRole("button", {name: "更正：我拒收错了"}).click();
+    await enter(page, "买家的私下说明", "确认更正");
+    await card.getByText("买家已更正拒收").waitFor({timeout: 15000});
+    await card.getByText("就不再影响卖家评分").waitFor();
+    assert.equal(await card.getByText("退给你").locator("xpath=following-sibling::*[1]").textContent(), paid);
+    assert.equal(await page.getByText("私下说明").count(), 0, "no text of a statement is shown");
+    await fits(page, "case of the buyer");
+    await picture(page, "metered-corrected");
+  }
   let known = 0;
   for (const [size, width] of [["wide", 1280], ["narrow", 390]]) {
     const page = await open(urls.hall, width), seller = await open(urls.console, width);
@@ -51,7 +76,9 @@ async function main() {
     }
     await start("示例：<b>什么是哈希</b>", "2001");
     await page.getByText("回答长度须为 1 到 2000 字符").waitFor();
+    await page.getByText("确认只表示收到，不代表认可质量").waitFor();
     await start("示例：<b>什么是哈希</b>", "2000");
+    await page.locator("dialog").getByText("确认后争议，各方最多损失").waitFor();
     await page.locator("dialog").getByText("0.8015 mUSD").waitFor();
     if (folder) await page.screenshot({path: path.join(folder, "stream-confirm-" + size + ".png")});
     await agree(page, "付款并开始", true);
@@ -61,6 +88,7 @@ async function main() {
     const early = (await live.locator("pre").textContent()).length;
     if (size === "wide") {
       await seller.getByText("正在回答").waitFor({timeout: 6000});
+      await seller.getByText("买家已确认").waitFor();
       await picture(seller, "stream-seller-" + size);
       await picture(page, "stream-live-" + size);
       await live.getByText("已收完").waitFor({timeout: 30000});
@@ -86,6 +114,7 @@ async function main() {
     if (size === "wide") { await first.getByRole("button", {name: "验收并付款"}).click(); await agree(page, "验收并付款"); }
     else { await first.getByRole("button", {name: "拒收"}).click(); await agree(page, "拒收"); }
     await first.getByText(size === "wide" ? "已验收付款" : "已拒收").waitFor({timeout: 15000});
+    if (size === "narrow") await disputed(page, seller, first);
     await page.getByRole("tab", {name: "维护费"}).click();
     await page.getByText("账目相符").waitFor();
     await page.getByText("市场，按量").first().waitFor();

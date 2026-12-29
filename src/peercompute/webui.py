@@ -81,6 +81,7 @@ DISPUTES = {
     "already_entered": "这一单已经登记过，原记录保持不变，不能改写。", "in_progress": "上一次登记可能还在处理，请稍后刷新查看。",
     "not_rejected": "只有已拒收的订单才能登记争议。", "not_allowed": "你不是这一单的当事方，或不能做这项登记。",
     "no_appeal": "卖家还没有对这次拒收提出申诉。", "no_review": "你没有可以更正的复核。", "no_change": "你的复核意见没有变化。",
+    "earlier_rule": "这一单按旧的按量规则结算，不支持争议登记。",
     "case_closed": "这个争议已经结束，不再接受登记。", "too_late": "已超过登记期限。",
 }
 REFUSALS |= {"dispute_" + code: words for code, words in DISPUTES.items()}
@@ -110,7 +111,7 @@ PHRASES = (
     ("different request", "other_request", "这份报价已用于另一个问题，请重新获取报价。"),
     ("price", "bad_price", "卖家的报价没有通过价格核对，没有付款。"),
     ("WrongState", "state_changed", "订单状态已变化，请刷新后再看。"),
-    ("NotLess", "same_count", "双方计数相同，不需要按本机计数结算。"),
+    ("BelowConfirmed", "confirmed", "已经确认收到的部分不能再争议。"), ("NotLess", "same_count", "双方计数相同，不需要按本机计数结算。"),
     ("TooLate", "too_late", "已超过期限，不能再这样操作。"), ("TooEarly", "too_early", "还没到允许操作的时间。"),
     ("InsufficientBalance", "insufficient_balance", "测试币余额不足。"),
     ("insufficient funds", "no_gas", "测试 ETH 不足，无法支付手续费。请先用 dev faucet 领取。"),

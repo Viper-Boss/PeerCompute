@@ -40,7 +40,7 @@ def _disputed(chain, trades, now: int, block: int, trust) -> dict | None:
     if not chain.deployment.disputes:
         return None
     orders = {t.key: "0x" + t.key.rsplit("/", 1)[1] for t in trades if t.state == "Rejected"}
-    said = disputes.recount(disputes.Register(chain).cases(block), orders.values(), trust.reviewers if trust else ())
+    said = disputes.recount(disputes.all_cases(chain, block), orders.values(), trust.reviewers if trust else ())
     again = evaluate([t for t in trades if orders.get(t.key) not in said["left_out"]], (), now)["score"]
     return {"states": said["states"], "left_out": len(said["left_out"]), "score_of_second_count": again,
             "effect_on_score": "none", "fault": "never decided here"}
@@ -71,7 +71,7 @@ def review(chain, ref: str, *, trust=None, evidence=(), certified: bool | None =
     """One listing at one block. `certified` saves looking it up again."""
     block = chain.height()
     entry = trading.find(trading.read_board(chain, block=block)[0], ref)
-    history = comparison.History(chain, block)
+    history = comparison.History(chain, block, trust.reviewers if trust else ())
     now, bound = history.time, chain.node_market() if chain.deployment.node_market else None
     capacity = comparison.Capacity(bound, block, now, files=evidence, trust=trust)
     first = comparison.Capacity(bound, block, now, files=evidence, trust=trust, corrected=False)
@@ -112,6 +112,8 @@ def review(chain, ref: str, *, trust=None, evidence=(), certified: bool | None =
         findings.append("above_capacity")
     if contradicted:
         findings.append("contradicted")
+    if any(e[2] == "Corrected" for e in events):
+        findings.append("rejection_corrected")
     if before != after:
         findings.append("corrected")
     steps = [{"step": "history", "score": plain, "from": "chain"}]
@@ -131,7 +133,12 @@ def review(chain, ref: str, *, trust=None, evidence=(), certified: bool | None =
         "history": {**_sample(trades), "period": {"from": "the first order", "to": now}, "refunded": states["Refunded"],
                     "enough": bool(trades) and "little_history" not in findings},
         "rejections": {
-            "count": states["Rejected"], "decided_by": "the buyer alone; no proof of a fault",
+            "count": states["Rejected"],
+            # Orders paid by use only: over, still on record, and no longer in the score.
+            "corrected": {"count": sum(e[2] == "Corrected" for e in events), "effect_on_score": "left out",
+                          "events": [{"block": b, "index": i} for b, i, state in sorted(events, reverse=True)
+                                     if state == "Corrected"][:6]},
+            "decided_by": "the buyer alone; no proof of a fault",
             "with_objection": len({o["text_digest"] for o in objections if o["about"] == "rejection"}),
             "score_if_not_counted": unrejected, "score_with_them": plain, "disputes": disputed,
             "events": [{"block": b, "index": i} for b, i, state in sorted(events, reverse=True) if state == "Rejected"][:6]},

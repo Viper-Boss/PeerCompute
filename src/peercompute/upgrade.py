@@ -21,7 +21,7 @@ from . import store
 from .buyer import recorded_orders, stored_purchase
 from .chain import FORMATS, Chain, ChainError, Deployment
 from .local import file_lock, hold_lock, read_private, write_private
-from .metered import Stream
+from .metered import StagedStream, Stream
 
 JOURNAL, BACKUPS, DATABASE = "upgrade.json", "backups", "orders.sqlite"
 # Never copied: keys and tokens, which do not change and should exist once only; and the memory of the machines of a
@@ -29,6 +29,7 @@ JOURNAL, BACKUPS, DATABASE = "upgrade.json", "backups", "orders.sqlite"
 LEFT_OUT = {"test-key", "admin-token", "api-key", "fleet", BACKUPS, JOURNAL}
 DIFFERENT = "the orders are not the same as before; `upgrade restore` brings back the backup"
 FINAL = ("Settled", "Rejected", "Refunded")
+BY_USE = {"streams": Stream, "staged": StagedStream}  # a table of the seller, a folder of the buyer
 
 
 class UpgradeError(RuntimeError):
@@ -39,7 +40,7 @@ class UpgradeError(RuntimeError):
 def is_seller(home: Path) -> bool:
     if (home / DATABASE).exists():
         return True
-    if (home / "orders").is_dir() or (home / "streams").is_dir():
+    if any((home / name).is_dir() for name in ("orders", *BY_USE)):
         return False
     raise UpgradeError(f"{home} holds no orders of a seller or a buyer")
 
@@ -54,7 +55,8 @@ def alone(home: Path):
         finally:
             os.close(handle)
     else:
-        with file_lock(home / "requests.lock", 0), file_lock(home / "orders" / ".lock", 0), file_lock(home / "streams" / ".lock", 0):
+        with file_lock(home / "requests.lock", 0), file_lock(home / "orders" / ".lock", 0), file_lock(home / "streams" / ".lock", 0), \
+                file_lock(home / "staged" / ".lock", 0):
             yield
 
 
@@ -77,8 +79,9 @@ def _rows(path: Path) -> list[tuple]:
     with _reading(path) as db:
         found = [("fixed", r["id"], r["offer"], r["state"], r["request_digest"], r["delivery"])
                  for r in db.execute("SELECT * FROM orders ORDER BY id")] if "orders" in _tables(db) else []
-        if "streams" in _tables(db):
-            found += [("by use", *tuple(r)) for r in db.execute("SELECT * FROM streams ORDER BY id")]
+        for table in BY_USE:
+            if table in _tables(db):
+                found += [("by use", *tuple(r)) for r in db.execute(f"SELECT * FROM {table} ORDER BY id")]
     return found
 
 
@@ -97,7 +100,7 @@ def _orders(home: Path) -> list[tuple[str, str, str, str, int]]:
     """(order, kind, contract, state in the records here, last second in which it can be paid)"""
     if is_seller(home):
         with _reading(home / DATABASE) as db:
-            kinds = [("fixed", "orders"), ("by use", "streams")]
+            kinds = [("fixed", "orders"), *(("by use", table) for table in BY_USE)]
             rows = [(kind, r, json.loads(r["offer"])) for kind, table in kinds if table in _tables(db)
                     for r in db.execute(f"SELECT id, offer, state FROM {table} ORDER BY id")]
             return [(r["id"], kind, offer["escrow"], r["state"], offer["quote"]["expiresAt"]) for kind, r, offer in rows]
@@ -106,10 +109,11 @@ def _orders(home: Path) -> list[tuple[str, str, str, str, int]]:
         purchase = stored_purchase(home, order_id)
         found.append((order_id, "fixed", purchase.offer.escrow, "answered" if purchase.delivery else "waiting",
                       purchase.offer.quote.expiresAt))
-    for path in sorted((home / "streams").glob("0x*.json")):
-        stream = Stream.from_json(read_private(path))
-        found.append((stream.order_id, "by use", stream.offer.escrow, "answered" if stream.end else "waiting",
-                      stream.offer.quote.expiresAt))
+    for folder, kind in BY_USE.items():
+        for path in sorted((home / folder).glob("0x*.json")):
+            stream = kind.from_json(read_private(path))
+            found.append((stream.order_id, "by use", stream.offer.escrow, "answered" if stream.end else "waiting",
+                          stream.offer.quote.expiresAt))
     return found
 
 
@@ -197,8 +201,8 @@ def backup(home: Path, chain: Chain, deployment: Path) -> Path:
         try:
             db.execute("PRAGMA secure_delete=ON")
             db.executemany("UPDATE orders SET delivery=NULL WHERE id=?", finished)
-            if "streams" in _tables(db):
-                db.executemany("UPDATE streams SET output=NULL WHERE id=?", finished)
+            for table in _tables(db) & set(BY_USE):
+                db.executemany(f"UPDATE {table} SET output=NULL WHERE id=?", finished)
             db.commit()
         finally:
             db.close()
@@ -246,7 +250,7 @@ def rehearse(made: Path) -> dict:
         copy = Path(folder) / "home"
         shutil.copytree(made / "home", copy)
         if not (copy / DATABASE).exists():
-            for name in ("orders", "streams"):
+            for name in ("orders", *BY_USE):
                 (copy / name).mkdir(exist_ok=True)
         before = content(copy)
         if is_seller(copy):
@@ -256,7 +260,7 @@ def rehearse(made: Path) -> dict:
             seen[name] = content(copy) == before
         shutil.rmtree(copy)
         shutil.copytree(made / "home", copy)
-        for name in ("orders", "streams") if not (copy / DATABASE).exists() else ():
+        for name in ("orders", *BY_USE) if not (copy / DATABASE).exists() else ():
             (copy / name).mkdir(exist_ok=True)
         seen["taken_back"] = content(copy) == before
         _migrate(copy)
@@ -406,7 +410,7 @@ def rollback(home: Path, chain: Chain, deployment: Path, format: int, out: Path)
             _format(home)
         known = Deployment.load(deployment)
         names = {n for number, group in FORMATS.items() if number <= format for n in group}
-        contracts = {getattr(known, n) for n in ("escrow", "market", "node_market") if n in names}
+        contracts = {getattr(known, n) for n in ("escrow", "market", "node_market", "metered", "metered_market") if n in names}
         if waiting := stuck(home, chain, contracts):
             raise UpgradeError(f"{len(waiting)} open orders are of a kind that the earlier version does not know, for example"
                                f" {waiting[0]}; finish them with this version first. Pause to take no new ones")
@@ -426,8 +430,8 @@ def rollback(home: Path, chain: Chain, deployment: Path, format: int, out: Path)
 def stuck(home: Path, chain: Chain, contracts: set[str]) -> list[str]:
     """Open orders that only this version can finish. A quote counts, too: it may still be paid."""
     waiting = unfinished(home, chain)
-    return [order_id for order_id, kind, escrow, *_ in _orders(home)
-            if order_id in waiting and (kind == "by use" or escrow not in contracts)]
+    return [order_id for order_id, _, escrow, *_ in _orders(home)
+            if order_id in waiting and escrow not in contracts]
 
 
 def restore(home: Path, chain: Chain) -> dict:
@@ -454,7 +458,7 @@ def restore(home: Path, chain: Chain) -> dict:
             temporary.chmod(0o600)
         os.replace(temporary, path)
         known = {order_id for order_id, *_ in _orders(home)}
-        paid = {k for c in [*chain.contracts(), *(m for m in (chain.direct().metered(), chain.market().metered()) if m)]
+        paid = {k for c in [*chain.contracts(), *chain.by_use()]
                 for k in c.paid_until(c.height())} if chain.deployment.market else chain.paid_until(chain.height())
         write_private(home / JOURNAL, json.dumps({**said, "step": "backed up", "at": int(time.time())}, indent=2))
         # Paid orders of which nothing is known any more: their buyers get everything back after the deadline.

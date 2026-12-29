@@ -10,16 +10,17 @@ from .protocol import PROTOCOL, ProtocolError
 
 # quote 1: one price for one answer. 2: the same with the ground for a price that follows a rule.
 # reservation: a slot is kept before the payment. bid: asking for a lower price. metered: paid by use, streamed.
-KNOWN = {"quote": (1, 2), "reservation": (1,), "bid": (1,), "metered": (1,)}
+# staged: the same, confirmed by the buyer in steps, for a contract of its own.
+KNOWN = {"quote": (1, 2), "reservation": (1,), "bid": (1,), "metered": (1,), "staged": (1,)}
 
 
 class Incompatible(ProtocolError):
     """Nothing was asked for and nothing was paid."""
 
 
-def announce(*, priced: bool, metered: bool) -> dict[str, list[int]]:
+def announce(*, priced: bool, metered: bool, staged: bool = False) -> dict[str, list[int]]:
     return {"quote": [1, 2] if priced else [1], "reservation": [1], **({"bid": [1]} if priced else {}),
-            **({"metered": [1]} if metered else {})}
+            **({"metered": [1]} if metered else {}), **({"staged": [1]} if staged else {})}
 
 
 def offered(info: dict) -> dict[str, tuple[int, ...]]:
@@ -32,7 +33,7 @@ def offered(info: dict) -> dict[str, tuple[int, ...]]:
     if not isinstance(said, dict) or len(said) > 50 or not all(
             isinstance(v, list) and 0 < len(v) <= 50 and all(type(n) is int and n > 0 for n in v) for v in said.values()):
         raise Incompatible("the seller's list of capabilities is unreadable")
-    if ("metered" in said) != bool(info.get("metered")):
+    if any((name in said) != bool(info.get(name)) for name in ("metered", "staged")):
         raise Incompatible("the seller's list of capabilities contradicts its terms")
     return {name: tuple(versions) for name, versions in said.items()}
 

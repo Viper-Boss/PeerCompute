@@ -13,11 +13,12 @@ from peercompute.backends import BackendError, SimulatedBackend
 from peercompute.chain import Chain
 from peercompute.config import ProviderConfig
 from peercompute.local import load_or_create_key
-from peercompute.metered import MeteredBuyer
+from peercompute.metered import MeteredBuyer, StagedBuyer
 from peercompute.provider import ProviderService, public_app
 from peercompute.store import Store
 
 METERED = {"input_price": 100_000, "output_price": 400_000, "max_output_chars": 1000}
+STEP = {**METERED, "step_chars": 6, "confirm_wait": 3}  # confirmed in steps of six characters
 
 
 class Writer(SimulatedBackend):
@@ -60,15 +61,26 @@ class Served:
 
 
 class Cutting(httpx.HTTPTransport):
-    """Loses connections while an answer is read: after so many chunks, for each number in `cuts`."""
+    """Loses connections while an answer is read: after so many chunks, for each number in `cuts`.
 
-    def __init__(self, cuts=()):
+    lose: for each confirmation of a step what gets lost, "request", "answer" or nothing."""
+
+    def __init__(self, cuts=(), lose=()):
         super().__init__()
-        self.cuts, self.reads = list(cuts), 0
+        self.cuts, self.reads, self.lose, self.confirmations = list(cuts), 0, list(lose), 0
 
     def handle_request(self, request):
+        lost = None
+        if request.url.path == "/v0/staged/confirm":
+            self.confirmations += 1
+            lost = self.lose.pop(0) if self.lose else None
+        if lost == "request":
+            raise httpx.ConnectError("lost")
         response = super().handle_request(request)
-        if request.url.path.endswith("/metered/read"):
+        if lost == "answer":
+            response.close()
+            raise httpx.ReadError("lost")
+        if request.url.path.endswith(("/metered/read", "/staged/read")):
             self.reads += 1
             if self.cuts:
                 response.stream = _Broken(response.stream, self.cuts.pop(0))
@@ -92,7 +104,8 @@ class _Broken(httpx.SyncByteStream):
         self.inner.close()
 
 
-def make_world(rpc, tmp_path, deployment, *, market=True, backend=None, metered=METERED, **offer):
+def make_world(rpc, tmp_path, deployment, *, market=True, backend=None, metered=METERED, staged=False, **offer):
+    """staged: the buyer and `streams` are those that confirm in steps."""
     from peercompute import devchain
 
     key = load_or_create_key(tmp_path / "seller")
@@ -104,22 +117,24 @@ def make_world(rpc, tmp_path, deployment, *, market=True, backend=None, metered=
     def open_():
         chain = Chain(rpc, deployment, key)
         w.service = ProviderService(config, chain.market() if market else chain, w.backend, Store(tmp_path / "seller" / "orders.sqlite"))
-        w.streams, w.served = w.service.streams, Served(public_app(w.service))
+        w.streams, w.served = w.service.staged if staged else w.service.streams, Served(public_app(w.service))
         w.url = w.served.url
 
     def close():
         w.served.stop()
         w.backend.go.set() if hasattr(w.backend, "go") else None
-        w.streams and w.streams.wait(5)
+        for kind in w.service.by_use:
+            kind.wait(5)
         w.service.store.close()
 
-    def buyer(name="buyer", cuts=()):
+    def buyer(name="buyer", cuts=(), lose=(), staged=staged):
         account = load_or_create_key(tmp_path / name)
         if not Chain(rpc, deployment, account).balance(account.address):
             devchain.faucet(rpc, deployment, account.address, START)
         chain = Chain(rpc, deployment, account)
-        wire = Cutting(cuts)
-        made = MeteredBuyer((chain.market() if market else chain).metered(), tmp_path / name, httpx.Client(transport=wire))
+        wire = Cutting(cuts, lose)
+        way = chain.market() if market else chain
+        made = (StagedBuyer if staged else MeteredBuyer)(way.staged() if staged else way.metered(), tmp_path / name, httpx.Client(transport=wire))
         made.wire = wire
         return made
 

@@ -90,7 +90,7 @@ The public format, a small separate client, and two markets that never mix. **No
 uv run python scripts/interop_nodes.py
 ```
 
-Trial: answers read while they are written, paid by use up to an agreed limit, and one local API for programs / 试验功能：流式响应、按量计费（有最高支出）和本机统一 API: **[流式与按量计费（中文）](docs/streaming.zh-CN.md)**
+Trial: answers read while they are written, paid by use up to an agreed limit, and one local API for programs / 试验功能：流式响应、按量计费（有最高支出）和本机统一 API: **[流式与按量计费（中文）](docs/streaming.zh-CN.md)** · **[分段确认、争议与更正（中文）](docs/metered-disputes.zh-CN.md)**
 
 ```bash
 uv run python scripts/streaming_nodes.py

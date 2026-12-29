@@ -9,7 +9,7 @@ from dataclasses import asdict
 from importlib.resources import files
 from math import isfinite
 
-from . import market, metering, nodes, worldid
+from . import disputes, market, metering, nodes, worldid
 from .buyer import BuyerError
 from .compat import Incompatible
 from .evidence import HOUR, pool_report, trade_signals
@@ -138,9 +138,13 @@ class History:
 
     An order for a node counts for that node, and for its seller. One without a node counts for the seller only:
     which hardware did it is not known, and is not guessed.
+
+    Orders paid by use count if they were confirmed in steps; those of the earlier rule never did. A rejection of such
+    an order is left out once the buyer took it back or `reviewers`, whom this reader trusts, contradict it. However
+    many entries there are about an order, it counts once at most.
     """
 
-    def __init__(self, chain, block):
+    def __init__(self, chain, block, reviewers=()):
         self.trades, self.events = defaultdict(list), defaultdict(list)
         self.without_node, self.time = {}, None
         for contract in chain.markets():
@@ -151,6 +155,20 @@ class History:
                 self.events[owner] += found
             if not contract.bound:
                 self.without_node = trades
+        if staged := chain.market().staged():
+            known = {node: versions[0].seller for node, versions in nodes.read_nodes(chain.node_market(), block).items()
+                     } if chain.deployment.node_market else {}
+            cases = disputes.Register(chain, staged=True).cases(block) if chain.deployment.staged_disputes else {}
+            over = {order for order, case in cases.items() if case.leaves_out(reviewers)}
+            trades, events, self.time = snapshot(staged, block, over, known)
+            for owner, found in events.items():
+                self.events[owner] += found
+            for owner, found in trades.items():
+                self.trades[owner] += found
+            with_node = {t.key for owner in trades if owner in known for t in trades[owner]}
+            self.without_node = {**self.without_node, **{
+                seller: self.without_node.get(seller, []) + [t for t in found if t.key not in with_node]
+                for seller, found in trades.items() if seller not in known}}
 
     def of(self, entry):
         """What a listing is judged by. A seller cannot hide a node's history by listing without the node."""
@@ -169,7 +187,9 @@ class History:
         counts = Counter(t.state for t in self.trades[owner])
         done = [t for t in self.trades[owner] if t.state == "Settled"]
         enough = len(done) >= 20 and len({t.buyer for t in done}) >= 10
+        corrected = sum(state == "Corrected" for _, _, state in self.events[owner])
         return {"refunded": counts["Refunded"], "rejected": counts["Rejected"],
+                **({"corrected_rejections": corrected} if corrected else {}),
                 **({"settled": len(done) if enough else None} if settled else {})}
 
 
@@ -244,9 +264,9 @@ def _probe(service, entry):
         return "unreachable", {}, int(time.time())
 
 
-def _by_use(info, escrow):
+def _by_use(info, deployment):
     try:
-        return Tariff.agreed(info, escrow)
+        return Tariff.best(info, deployment)
     except Incompatible:
         return None
 
@@ -300,7 +320,8 @@ def _row(
         "risk": credit["risk"],
         "parts": [round(100 * p, 1) for p in credit["parts"]],
         "new": not trades,
-        "issues": len(events),
+        "issues": sum(state != "Corrected" for _, _, state in events),
+        "corrected": sum(state == "Corrected" for _, _, state in events),
         "weekly": summary,
         "refunds": counts["Refunded"],
         "rejections": counts["Rejected"],
@@ -321,7 +342,7 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, eviden
     """
     block = chain.height()
     anchor = chain.w3.eth.get_block(block)
-    history = History(chain, block)
+    history = History(chain, block, trust.reviewers if trust else ())
     now = history.time
     bound = chain.node_market() if chain.deployment.node_market else None
     capacity = Capacity(bound, block, now, files=evidence, trust=trust, reviewed=reviewed)
@@ -337,7 +358,7 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, eviden
         probed = [("unchecked", {}, None) for _ in candidates]
     clock = int(time.time())
     rows = []
-    signals, by_use = {}, chain.deployment.metered_market
+    signals = {}
     for e, (state, info, observed) in zip(candidates, probed, strict=True):
         data = workload(info, clock, e.listing.capacity)
         if state == "available" and (
@@ -372,8 +393,9 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, eviden
                         stable=e.stable, scope="node" if e.node else "seller")
         if shared := seats(info, clock):
             rows[-1]["fleet"] = shared
-        if by_use and info and (tariff := _by_use(info, by_use)):
-            rows[-1]["metered"] = {k: str(v) if k.endswith("price") else v for k, v in asdict(tariff).items() if k != "escrow"}
+        if info and (tariff := _by_use(info, chain.deployment)):
+            rows[-1]["metered"] = {k: str(v) if k.endswith("price") else v for k, v in asdict(tariff).items()
+                                   if k != "escrow" and v is not None}
         rows[-1]["pricing"] = market.price_view(e)
         rows[-1]["evidence"] = capacity.view(e.node, rows[-1]["raw"])
         if capacity.flagged[e.seller] - set(capacity.lately.get(e.node, ())):

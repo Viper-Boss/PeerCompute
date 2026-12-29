@@ -2,13 +2,14 @@
 
 import json
 import socket
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import pytest
 from conftest import START
-from metered_world import Served, make_world
+from metered_world import METERED, Served, make_world
 from test_streaming import COST, TEXT, state, until
 
 from peercompute import devchain, webui
@@ -74,7 +75,14 @@ class Desk:
 
     def funded(self):
         direct = self.chain.escrow.events.Funded.get_logs(from_block=0)
-        return len(direct) + len(self.requests.buyer.chain.escrow.events.Funded.get_logs(from_block=0))
+        by_use = (b.chain.escrow.events.Funded.get_logs(from_block=0) for b in self.requests.buyers.values())
+        return len(direct) + sum(map(len, by_use))
+
+
+def earlier(info):
+    """What a seller of an earlier version says."""
+    info["capabilities"].pop("staged", None)
+    return {k: v for k, v in info.items() if k != "staged"}
 
 
 def publish(w, name="chat"):
@@ -82,12 +90,16 @@ def publish(w, name="chat"):
     trading.publish(chain, trading.listing_from(w.config, name, chain).model_copy(update={"url": w.url}), 86400)
 
 
-@pytest.fixture
-def world(rpc, tmp_path):
-    made = []
+@pytest.fixture(params=["staged", "metered"])
+def world(rpc, tmp_path, request):
+    """With a seller whose newest rule for paying by use is this one."""
+    made, staged = [], request.param == "staged"
 
     def new(**more):
-        w = make_world(rpc, tmp_path, devchain.deploy(rpc), **more)
+        w = make_world(rpc, tmp_path, devchain.deploy(rpc), **{"staged": staged, "metered": {**METERED, "confirm_wait": 2}, **more})
+        if not staged:
+            w.service.info = (lambda info=w.service.info: earlier(info()))
+        w.rule = request.param
         publish(w)
         made.append(w)
         return w
@@ -242,8 +254,8 @@ def test_refund_gives_the_budget_back(desk):
     ({"tools": []}, 400, "invalid"), ({"top_p": 0.5}, 400, "invalid"), ({"n": 2}, 400, "invalid")])
 def test_refused_before_anything_is_paid(desk, more, status, code):
     d = desk()
-    model = more.pop("model", None)
-    body = d.body(**more) | ({"model": model} if model else {})
+    model = more.get("model")  # the parameters are shared by both rules: leave them as they are
+    body = d.body(**{k: v for k, v in more.items() if k != "model"}) | ({"model": model} if model else {})
     said = d.http.post("/v1/chat/completions", json=body, headers={"idempotency-key": "k"})
     assert (said.status_code, said.json()["error"]["code"]) == (status, code), said.text
     assert d.funded() == d.spent() == 0 and d.requests.used()["held"] == "0"
@@ -304,16 +316,19 @@ def test_fees_of_orders_paid_by_use_agree_with_the_balance(desk, monkeypatch):
     d, orders = desk(), []
     for n, action in enumerate(("confirm", "reject", "dispute", None)):
         if action == "dispute":
-            monkeypatch.setattr("peercompute.streaming.units", lambda text: 27 if text == TEXT else len(text))
+            # Only in the seller's report. More than 20 would be more than a step, which the staged contract refuses.
+            monkeypatch.setattr("peercompute.streaming.units", lambda text: 27 if text == TEXT and sys._getframe(1).f_code.co_name == "_write"
+                                else len(text))
         orders.append(d.ask(str(n)).json()["peercompute"]["order"])
         monkeypatch.undo()
         if action:
             assert d.requests.act(orders[-1], action)["state"] in ("Settled", "Rejected")
             assert d.requests.act(orders[-1], action)["already"]
-    fees = [COST // 100, COST // 2 // 100, (COST + (11_300 - COST) // 2) // 100]
+    rejected = COST if d.w.rule == "staged" else COST // 2  # all of it was confirmed before
+    fees = [COST // 100, rejected // 100, (COST + (11_300 - COST) // 2) // 100]
     view = FeeIndex(d.chain).view()
     assert view["books_agree"] and view["booked"] == str(sum(fees)) == view["balance"], view
-    assert view["locked"] == "40500" and {r["way"] for r in view["rows"]} == {"metered"}
+    assert view["locked"] == "40500" and {r["way"] for r in view["rows"]} == {d.w.rule}
 
 
 # -- the page of the buyer --------------------------------------------------------------------------
@@ -340,9 +355,15 @@ def test_page_of_the_buyer(world):
     try:
         [row] = page.said("POST", "pick", {})["rows"]
         assert row["metered"] == {"input_price": "100000", "output_price": "400000", "max_input": 100, "max_output": 1000,
-                                  "delivery_window": 60, "review_window": 60}
-        wanted = {"key": "0123456789abcdef", "listing": row["node"], "prompt": "hello", "max_chars": 100, "max_spend": "40500", "agreed": True}
+                                  "delivery_window": 60, "review_window": 60,
+                                  **({"step": 200, "patience": 2} if w.rule == "staged" else {})}
+        wanted = {"key": "0123456789abcdef", "listing": row["node"], "prompt": "hello", "max_chars": 100, "max_spend": "40500",
+                  "step": row["metered"].get("step", 0), "agreed": True}
         page.said("POST", "streams", {**wanted, "agreed": False}, 422)
+        page.said("POST", "streams", {k: v for k, v in wanted.items() if k != "step"}, 422)
+        page.said("POST", "streams", {**wanted, "key": "f123456789abcdef", "step": 7})  # not what was shown
+        refused = until(lambda: (p := page.said("GET", "streams/request/f123456789abcdef"))["over"] and p)
+        assert "分段确认规则" in json.dumps(refused, ensure_ascii=False) and page.said("GET", "streams")["orders"] == []
         page.said("POST", "streams", wanted)
         page.said("POST", "streams", wanted)
         now = until(lambda: (p := page.said("GET", "streams/request/0123456789abcdef"))["text"] == TEXT[:5] and p)
@@ -383,7 +404,7 @@ def test_without_the_contract_only_a_fixed_price(world):
     from dataclasses import replace
 
     w = world(metered=None)
-    chain = Chain(w.rpc, replace(w.deployment, metered=None, metered_market=None), load_or_create_key(w.tmp / "buyer")).market()
+    chain = Chain(w.rpc, replace(w.deployment, metered=None, metered_market=None, staged=None, staged_market=None, staged_disputes=None), load_or_create_key(w.tmp / "buyer")).market()
     requests = Requests(chain, w.tmp / "buyer")
     assert requests.streams() == {"offered": False, "orders": [], "used": None}
     assert FeeIndex(chain).view()["books_agree"]

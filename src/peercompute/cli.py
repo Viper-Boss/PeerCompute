@@ -227,8 +227,8 @@ def provider_run(
         stop.set()
         for thread in threads:
             thread.join()
-        if service.streams:
-            service.streams.wait(settings.offer.inference_timeout)
+        for kind in service.by_use:
+            kind.wait(settings.offer.inference_timeout)
         if machines:
             service.fleet.close()
             machines.close()
@@ -830,7 +830,7 @@ def upgrade_run(home: Folder, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT)
 @upgrade_cli.command("rollback")
 def upgrade_rollback(
     home: Folder, out: Annotated[Path, typer.Argument(help="Where to write the deployment file for the earlier version.")],
-    format: Annotated[int, typer.Option(help="Format of that file: 3 for 709e59c, 4 for af4d387, see the documentation.")] = 4,
+    format: Annotated[int, typer.Option(help="Format of that file: 3 for 709e59c, 4 for af4d387, 5 for ca8bd23, see the documentation.")] = 4,
     rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT,
 ):
     """Get the folder ready for an earlier version. Keeps every order; refused while one is open that it cannot finish."""
@@ -851,7 +851,7 @@ def upgrade_forget(home: Folder, rpc: Rpc = RPC, deployment: Deployed = DEPLOYME
 
 @upgrade_cli.command("deployment")
 def upgrade_deployment(
-    out: Path, format: Annotated[int, typer.Option(help="3 for 709e59c, 4 for af4d387, see the documentation.")] = 4,
+    out: Path, format: Annotated[int, typer.Option(help="3 for 709e59c, 4 for af4d387, 5 for ca8bd23, see the documentation.")] = 4,
     deployment: Deployed = DEPLOYMENT,
 ):
     """Write the contract addresses for a program of an earlier version, which refuses fields it does not know."""
@@ -889,6 +889,10 @@ def _evidence(files: list[Path] | None, verifiers: Path | None) -> list[metering
     return [metering.Evidence.load(path) for path in files or ()]
 
 
+def _reviewers(verifiers: Path | None) -> list[str]:
+    return worldid.Trust.load(verifiers).reviewers if verifiers else []
+
+
 def _checked(chain: MarketChain, verifiers: Path | None) -> dict[str, worldid.Certification]:
     if verifiers is None or not chain.deployment.node_market:
         return {}
@@ -918,7 +922,7 @@ def market_node(node: str, verifiers: Verifiers = None, rpc: Rpc = RPC, deployme
     versions = nodes.read_nodes(chain).get(node)
     if versions is None:
         raise BuyerError("no such node")
-    checked, record = _checked(chain, verifiers).get(node), comparison.History(chain, chain.height())
+    checked, record = _checked(chain, verifiers).get(node), comparison.History(chain, chain.height(), _reviewers(verifiers))
     typer.echo(_plain_json({
         "node": node, "seller": versions[0].seller, "operator_check": checked.view() if checked else NOT_CHECKED,
         "configurations": [
@@ -1099,7 +1103,7 @@ def market_list(
     files, chain = _evidence(evidence, verifiers), _market(rpc, deployment)
     entries, replaced = trading.read_board(chain)
     checked, block = _checked(chain, verifiers), chain.height()
-    valid, record = _valid(checked), comparison.History(chain, block)
+    valid, record = _valid(checked), comparison.History(chain, block, _reviewers(verifiers))
     bound = chain.node_market() if chain.deployment.node_market else None
     capacity = comparison.Capacity(bound, block, record.time, files=files,
                                    trust=worldid.Trust.load(verifiers) if verifiers else None)
@@ -1271,7 +1275,7 @@ def market_quote(listing: str, verifiers: Verifiers = None, rpc: Rpc = RPC, depl
         "pricing": trading.price_view(entry),
         "estimate": trading.costs(chain, entry.price) if entry.price else None, "terms": entry.listing.terms.model_dump(),
         "deliver_within_s": entry.listing.delivery_window, "review_within_s": entry.listing.review_window,
-        **_trust_view(entry, _checked(chain, verifiers), comparison.History(chain, chain.height()), known),
+        **_trust_view(entry, _checked(chain, verifiers), comparison.History(chain, chain.height(), _reviewers(verifiers)), known),
         "notice": FOUND_ONLY,
         "buy_with": f"market buy {entry.ref} --revision {entry.revision} --max-spend {entry.price}" if entry.price else None,
     }))

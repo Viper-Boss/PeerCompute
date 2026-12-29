@@ -102,6 +102,10 @@ def _complete(w3, old: Deployment | None, maintenance: str, deployer: str | None
         keep("disputes", "PeerComputeDisputes", [escrow, market, node_market]),
         keep("metered", "PeerComputeMetered", token, MAX_ORDER, "0x" + 40 * "0"),
         keep("metered_market", "PeerComputeMetered", token, MAX_ORDER, maintenance),
+        *(staged := [keep("staged", "PeerComputeStaged", token, MAX_ORDER, "0x" + 40 * "0"),
+                     keep("staged_market", "PeerComputeStaged", token, MAX_ORDER, maintenance)]),
+        # A register knows its contracts for good, so these have one of their own.
+        keep("staged_disputes", "PeerComputeDisputes", staged),
     )
 
 

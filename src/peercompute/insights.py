@@ -103,10 +103,12 @@ def volume_bucket(trades, start, now):
     return {"settled": len(rows), "volume": sum(r.gross for r in rows)}
 
 
-def snapshot(chain, block):
+def snapshot(chain, block, corrected=frozenset(), nodes=None):
     """Replay a single escrow at one pinned block. Rebuild from source on every invocation.
     Buyer addresses stay in memory for contribution caps. Orders for a node are listed under the seller and
     under the node that the contract recorded when they were paid; others only under the seller.
+    Orders paid by use name their node themselves: it counts if it belongs to the seller, who is `nodes[node]`.
+    corrected: rejections that are over. They stay among the events, marked as such, and are no trade any more.
     """
     from .protocol import CHAIN_ID, STATES, fee_on
 
@@ -128,6 +130,7 @@ def snapshot(chain, block):
     funds = logs(esc.events.Funded)
     payouts = logs(esc.events.FeePaid) if chain.fee_bps else {}
     bound = logs(esc.events.Bound) if chain.bound else None
+    placed = logs(esc.events.Placed) if nodes is not None else None
     if bound is not None and any(
         k not in bound or bound[k]["transactionHash"] != f["transactionHash"] for k, f in funds.items()
     ):
@@ -140,7 +143,9 @@ def snapshot(chain, block):
         seller, amount = f["seller"], f["amount"]
         state = STATES[a["state"]]
         gross = {"Settled": amount, "Refunded": 0, "Rejected": amount // 2}.get(state)
-        if gross is None or amount - gross != a["toBuyer"]:
+        if placed is not None and state in ("Settled", "Rejected"):  # what was used, which the contract worked out
+            gross = amount - a["toBuyer"]
+        if gross is None or gross < 0 or amount - gross != a["toBuyer"]:
             raise ValueError("invalid outcome")
         fee = fee_on(gross, chain.fee_bps)
         if gross - fee != a["toSeller"]:
@@ -159,8 +164,13 @@ def snapshot(chain, block):
         if number not in dates:
             dates[number] = w3.eth.get_block(number)["timestamp"]
         order_id = f"{CHAIN_ID}/{esc.address}/{key.hex()}"
-        for owner in (seller, *(("0x" + bytes(bound[key]["args"]["node"]).hex(),) if bound else ())):
-            groups[owner].append(Trade(order_id, f["buyer"], state, amount, dates[number]))
+        node = "0x" + bytes((bound or placed)[key]["args"]["node"]).hex() if bound or placed else None
+        worth = max(1, gross) if placed is not None and state != "Refunded" else amount
+        for owner in (seller, *((node,) if bound or placed and nodes.get(node) == seller else ())):
+            if state == "Rejected" and "0x" + key.hex() in corrected:
+                history[owner].append((number, e["logIndex"], "Corrected"))
+                continue
+            groups[owner].append(Trade(order_id, f["buyer"], state, worth, dates[number]))
             if state != "Settled":
                 history[owner].append((number, e["logIndex"], state))
     if payouts:

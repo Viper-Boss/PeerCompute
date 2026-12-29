@@ -13,6 +13,7 @@ import argparse
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from dataclasses import fields, replace
@@ -40,6 +41,7 @@ class InteropRun(Run):
         done = subprocess.run(["node", str(CLIENT), command], input=json.dumps(options), cwd=self.nodes["client"], env=self.env,
                               capture_output=True, encoding="utf-8", timeout=self.left("client"))
         if done.returncode != code:
+            print("client:", done.stderr.strip()[-200:], file=sys.stderr)  # its own words, not for the report
             raise Failed("wrong exit code", "client", exit_code=done.returncode, expected=code)
         return done.stderr if code else json.loads(done.stdout)
 
