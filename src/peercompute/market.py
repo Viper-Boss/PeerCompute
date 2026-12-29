@@ -429,7 +429,7 @@ def ledgers(chain: MarketChain, order_id: str | None = None, party: str | None =
         "whole_market": {
             "orders": dict(sum((Counter(v["whole_market"]["orders"]) for v in views), Counter())),
             **{key: sum(v["whole_market"][key] for v in views)
-               for key in ("locked", "maintenance_fees_booked", "held_by_contract")},
+               for key in ("locked", "maintenance_fees_booked", "kept_after_failed_payments", "held_by_contract")},
             "balance_of_maintenance_address": whole["balance_of_maintenance_address"],
         },
         "books_agree": all(v["books_agree"] for v in views),
@@ -441,7 +441,7 @@ def ledger(chain: MarketChain, order_id: str | None = None, party: str | None = 
     """Estimated, locked and booked amounts are kept apart: only what a finished order paid out is booked."""
     for _ in range(10):  # until nothing happened between the events and the balances
         books = read_books(chain, chain.height())
-        locked, held = chain.balance(chain.deployment.escrow), chain.balance(chain.maintenance)
+        locked, held, kept = chain.balance(chain.deployment.escrow), chain.balance(chain.maintenance), chain.owed()
         if read_books(chain, chain.height()) == books:
             break
     else:
@@ -476,10 +476,11 @@ def ledger(chain: MarketChain, order_id: str | None = None, party: str | None = 
             "orders": dict(Counter(order.state for order in books.values())),
             "locked": open_amount,
             "maintenance_fees_booked": fees,
+            "kept_after_failed_payments": kept,
             "held_by_contract": locked,
             "balance_of_maintenance_address": held,
         },
         # More than expected is possible: anyone can send tokens to an address, and its owner may spend them.
-        "books_agree": not wrong and locked >= open_amount,
+        "books_agree": not wrong and locked >= open_amount + kept,
         "orders_that_do_not_add_up": wrong,
     }

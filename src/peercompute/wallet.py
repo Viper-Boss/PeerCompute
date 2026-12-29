@@ -51,7 +51,7 @@ class WalletError(NotSigned):
 class Meaning:
     """What a transaction does, from its own fields. Amounts in base units, gas in wei of the test coin."""
 
-    action: str  # approve, fund, confirm, reject, claim, refund, dispute or note
+    action: str  # approve, fund, confirm, reject, claim, refund, dispute, withdraw or note
     contract: str  # field of the deployment file: the one that gets the call, or may take the money of an approval
     escrow: str
     sender: str
@@ -76,13 +76,15 @@ class Meaning:
 def build(chain: Chain, action: str, *args) -> dict:
     """An unsigned transaction of this account with every field, checked by reading it again.
 
-    approve(amount) · fund(offer) · confirm, reject, claim, refund(order id) · dispute(order id, input, output)
+    approve(amount) · fund(offer) · confirm, reject, claim, refund(order id) · dispute(order id, input, output) · withdraw()
     """
     escrow = chain.escrow.functions
     if action == "approve":
         call = chain.token.functions.approve(chain.deployment.escrow, usdc.whole(args[0]))
     elif action == "fund":
         call = chain.funding(args[0])
+    elif action == "withdraw":
+        call = chain.collecting(chain.account.address)
     elif action in ENDS:
         call = escrow[action](*args)
     else:
@@ -154,6 +156,10 @@ def read(tx: dict, deployment: Deployment) -> Meaning:
         amount = quote.amount if kind is Quote else most_charge(quote)
         return Meaning("fund", field, to, coin=quote.token, amount=amount, order_id=digest(quote, to), seller=quote.seller,
                        fee_bps=fee_bps, most_fee=fee_on(amount, fee_bps), **common)
+    if function == "withdraw":
+        if values["account"] != sender:
+            raise WalletError("the transaction collects for another account")
+        return Meaning("withdraw", field, to, **common)
     if function not in ENDS:
         raise WalletError("the transaction calls something this wallet does not know")
     counted = (values["inputUnits"], values["outputUnits"]) if function == "dispute" else None

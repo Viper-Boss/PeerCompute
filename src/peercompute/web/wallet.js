@@ -59,6 +59,26 @@ function walletStep(root, {plan, onSigned, onCancelled, onChange, renewed}) {
 }
 const coins = (units, p) => money(units) + " " + p.coin.symbol;
 
+// Money that came back while the coin refused the payment. The contract keeps it for this account until somebody asks for it.
+(() => {
+  let shown = null;
+  const look = async () => {
+    try {
+      const {owed} = await api("owed"), sum = String(owed.reduce((all, o) => all + BigInt(o.amount), 0n));
+      if (shown) { shown.remove(); shown = null; }
+      if (owed.length) {
+        shown = el("section", "stack", null, null);
+        shown.id = "owed";
+        note(shown, "有 " + money(sum) + " simUSDC 没能转给你（可能当时币被暂停，或账户被冻结）。款项由合约替你留着，只能转到你的账户。", "amber");
+        button(el("div", "row", null, shown), "领取待领款项", "do", async () => { await api("owed/collect", {}); toast("已领取。"); await Promise.all([look(), loadState()]); }).id = "owed-collect";
+        $("orders").before(shown);
+      }
+    } catch { /* an earlier version, or no answer just now */ }
+  };
+  look();
+  setInterval(() => { if (!document.hidden) look(); }, 15000);
+})();
+
 // Shows whatever the wallet asks, wherever the page is at that moment.
 (() => {
   let box = null, drawn = "", timer, last = {};

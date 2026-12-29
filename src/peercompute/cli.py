@@ -17,7 +17,7 @@ import uvicorn
 from requests import RequestException
 from web3.exceptions import Web3Exception
 
-from . import adaptive, comparison, compat, devchain, disputes, failover, idle, metering, negotiation, nodes, sampling, selection, upgrade, usdc, webui, worldid
+from . import adaptive, comparison, compat, devchain, disputes, failover, idle, metering, negotiation, nodes, sampling, selection, settlement, upgrade, usdc, webui, worldid
 from . import review as reviewing
 from . import market as trading
 from .advice import advise, as_text, deadline_view, deadlines, moment, passed
@@ -1547,6 +1547,29 @@ def market_ledger(
     typer.echo(_plain_json(view))
     if not view["books_agree"]:
         raise typer.Exit(1)
+
+
+@market.command("settlement")
+def market_settlement(rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
+    """Every order in every contract against the simulated coins that really moved. Only reads. Exit code 1 if something
+    does not add up."""
+    view = settlement.check(_market(rpc, deployment))
+    typer.echo(_plain_json(view))
+    if not view["agrees"]:
+        raise typer.Exit(1)
+
+
+@market.command("collect")
+def market_collect(
+    account: Annotated[str | None, typer.Option(help="For this address instead of your own. The money always goes to its owner.")] = None,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME,
+):
+    """Have payments sent that failed when an order ended, for example because the coin was paused. Costs only gas."""
+    from web3 import Web3
+
+    if account and not Web3.is_address(account):
+        raise BuyerError("that is no address")
+    show({"collected": settlement.collect(_market(rpc, deployment, home, key=True), account and Web3.to_checksum_address(account))})
 
 
 # -- appeals ----------------------------------------------------------------------------------------

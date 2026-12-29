@@ -127,8 +127,8 @@ PHRASES = (
     ("BelowConfirmed", "confirmed", "已经确认收到的部分不能再争议。"), ("NotLess", "same_count", "双方计数相同，不需要按本机计数结算。"),
     ("TooLate", "too_late", "已超过期限，不能再这样操作。"), ("TooEarly", "too_early", "还没到允许操作的时间。"),
     ("InsufficientBalance", "insufficient_balance", "测试币余额不足。"),
-    ("account is blacklisted", "coin_blocked", "这个账户被模拟 USDC 的发行方冻结，不能转账。没有付款。"),
-    ("Pausable: paused", "coin_paused", "模拟 USDC 的发行方已暂停转账。没有付款，请稍后再试。"),
+    ("account is blacklisted", "coin_blocked", "有账户被模拟 USDC 的发行方冻结，这次转账没有发生，没有扣款。"),
+    ("Pausable: paused", "coin_paused", "模拟 USDC 的发行方已暂停转账。没有扣款，请稍后再试。"),
     ("was exchanged since", "other_chain", "测试链已经换过，与启动时核对的不是同一条。没有发送交易，请重新启动本程序。"),
     ("insufficient funds", "no_gas", "测试 ETH 不足，无法支付手续费。请先用 dev faucet 领取。"),
 )
