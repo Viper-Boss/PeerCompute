@@ -3,8 +3,10 @@
 Rebuilt from the chain and the files the buyer trusts, each time. It never says that somebody cheated:
 
 * without a history the score is a neutral starting value, not praise;
+* one customer is one voice, however many orders it makes, and one to whom the seller itself is linked raises no score
+  (counterparties.py). What the earlier rule would say stands next to it;
 * trades in both directions, or mostly with one address, and a rejection, which one side decides alone, are reasons
-  to look closer. Linked trades change no score, a rejection counts in the delivery record, and neither proves fraud;
+  to look closer. A rejection counts in the delivery record, and neither proves fraud;
 * independent measurements can lower the score further, and a meter that was wrong can take its statement back. What it had said
   stays in the record.
 
@@ -16,7 +18,8 @@ from collections import Counter
 from . import comparison, disputes, metering
 from . import market as trading
 from .evidence import HOUR, WEEK, trade_signals
-from .insights import evaluate, rating
+from .counterparties import VERDICTS
+from .insights import RULE, evaluate, rating
 from .metering import OBJECTIONS
 from .protocol import ProtocolError, digest, require_signer
 
@@ -32,6 +35,28 @@ def span(n: int, steps=HOW_MANY) -> str:
 
 def _sample(trades) -> dict:
     return {"orders": span(len(trades)), "buyer_addresses": span(len({t.buyer for t in trades}), HOW_MANY_BUYERS)}
+
+
+def _counting(history, entry, trades, now: int, certified: bool, factor: float) -> dict:
+    """How much the customers behind a score weigh. Everybody can check it with the chain; no address is named."""
+    credit = evaluate(trades, (), now, verified=certified)
+    owner, linked = {t.buyer for t in history.trades[entry.node or entry.seller]}, history.links.of(entry.seller)
+    here = {b: why for b, why in linked.items() if b in owner}
+    verdicts = {b: history.links.verdict(entry.seller, b) for b in here}
+    weight = credit["history"]
+    return {
+        "rule": RULE, "earlier_rule": {"rule": 1, "score": round(evaluate(trades, (), now, verified=certified, rule=1)["score"] * factor, 1)},
+        "range": [round(n * factor, 1) for n in credit["range"]], "independent_customers": span(
+            len({t.buyer for t in trades if not t.linked}), HOW_MANY_BUYERS),
+        "confidence": "none" if not weight else "low" if weight < 10 else "medium" if weight < 40 else "high",
+        "linked": {
+            "customers": span(len(here), HOW_MANY_BUYERS), "orders": span(sum(t.buyer in here for t in trades)),
+            "reasons": sorted({why for found in here.values() for why in found}), "proof": "none: this can be perfectly honest",
+            "effect_on_score": "their orders do not raise it, their rejections count",
+            "reviewed": {name: span(n, HOW_MANY_BUYERS) for name in VERDICTS if (n := sum(v == name for v in verdicts.values()))},
+            "statements": sorted(({"at": s.issuedAt, "independent": bool(s.independent)}
+                                  for b in here for s in history.links.record(entry.seller, b)), key=lambda s: (s["at"], s["independent"]))},
+    }
 
 
 def _disputed(chain, trades, now: int, block: int, trust) -> dict | None:
@@ -71,7 +96,7 @@ def review(chain, ref: str, *, trust=None, evidence=(), certified: bool | None =
     """One listing at one block. `certified` saves looking it up again."""
     block = chain.height()
     entry = trading.find(trading.read_board(chain, block=block)[0], ref)
-    history = comparison.History(chain, block, trust.reviewers if trust else ())
+    history = comparison.History(chain, block, trust.reviewers if trust else (), evidence)
     now, bound = history.time, chain.node_market() if chain.deployment.node_market else None
     capacity = comparison.Capacity(bound, block, now, files=evidence, trust=trust)
     first = comparison.Capacity(bound, block, now, files=evidence, trust=trust, corrected=False)
@@ -106,6 +131,8 @@ def review(chain, ref: str, *, trust=None, evidence=(), certified: bool | None =
     elif evaluate(trades, (), now)["sparse"]:
         findings.append("little_history")
     findings += [name for name in ("concentrated", "reciprocal") if signal[name]]
+    if any(t.linked for t in trades):
+        findings.append("linked")
     if states["Rejected"]:
         findings.append("rejections")
     if after < 1:
@@ -127,9 +154,10 @@ def review(chain, ref: str, *, trust=None, evidence=(), certified: bool | None =
         "listing": entry.ref, "scope": "node" if node else "seller", "block": block, "as_of": now,
         "findings": findings,
         "fraud": "never decided here", "effect_of_findings": "rejections and refunds count in the delivery record; independent measurements can lower the score;"
-                              " linked trades change nothing",
+                              " customers linked to the seller do not raise it",
         "score": {"now": round(raw * after, 1), "steps": steps, "neutral_start": NEUTRAL,
                   "meaning": "a neutral starting value, not a good record" if not trades else "from finished orders"},
+        "counting": _counting(history, entry, trades, now, certified, after),
         "history": {**_sample(trades), "period": {"from": "the first order", "to": now}, "refunded": states["Refunded"],
                     "enough": bool(trades) and "little_history" not in findings},
         "rejections": {

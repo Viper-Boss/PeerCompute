@@ -16,12 +16,15 @@ const REFUSED = {expired:"过期", "older than known":"比已知的旧", "bad si
   "does not fit together":"内容不符", "another market":"属于别的市场", "no room":"超出容量", unreadable:"无法识别"};
 const AHEAD = {certified:"有有效的自愿认证", measured:"有实测时延", score:"评分更高", price:"价格更低", tie:"条件相同，按固定顺序排列"};
 const FINDINGS = {no_history:"没有成交记录，47.5 是中性起始分，不是好评", little_history:"成交太少，评分还不可靠",
+  linked:"有买家与卖家反向买卖过，或收过卖家的转账。这些成交不加分，但不代表作弊",
   concentrated:"近一周成交集中在一个地址，值得复核", reciprocal:"近一周与多个地址互相买卖，值得复核",
   rejections:"有拒收记录。拒收由买家单方面决定，不能证明卖家有错", above_capacity:"独立计量显示产出多次超过保守产能，评分已下调",
   contradicted:"有计量声明互相矛盾，矛盾的小时不计入", corrected:"计量方更正过自己的声明，评分已重算", rejection_corrected:"有按量订单的拒收已经更正，不再计入评分，记录仍保留"};
 const REASONS = {"wrong benchmark":"基准速度用错", "output counted twice":"重复计量", "cached output counted":"误计缓存结果",
   "wrong pool":"设备池认错", "other mistake":"其他错误", "the measurement is wrong":"认为计量有误",
   "other hardware or pool":"认为硬件或设备池不符", "the answer was as agreed":"认为已按约定交付", other:"其他"};
+const LINKED = {"bought from this customer":"卖家也向对方买过", "sent this customer coins":"卖家给对方转过测试币"};
+const VERDICT = {independent:"已更正，恢复加分", "not independent":"维持不加分", "reviewers disagree":"复核意见不一，不恢复"};
 let asking = 0;
 async function loadMarket(fresh = true) {
   const limitText = $("f-budget").value.trim(), waitText = $("f-wait").value.trim(), limit = limitText ? units(limitText) : null;
@@ -115,7 +118,7 @@ function showMarket() {
     pairs(card, [
       ["卖家", r.name + " · " + brief(r.seller), "said"],
       ["价格来源", priceSource(r.pricing) + "，区块 " + from.price.block],
-      ["评分", r.risk.factor < 1 ? r.score.toFixed(1) + " / 100，按独立计量下调" + (r.new ? "，暂无成交" : "") : r.new ? "暂无成交，不是好评" : r.score.toFixed(1) + " / 100，按链上记录"],
+      ["评分", r.risk.factor < 1 ? r.score.toFixed(1) + " / 100，按独立计量下调" + (r.new ? "，暂无成交" : "") : r.new ? "暂无成交，不是好评" : r.score.toFixed(1) + " / 100，按链上记录" + (r.range ? "，大致在 " + r.range.map(n => Math.round(n)).join("–") : "")],
       ["卖家身份", !r.verified ? "无认证（自愿项）" : r.identity_mode === "verified" ? "World ID 已验证" : "模拟认证"],
       ["预计耗时", timeSource(r.pick.time)],
       ["产能计量", capacitySource(from.capacity)],
@@ -179,7 +182,7 @@ function showSegments() {
 const day = unix => new Date(unix * 1000).toLocaleString("zh-CN", {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false});
 const between = p => (typeof p.from === "number" ? day(p.from) : "第一单") + " 至 " + day(p.to);
 function explainScore(root, v) {
-  const box = el("div", "why stack", null, root), h = v.history, l = v.linked_trades, c = v.capacity, r = v.rejections;
+  const box = el("div", "why stack", null, root), h = v.history, l = v.linked_trades, c = v.capacity, r = v.rejections, k = v.counting, x = k.linked;
   el("h3", "", "评分怎么来的", box);
   const names = {history: h.orders === "0" ? "中性起始分（没有成交）" : "按链上成交", "certified operator": "加上有效的自愿认证",
     "first measurements": "按最初的独立计量", "after corrections": "计量更正后"};
@@ -187,10 +190,16 @@ function explainScore(root, v) {
   for (const f of v.findings) note(box, FINDINGS[f], ["corrected"].includes(f) ? "green" : ["no_history", "little_history"].includes(f) ? "" : "amber");
   const s = c.statements;
   pairs(box, [
+    ["计分规则", "第 " + k.rule + " 版：每个买家最多算 2 单"],
+    ["按旧规则", h.orders === "0" ? null : k.earlier_rule.score.toFixed(1) + " 分（第 1 版，仅供对照）"],
+    ["独立买家", h.orders === "0" ? null : k.independent_customers + " 个，可信度" + {none: "：无", low: "低", medium: "中", high: "高"}[k.confidence]],
+    ["大致范围", h.orders === "0" ? null : k.range.map(n => n.toFixed(1)).join(" 至 ")],
+    ["关联买家", x.customers === "0" ? null : x.customers + " 个，" + x.orders + " 单：" + x.reasons.map(w => LINKED[w]).join("，")],
+    ["关联复核", x.statements.length ? x.statements.map(t => day(t.at) + (t.independent ? " 认为独立" : " 认为不独立")).join("；") + "。" + Object.entries(x.reviewed).map(([w, n]) => VERDICT[w] + " " + n + " 个").join("，") : null],
     ["成交样本", h.orders + " 单，买家地址 " + h.buyer_addresses + " 个"],
     ["样本时段", h.orders === "0" ? "没有成交" : between(h.period)],
-    ["关联交易", l.status === "insufficient" ? "样本不足，不作判断" : l.in_both_directions || l.mostly_one_address ? "有值得复核的迹象，不影响评分" : "未见异常"],
-    ["关联时段", between(l.period) + "，" + l.orders + " 单"],
+    ["近一周迹象", l.status === "insufficient" ? "样本不足，不作判断" : l.in_both_directions || l.mostly_one_address ? "有值得复核的迹象，本身不影响评分" : "未见异常"],
+    ["迹象时段", between(l.period) + "，" + l.orders + " 单"],
     ["拒收", r.count + " 次" + (r.count ? "；不计拒收时为 " + r.score_if_not_counted.toFixed(1) + " 分" : "")],
     ["已更正的拒收", r.corrected.count ? r.corrected.count + " 次按量订单，不再扣分，记录保留（区块 " + r.corrected.events.map(e => e.block).join("、") + "）" : null],
     ["争议登记", r.count && r.disputes ? Object.entries(r.disputes.states).map(([k, n]) => STATUS[k][0] + " " + n).join("，") : null],
@@ -206,7 +215,7 @@ function explainScore(root, v) {
     + found.map(x => day(x.hour)).join("、") + " 起）。原因：" + reason + "。原声明仍保留。", "green");
   for (const [words, found] of groups(v.objections, x => REASONS[x.reason] + "。" + (x.outcome.startsWith("open") ? "已登记，未裁决" : "计量方已撤回该声明")))
     note(box, "卖家异议 " + found.length + " 项：" + words + "。正文不公开，摘要 " + found.map(x => brief(x.text_digest)).join("、") + "。");
-  el("p", "small dim", "这里只提示值得复核的地方，不认定欺诈。拒收和退款计入交付记录，独立计量异常会下调评分，关联交易和卖家自报不影响评分。这些都不能直接证明作弊。", box);
+  el("p", "small dim", "这里只提示值得复核的地方，不认定欺诈。拒收和退款计入交付记录，独立计量异常会下调评分，关联买家的成交不加分，卖家自报不影响评分。这些都不能直接证明作弊。", box);
 }
 
 // -- another seller, after the first order has ended ------------------------------------------------

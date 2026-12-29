@@ -14,10 +14,11 @@ from typing import Annotated
 import httpx
 import typer
 import uvicorn
+from eth_utils import is_address, to_checksum_address
 from requests import RequestException
 from web3.exceptions import Web3Exception
 
-from . import adaptive, comparison, compat, devchain, disputes, failover, idle, metering, negotiation, nodes, sampling, selection, upgrade, webui, worldid
+from . import adaptive, comparison, compat, counterparties, devchain, disputes, failover, idle, metering, negotiation, nodes, sampling, selection, upgrade, webui, worldid
 from . import review as reviewing
 from . import market as trading
 from .advice import advise, as_text, deadline_view, deadlines, moment, passed
@@ -1104,7 +1105,7 @@ def market_list(
     files, chain = _evidence(evidence, verifiers), _market(rpc, deployment)
     entries, replaced = trading.read_board(chain)
     checked, block = _checked(chain, verifiers), chain.height()
-    valid, record = _valid(checked), comparison.History(chain, block, _reviewers(verifiers))
+    valid, record = _valid(checked), comparison.History(chain, block, _reviewers(verifiers), files)
     bound = chain.node_market() if chain.deployment.node_market else None
     capacity = comparison.Capacity(bound, block, record.time, files=files,
                                    trust=worldid.Trust.load(verifiers) if verifiers else None)
@@ -1192,10 +1193,28 @@ def market_object(
                          text=salted_digest(salt, text), issuedAt=now)
         write_private(home / "objections" / f"{said.text}.json", json.dumps({"about": what, "salt": salt, "text": text}))
         made.append(metering.SignedObjection(objection=said, signature=sign(said, chain.deployment.market, account)))
+    independence = tuple(i for f in files for i in f.independence)
     _write_new(out, metering.Evidence(
-        version=2, hours=tuple(h for f in files for h in f.hours), corrections=tuple(c for f in files for c in f.corrections),
+        version=3 if independence else 2, independence=independence, hours=tuple(h for f in files for h in f.hours), corrections=tuple(c for f in files for c in f.corrections),
         objections=(*(o for f in files for o in f.objections), *made)))
     typer.echo(f"{len(made)} objections. Your text and its salt stay in {home / 'objections'}")
+
+
+@market.command("independent")
+def market_independent(
+    seller: str, customer: str, out: Annotated[Path, typer.Option(help="New file for buyers who trust you as a reviewer.")],
+    evidence: Annotated[Path | None, typer.Option(help="Take over everything from this file.")] = None,
+    take_back: Annotated[bool, typer.Option("--take-back", help="Say that they are not independent after all.")] = False,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = Path(".peercompute/reviewer"),
+):
+    """As a reviewer: a customer is independent of a seller although the chain shows business the other way round.
+
+    Its orders then raise the score again, for readers who trust your address. The link and all statements stay visible."""
+    if not all(is_address(a) for a in (seller, customer)):
+        raise typer.BadParameter("name two addresses")
+    _write_new(out, counterparties.state(_market(rpc, deployment), load_or_create_key(home), to_checksum_address(seller),
+                                         to_checksum_address(customer), not take_back, evidence and metering.Evidence.load(evidence)))
+    typer.echo("signed; nothing was removed")
 
 
 def _trust_view(entry, checked: dict, record: comparison.History, known: dict,
