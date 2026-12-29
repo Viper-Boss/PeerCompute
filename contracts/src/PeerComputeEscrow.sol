@@ -5,7 +5,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
-import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {Payouts} from "./Payouts.sol";
 
 /// @title Single-order escrow for a buyer and a seller of one inference request.
 /// @notice Test chain only. It does NOT prove which model ran, nor that a delivered result is any good.
@@ -15,7 +15,7 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 ///         Funded    -> Refunded   anyone after `deliverBy`; the seller at any time (e.g. inference failed)
 ///         Delivered -> Settled    buyer confirms, or anyone after `reviewBy`
 ///         Delivered -> Rejected   buyer, until `reviewBy`; the amount is split in half
-contract PeerComputeEscrow is EIP712, ReentrancyGuard {
+contract PeerComputeEscrow is EIP712, Payouts {
     using SafeERC20 for IERC20;
 
     enum State {
@@ -56,7 +56,6 @@ contract PeerComputeEscrow is EIP712, ReentrancyGuard {
     uint64 public constant MIN_WINDOW = 10 seconds;
     uint64 public constant MAX_WINDOW = 7 days;
 
-    IERC20 public immutable token;
     uint256 public immutable maxOrderAmount;
 
     mapping(bytes32 orderId => Order) private _orders;
@@ -71,9 +70,8 @@ contract PeerComputeEscrow is EIP712, ReentrancyGuard {
     error TooEarly(uint64 availableAfter);
     error TooLate(uint64 deadline);
 
-    constructor(IERC20 token_, uint256 maxOrderAmount_) EIP712("PeerCompute", "0.1") {
+    constructor(IERC20 token_, uint256 maxOrderAmount_) EIP712("PeerCompute", "0.1") Payouts(token_) {
         require(block.chainid == 31337, "local test chain only");
-        token = token_;
         maxOrderAmount = maxOrderAmount_;
     }
 
@@ -180,7 +178,7 @@ contract PeerComputeEscrow is EIP712, ReentrancyGuard {
         uint256 toSeller = o.amount - toBuyer;
         o.state = state;
         emit Closed(orderId, state, toBuyer, toSeller);
-        if (toBuyer > 0) token.safeTransfer(o.buyer, toBuyer);
-        if (toSeller > 0) token.safeTransfer(o.seller, toSeller);
+        _payOut(orderId, o.buyer, toBuyer);
+        _payOut(orderId, o.seller, toSeller);
     }
 }

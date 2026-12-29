@@ -5,7 +5,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
-import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {Payouts} from "./Payouts.sol";
 
 /// @title Escrow for one answer that is paid by use, up to a limit both sides signed before.
 /// @notice Test chain only. It counts nothing itself and does NOT prove a count, nor which model ran.
@@ -14,7 +14,7 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 ///         of the answer; more than the limit is refused, so no answer can cost more than what was locked.
 ///         If the buyer counted less, the part both agree on is paid and the rest is split in half.
 ///         Orders with one fixed price are settled by the other contracts, which this one does not touch.
-contract PeerComputeMetered is EIP712, ReentrancyGuard {
+contract PeerComputeMetered is EIP712, Payouts {
     using SafeERC20 for IERC20;
 
     enum State {
@@ -69,7 +69,6 @@ contract PeerComputeMetered is EIP712, ReentrancyGuard {
     uint64 public constant MIN_WINDOW = 10 seconds;
     uint64 public constant MAX_WINDOW = 7 days;
 
-    IERC20 public immutable token;
     uint256 public immutable maxOrderAmount;
     uint256 public immutable FEE_BPS;
     address public immutable maintenance;
@@ -92,10 +91,12 @@ contract PeerComputeMetered is EIP712, ReentrancyGuard {
     error NotLess();
 
     /// @param maintenance_ Gets 1% of what sellers earn. The zero address means direct orders without any fee.
-    constructor(IERC20 token_, uint256 maxOrderAmount_, address maintenance_) EIP712("PeerCompute", "0.1") {
+    constructor(IERC20 token_, uint256 maxOrderAmount_, address maintenance_)
+        EIP712("PeerCompute", "0.1")
+        Payouts(token_)
+    {
         require(block.chainid == 31337, "local test chain only");
         require(maintenance_ != address(this) && maintenance_ != address(token_), "maintenance address");
-        token = token_;
         maxOrderAmount = maxOrderAmount_;
         maintenance = maintenance_;
         FEE_BPS = maintenance_ == address(0) ? 0 : 100;
@@ -220,8 +221,8 @@ contract PeerComputeMetered is EIP712, ReentrancyGuard {
         o.state = state;
         emit Closed(orderId, state, toBuyer, gross - fee);
         if (FEE_BPS > 0 && gross > 0) emit FeePaid(orderId, maintenance, gross, fee);
-        if (toBuyer > 0) token.safeTransfer(o.buyer, toBuyer);
-        if (gross > 0) token.safeTransfer(o.seller, gross - fee);
-        if (fee > 0) token.safeTransfer(maintenance, fee);
+        _payOut(orderId, o.buyer, toBuyer);
+        _payOut(orderId, o.seller, gross - fee);
+        _payOut(orderId, maintenance, fee);
     }
 }
