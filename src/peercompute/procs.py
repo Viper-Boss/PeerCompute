@@ -48,7 +48,15 @@ def kill_tree(process: subprocess.Popen) -> None:
 
 
 def interrupt_on_termination() -> None:
-    """Treat a request to terminate like Ctrl+C, so that every `finally` runs."""
+    """Treat a request to terminate like Ctrl+C, so that every `finally` runs.
+
+    A script starts its background jobs with Ctrl+C ignored. Passing the request on as one would then do nothing at all.
+    """
+    def end(*_):
+        if signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
+            raise KeyboardInterrupt
+        signal.raise_signal(signal.SIGINT)
+
     for name in ("SIGTERM", "SIGBREAK"):
         if hasattr(signal, name):
-            signal.signal(getattr(signal, name), lambda *_: signal.raise_signal(signal.SIGINT))
+            signal.signal(getattr(signal, name), end)
