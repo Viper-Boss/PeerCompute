@@ -100,6 +100,8 @@ PHRASES = (
     ("half of a character", "bad_text", "问题里有不完整的字符，请检查后重新输入。没有付款。"),
     ("budget is below the price", "budget_too_small", "“花到多少就停”低于问题加第一段的价格，无法保证不超支。没有付款。"),
     ("budget below the maximum", "no_steps", "这个卖家用旧规则，不能设“花到多少就停”。没有付款。"),
+    ("preview needs", "no_steps", "这个卖家用旧规则，不能先看一段再决定。没有付款。"),
+    ("what the seller announced", "other_terms", "卖家签名的报价和公布的单价或条件不同，没有付款。请重新核对。"),
     ("insufficient balance", "insufficient_balance", "测试币余额不足，没有付款。"),
     ("listing changed", "listing_changed", "卖家刚刚修改了挂牌，没有付款。请重新查看。"),
     ("no common version", "other_version", "双方没有共同支持的版本，没有付款，也没有改用别的计费方式。"),
