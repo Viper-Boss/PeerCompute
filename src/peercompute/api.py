@@ -259,6 +259,14 @@ class Requests:
                 if tariff is None and wish.billing == "metered":
                     trouble = trouble or Problem("not_metered", "这个卖家不提供按量计费。没有付款。", 503)
                     continue
+                if tariff is None and self.buyers and wish.billing == "auto" and wish.max_tokens is None:
+                    trouble = trouble or Problem("fixed_only", "这个卖家只有固定价，而你没有表示接受。没有付款。"
+                                                 "要接受，请写 peercompute.billing = fixed，或用 max_tokens 写明长度。", 409)
+                    continue
+                if tariff and not tariff.step and wish.step == ANY_STEP:
+                    trouble = trouble or Problem("other_rule", "这个卖家只支持旧的按量规则：拒收时最多退一半，不能分段确认。没有付款。"
+                                                 "要接受，请写 peercompute.earlier_rule = true。", 409)
+                    continue
                 asked += 1
                 if tariff:
                     return self._metered(job, wish, entry, info, tariff)
@@ -463,7 +471,9 @@ class Ours(BaseModel):
     max_output_chars: int | None = Field(None, ge=1)
     listing: str | None = Field(None, max_length=200)
     billing: Literal["auto", "metered", "fixed"] = "auto"
-    steps_only: bool = Field(False, description="paid by use only if it is confirmed in steps, never by the earlier rule")
+    # A weaker rule is never taken without a word: the caller has to accept it before anything is paid.
+    earlier_rule: bool = Field(False, description="paid by use also by the earlier rule, without confirmations in steps")
+    steps_only: bool = Field(False, description="never by the earlier rule, whatever else is said")
 
 
 class Chat(BaseModel):
@@ -534,7 +544,7 @@ def api_app(requests: Requests, key: str, port: int, most: int) -> FastAPI:
         if (ours.max_spend or most) > most:
             raise Problem("over_budget", "超过启动时设定的单次上限。没有付款。", 402)
         wish = Wish(wanted.prompt(), wanted.model, ours.max_spend or most, ours.max_spend is not None, ours.max_output_chars, wanted.max_tokens,
-                    round(wanted.temperature * 1000), wanted.seed, ours.listing, ours.billing, ANY_STEP if ours.steps_only else None)
+                    round(wanted.temperature * 1000), wanted.seed, ours.listing, ours.billing, None if ours.earlier_rule and not ours.steps_only else ANY_STEP)
         if not wish.prompt:
             raise Problem("invalid", "问题是空的。", 400)
         job = await asyncio.to_thread(requests.begin, idempotency_key, wish)

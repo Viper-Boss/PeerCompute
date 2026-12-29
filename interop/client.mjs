@@ -7,32 +7,34 @@
 //   node interop/client.mjs vectors                  every expected value of interop/vectors.json, computed anew
 //   node interop/client.mjs trade < options.json     one purchase, see `trade` below
 //
+// Paying by use with confirmations, and going on after a crash: buyer.mjs. Selling: seller.mjs. Both build on this file.
+//
 // Node 22, no packages.
 
 import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const FORMAT = JSON.parse(readFileSync(fileURLToPath(new URL("format.json", import.meta.url)), "utf8"));
+export const FORMAT = JSON.parse(readFileSync(fileURLToPath(new URL("format.json", import.meta.url)), "utf8"));
 
 // -- bytes -------------------------------------------------------------------------------------------
-const hex = (b) => "0x" + Buffer.from(b).toString("hex");
-const bytes = (h) => {
+export const hex = (b) => "0x" + Buffer.from(b).toString("hex");
+export const bytes = (h) => {
   if (!/^0x([0-9a-f]{2})*$/i.test(h)) throw new Error("not hexadecimal");
   return Buffer.from(h.slice(2), "hex");
 };
-const utf8 = (s) => {
+export const utf8 = (s) => {
   if (!s.isWellFormed()) throw new Error("text with half a surrogate pair");
   return Buffer.from(s, "utf8");
 };
 const cat = (...parts) => Buffer.concat(parts);
-const word = (n) => {
+export const word = (n) => {
   n = BigInt(n);
   if (n < 0n) n += 1n << 256n;
   return Buffer.from(n.toString(16).padStart(64, "0"), "hex");
 };
-const number = (b) => BigInt(hex(b) === "0x" ? 0 : hex(b));
-const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+export const number = (b) => BigInt(hex(b) === "0x" ? 0 : hex(b));
+export const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 
 // -- keccak-256 --------------------------------------------------------------------------------------
 const MASK = (1n << 64n) - 1n;
@@ -107,6 +109,10 @@ const times = (k, p) => {
 };
 const addressOfPoint = (p) => hex(keccak(cat(word(p[0]), word(p[1]))).subarray(12));
 export const addressOf = (key) => addressOfPoint(times(number(key), G));
+export const checksummed = (address) => { // EIP-55, as the other program compares addresses as text
+  const plain = address.slice(2).toLowerCase(), sum = hex(keccak(utf8(plain))).slice(2);
+  return "0x" + [...plain].map((c, i) => (parseInt(sum[i], 16) > 7 ? c.toUpperCase() : c)).join("");
+};
 function* nonces(key, digest) { // RFC 6979
   const mac = (k, ...parts) => parts.reduce((h, p) => h.update(p), createHmac("sha256", k)).digest();
   const seed = cat(key, word(number(digest) % N));
@@ -172,7 +178,7 @@ export const digestOf = (name, value, escrow) => {
   if (Object.keys(value).length !== fields.length) throw new Error(`${name}: other fields than agreed`);
   return typed({ ...FORMAT.domain, verifyingContract: escrow }, struct(name, fields, value));
 };
-const need = (name, value, escrow, signature, who) => {
+export const need = (name, value, escrow, signature, who) => {
   if (!same(signer(digestOf(name, value, escrow), signature), who)) throw new Error(`${name} is not signed by the expected account`);
 };
 
@@ -189,14 +195,14 @@ export const termsHash = (terms, binding) => {
 };
 export const saltedDigest = (salt, text) => hex(keccak(cat(bytes(salt), utf8(text))));
 export const units = (text) => [...text].length;
-const UNIT = hex(keccak(utf8(FORMAT.hashes.unit)));
-const charge = (q, input, output) => (BigInt(q.inputPrice) * BigInt(input) + BigInt(q.outputPrice) * BigInt(output)) / BigInt(FORMAT.priced_units);
-const feeOn = (gross) => (gross * BigInt(FORMAT.market_fee_bps)) / 10000n;
+export const UNIT = hex(keccak(utf8(FORMAT.hashes.unit)));
+export const charge = (q, input, output) => (BigInt(q.inputPrice) * BigInt(input) + BigInt(q.outputPrice) * BigInt(output)) / BigInt(FORMAT.priced_units);
+export const feeOn = (gross) => (gross * BigInt(FORMAT.market_fee_bps)) / 10000n;
 
 // -- contracts and transactions ----------------------------------------------------------------------
 const selector = (signature) => keccak(utf8(signature)).subarray(0, 4);
 // Static values, and at most one `bytes` at the end; that is all the calls of the format need.
-const call = (signature, types, values, tail) => {
+export const call = (signature, types, values, tail) => {
   const head = types.map((t, i) => encode(t, values[i]));
   if (tail === undefined) return hex(cat(selector(signature), ...head));
   const data = bytes(tail), filled = cat(data, Buffer.alloc((32 - (data.length % 32)) % 32));
@@ -222,13 +228,13 @@ export const transaction = (key, { nonce, gasPrice, gas, to, value = 0, data }, 
   return hex(rlp([...fields, whole(BigInt(chainId) * 2n + 35n + odd), whole(r), whole(s)]));
 };
 
-class Chain {
+export class Chain {
   constructor(url, key) {
     Object.assign(this, { url, key, me: addressOf(key) });
   }
   async rpc(method, ...params) {
     const said = await (await fetch(this.url, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) })).json();
+      signal: AbortSignal.timeout(30_000), method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) })).json();
     if (said.error) throw new Error("the chain refused: " + String(said.error.message).slice(0, 200));
     return said.result;
   }
@@ -259,37 +265,42 @@ class Chain {
       type === "address" ? hex(raw[i].subarray(12)) : type === "bytes32" ? hex(raw[i]) : name === "state" ? FORMAT.states[Number(number(raw[i]))] : number(raw[i])]));
   }
 }
-const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+export const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
 // -- talking to a seller -----------------------------------------------------------------------------
-async function ask(url, body) {
-  const said = await fetch(url, body === undefined ? { method: "GET" } : {
-    method: "POST", headers: { "content-type": "application/json" }, body: body === null ? undefined : JSON.stringify(body) });
+export async function ask(url, body, seconds = 60) {
+  const said = await fetch(url, { signal: AbortSignal.timeout(1000 * seconds), ...(body === undefined ? { method: "GET" } : {
+    method: "POST", headers: { "content-type": "application/json" }, body: body === null ? undefined : JSON.stringify(body) }) });
   const answer = await said.json();
   if (!said.ok) throw Object.assign(new Error(`the seller refused: ${String(answer.error).slice(0, 60)}`), { code: answer.error });
   return answer;
 }
-const agreed = (info, name) => { // the newest version that both sides know
+export const agreed = (info, name) => { // the newest version that both sides know
   if (info.protocol !== FORMAT.protocol) throw new Error("the seller speaks another protocol");
   const said = info.capabilities ?? { quote: [1], ...(info.reservations && { reservation: [1] }), ...(info.metered && { metered: [1] }) };
+  // A list that does not fit the terms must not lead to another kind of order than the seller has.
+  for (const kind of ["metered", "staged"]) if (Boolean(said[kind]) !== Boolean(info[kind])) throw new Error("the seller's capabilities contradict its terms");
   if (!said[name]) return null;
   const both = said[name].filter((v) => FORMAT.capabilities[name].includes(v));
   if (!both.length) throw new Error(`no common version of ${name}`);
   return Math.max(...both);
 };
-const now = () => Math.floor(Date.now() / 1000);
+export const now = () => Math.floor(Date.now() / 1000);
 
-function checkOffer(offer, { contract, token, buyer, seller, maxSpend, metered }) {
-  const kind = metered ? "MeteredQuote" : "Quote", q = offer.quote;
+const QUOTES = { fixed: ["Quote", FORMAT.protocol], metered: ["MeteredQuote", FORMAT.metered_protocol], staged: ["StagedQuote", FORMAT.staged_protocol] };
+export function checkOffer(offer, { contract, token, buyer, seller, maxSpend, kind }) {
+  const [name, protocol] = QUOTES[kind], q = offer.quote, metered = kind !== "fixed";
   const cap = metered ? charge(q, q.maxInput, q.maxOutput) : BigInt(q.amount);
   for (const [problem, bad] of [
-    ["protocol", offer.protocol !== (metered ? FORMAT.metered_protocol : FORMAT.protocol)],
+    ["protocol", offer.protocol !== protocol],
     ["chain", offer.chain_id !== FORMAT.domain.chainId], ["market contract", !same(offer.escrow, contract)], ["token", !same(q.token, token)],
     ["buyer", !same(q.buyer, buyer)], ["seller", !same(q.seller, seller)], ["terms", termsHash(offer.terms, offer.binding) !== q.termsHash],
     ["time", q.expiresAt <= now() || q.expiresAt > now() + 400], ["price", cap <= 0n || cap > BigInt(maxSpend)], ["unit", metered && q.unit !== UNIT],
+    ["confirmations", kind === "staged" && !(q.step > 0 && q.patience > 0 && q.patience < q.deliveryWindow)],
+    ["node", kind === "staged" && q.node !== (offer.binding?.node ?? "0x" + "0".repeat(64))],
   ]) if (bad) throw new Error(`the offer does not fit: ${problem}`);
-  need(kind, q, contract, offer.signature, seller);
-  return { id: hex(digestOf(kind, q, contract)), cap };
+  need(name, q, contract, offer.signature, seller);
+  return { id: hex(digestOf(name, q, contract)), cap };
 }
 
 /** The answer and its receipt, for this order and this question in this market. */
@@ -303,7 +314,7 @@ export function checkReceipt(kind, { offer, contract, id, request, prompt, outpu
   ]) if (bad) throw new Error(`the receipt does not fit: ${problem}`);
 }
 
-async function fromBoard(chain, { listings, contract, name }) {
+export async function fromBoard(chain, { listings, contract, name }) {
   const board = FORMAT.contracts.listings, topic = hex(keccak(utf8(board.listed)));
   const latest = new Map();
   for (const log of await chain.rpc("eth_getLogs", { address: listings, topics: [topic], fromBlock: "0x0", toBlock: "latest" })) {
@@ -347,7 +358,7 @@ async function trade(o) {
     offer = await ask(url + "/v0/metered/quotes", { request, signature: signed("QuoteRequest", request) });
     if (offer.quote.maxInput !== request.maxInput || offer.quote.maxOutput !== request.maxOutput) throw new Error("the offer does not fit: limits");
   } else offer = await ask(`${url}/v0/quotes/${chain.me}`, null);
-  const { id, cap } = checkOffer(offer, { contract, token: places.token, buyer: chain.me, seller, maxSpend: o.maxSpend, metered: o.metered });
+  const { id, cap } = checkOffer(offer, { contract, token: places.token, buyer: chain.me, seller, maxSpend: o.maxSpend, kind });
   if (o.quoteOnly) return { order: id, paid: false };
   if (!o.metered && agreed(info, "reservation")) {
     const request = { orderId: id, release: 0, issuedAt: now() };
@@ -472,16 +483,18 @@ function vectors() {
   return made;
 }
 
-const [, file, command] = process.argv;
-if (file && fileURLToPath(import.meta.url) === file) {
+/** For each of the programs here: one command, options as JSON on standard input, the answer as JSON on standard output. */
+export async function run(url, commands) {
+  const [, file, command] = process.argv;
+  if (!file || fileURLToPath(url) !== file) return;
   try {
-    const options = () => JSON.parse(readFileSync(0, "utf8"));
-    const done = command === "selftest" ? selftest() : command === "vectors" ? vectors() : command === "trade" ? await trade(options())
-      : command === "check" ? ((o) => (checkReceipt(o.kind, o), { receipt: "fits" }))(options()) : null;
-    if (!done) throw new Error("commands: selftest, vectors, trade, check");
-    console.log(JSON.stringify(done, null, 1));
+    if (!Object.hasOwn(commands, command)) throw new Error("commands: " + Object.keys(commands).join(", "));
+    const done = await commands[command](() => JSON.parse(readFileSync(0, "utf8")));
+    if (done) console.log(JSON.stringify(done, null, 1));
   } catch (error) {
     console.error("error: " + error.message);
     process.exitCode = 1;
   }
 }
+await run(import.meta.url, { selftest, vectors, trade: (options) => trade(options()),
+  check: (options) => ((o) => (checkReceipt(o.kind, o), { receipt: "fits" }))(options()) });
