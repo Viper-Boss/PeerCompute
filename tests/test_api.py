@@ -430,7 +430,7 @@ def test_without_the_contract_only_a_fixed_price(world):
     w = world(metered=None)
     chain = Chain(w.rpc, replace(w.deployment, metered=None, metered_market=None, staged=None, staged_market=None, staged_disputes=None), load_or_create_key(w.tmp / "buyer")).market()
     requests = Requests(chain, w.tmp / "buyer")
-    assert requests.streams() == {"offered": False, "orders": [], "used": None}
+    assert requests.streams() == {"offered": False, "orders": [], "used": None, "gas": None}
     assert FeeIndex(chain).view()["books_agree"]
     requests.close()
 
