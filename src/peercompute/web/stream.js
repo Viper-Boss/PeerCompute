@@ -2,7 +2,7 @@
 // Answers that are read while they are written, and paid by use. Both sides count characters.
 let streamTimer = null, streamSeller = null, streamKey = null, watching = null, gasNow = null, openTexts = new Set();
 const FINISHED = {complete: "已写完", limit: "达到长度上限", stopped: "由你停止", unconfirmed: "等不到确认，提前结束"};
-const unitPrice = m => "每千字符 输入 " + money(m.input_price) + "，输出 " + money(m.output_price) + " mUSD";
+const unitPrice = m => "每千字符 输入 " + money(m.input_price) + "，输出 " + money(m.output_price) + " " + COIN ;
 const highest = (m, asked, most) => (BigInt(m.input_price) * BigInt(asked) + BigInt(m.output_price) * BigInt(most)) / 1000n;
 const letters = text => Array.from(text).length;  // as the contract counts: characters, not halves of them
 const COUNTED = "按字符计费，不是按 token：一个汉字、字母、标点、空格或换行各算一个字符，组合表情可能算几个。最高支出先锁进合约，只按实际用量付款，其余退回。";
@@ -45,7 +45,7 @@ function showStreamForm(sellers) {
   streamSeller = null;
   const most = el("input", "", null, el("label", "", "回答最多（字符）", grid));
   most.inputMode = "numeric"; most.value = "500"; most.id = "s-most";
-  const halt = el("input", "", null, el("label", "", "花到多少就停（mUSD，可不填）", grid));
+  const halt = el("input", "", null, el("label", "", "花到多少就停（" + COIN + "，可不填）", grid));
   halt.inputMode = "decimal"; halt.id = "s-halt"; halt.placeholder = "不填则到最高支出为止";
   const first = el("label", "check", null, box), preview = el("input", "", null, first), offer = el("span", "", null, first);
   preview.type = "checkbox"; preview.id = "s-preview";
@@ -93,7 +93,7 @@ function meters(parent, v) {
   for (const [name, value, hint] of [
     ["首字延迟", quick(v.first_ms), "从开始读取到第一个字"],
     ["速度", v.chars_per_s ?? "—", "字符/秒，" + (v.simulated ? "模拟后端" : "本机实测")],
-    ["已用额度", money(v.cost), "mUSD，最高 " + money(v.cap)],
+    ["已用额度", money(v.cost), COIN + "，最高 " + money(v.cap)],
     ["回答长度", v.counted.output, "字符，上限 " + v.max_output]]) {
     const t = el("div", "panel tile", null, tiles);
     el("small", "dim", name, t); el("div", "big num", value, t); el("small", "dim", hint, t);
@@ -106,7 +106,7 @@ async function watch(key) {
   if (!root.childElementCount) {  // the button stays the same one, so that it can be clicked while words arrive
     const panel = el("div", "panel stack", null, root);
     el("div", "stack", null, panel);
-    const limit = el("div", "row", null, panel), amount = el("input", "", null, el("label", "", "改为花到多少就停（mUSD）", limit));
+    const limit = el("div", "row", null, panel), amount = el("input", "", null, el("label", "", "改为花到多少就停（" + COIN + "）", limit));
     limit.hidden = true; amount.inputMode = "decimal"; amount.id = "s-lower";
     button(limit, "改上限", "plain", async () => {
       const wanted = units(amount.value);

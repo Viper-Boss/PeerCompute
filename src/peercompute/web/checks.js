@@ -23,7 +23,7 @@ function showStaged(root) {
   if (!r) return;
   const p = r.plan, tiles = el("div", "tiles", null, root);
   for (const [name, value, hint] of [
-    ["费用上限", money(r.cost.limit), "mUSD，按假设单价 " + money(r.cost.assumed_price)],
+    ["费用上限", money(r.cost.limit), COIN + "，按假设单价 " + money(r.cost.assumed_price)],
     ["题数", p.stage + "–" + p.most + " 题", "每阶段 " + p.stage + " 题"],
     ["误报目标", "≤ " + percent(p.aims.false_alarms), "包括全部阶段"],
     ["漏报目标", "≤ " + percent(p.aims.misses), "变差多出 " + percent(p.aims.smallest_loss) + " 时"]]) {
@@ -48,7 +48,7 @@ function showStaged(root) {
     for (const [arm, b] of Object.entries(r.blind[name]))
       rows.push([STAGED[name], ARMS[arm], rate(b.false_alarms), rate(b.misses), percent(b.uncertain.rate), b.samples.mean, b.samples.p95, (Number(b.cost.mean) / 1e6).toFixed(2)]);
   table(all, [{name: "情况"}, {name: "方案"}, {name: "误报率", right: true}, {name: "漏报率", right: true}, {name: "不确定", right: true}, {name: "平均题数", right: true}, {name: "95% 以内", right: true}, {name: "平均成本", right: true}], rows);
-  el("p", "dim small", "每种情况盲测 " + r.checks + " 次。比例的分母是全部抽检，不确定的也在内，所以少下结论不会让漏报变好看。成本单位为 mUSD，不含自己运行参考的开销。实际支付 0。", all);
+  el("p", "dim small", "每种情况盲测 " + r.checks + " 次。比例的分母是全部抽检，不确定的也在内，所以少下结论不会让漏报变好看。成本单位为 " + COIN + "，不含自己运行参考的开销。实际支付 0。", all);
 }
 function showChecks() {
   const root = $("checks");
@@ -70,7 +70,7 @@ function showFixed(root) {
     ["校准样例", String(s.calibration), "只用来确定下限"],
     ["盲测样例", String(s.blind), "与校准样例重复 " + s.in_both + " 题"],
     ["每次抽检", s.per_check + " 题", "每种情况抽检 " + s.checks + " 次"],
-    ["一次抽检的成本", money(r.cost.one_check_as_orders), "mUSD，按假设单价 " + money(r.cost.assumed_price)]]) {
+    ["一次抽检的成本", money(r.cost.one_check_as_orders), COIN + "，按假设单价 " + money(r.cost.assumed_price)]]) {
     const t = el("div", "panel tile", null, tiles);
     el("small", "dim", name, t); el("div", "big num", value, t); el("small", "dim", hint, t);
   }
@@ -85,5 +85,5 @@ function showFixed(root) {
     r.one_check_with_signatures.map(x => [SCENARIOS[x.scenario], pill(...FOUND[x.signature]), pill(...FOUND[x.behaviour]), x.evidence.usable + " / " + x.evidence.asked]));
   el("p", "dim small", "每种情况取第一次抽检，未经挑选，单次结果可能漏报或误报。替代和降质的签名同样一致：签名只说明答案由卖家发出，不说明用了什么模型。", one);
   pairs(el("div", "panel stack", null, root), [["固定种子", String(r.seed)], ["与参考一致的下限", percent(r.limits.agree)], ["答对的下限", percent(r.limits.correct)],
-    ["可用答案至少", percent(r.limits.enough)], ["校准耗时", r.seconds.calibration.toFixed(2) + " 秒"], ["盲测耗时", r.seconds.blind.toFixed(2) + " 秒"], ["实际支付", r.cost.really_paid + " mUSD"]]);
+    ["可用答案至少", percent(r.limits.enough)], ["校准耗时", r.seconds.calibration.toFixed(2) + " 秒"], ["盲测耗时", r.seconds.blind.toFixed(2) + " 秒"], ["实际支付", r.cost.really_paid + " " + COIN ]]);
 }

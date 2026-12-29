@@ -21,6 +21,7 @@ from .insights import (
     market_order,
     snapshot,
     volume_bucket,
+    sample,
 )
 from .metered import Tariff
 
@@ -371,6 +372,7 @@ def _row(
         "range": [round(n * credit["risk"]["factor"], 1) for n in credit["range"]],
         "performance": credit["performance"],
         "sparse": credit["sparse"],
+        "sample": sample(trades),  # roughly, as the explanation of the score says it
         "missing": credit["missing"],
         "risk": credit["risk"],
         "parts": [round(100 * p, 1) for p in credit["parts"]],

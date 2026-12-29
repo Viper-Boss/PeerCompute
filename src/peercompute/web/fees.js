@@ -8,7 +8,7 @@ function showWeeks(root, r) {
   top.append(pill("逐块核对完整", "green"));
   const w = r.weeks, least = n => n == null ? "样本不足" : "≥ " + n;
   el("p", "dim small", "只统计已结束的整周（UTC 周一起）。每周少于 " + w.needed.orders + " 单、" + w.needed.buyers + " 个买家或 " + w.needed.sellers + " 个卖家，或某一方占一半以上时不公布。单数按 5 向下取整，金额只保留两位有效数字。", box);
-  if (w.rows.length) table(box, [{name: "周"}, {name: "方式"}, {name: "成交单数", right: true}, {name: "成交量 mUSD", right: true}, {name: "维护费 mUSD", right: true}, {name: "拒收", right: true}, {name: "退款", right: true}, {name: "申诉", right: true}, {name: "更正", right: true}],
+  if (w.rows.length) table(box, [{name: "周"}, {name: "方式"}, {name: "成交单数", right: true}, {name: "成交量（" + COIN + "）", right: true}, {name: "维护费（" + COIN + "）", right: true}, {name: "拒收", right: true}, {name: "退款", right: true}, {name: "申诉", right: true}, {name: "更正", right: true}],
     w.rows.slice(-16).reverse().map(x => [new Date(x.week * 1000).toISOString().slice(0, 10), x.side === "market" ? "市场" : "直连",
       ...(x.withheld ? ["样本不足，不公布", "—", "—", "—", "—", "—", "—"] : [least(x.orders), money(x.volume), money(x.fees), least(x.rejected), least(x.refunded), least(x.appeals), least(x.corrected)])]));
   else note(box, "还没有已结束的整周。");
@@ -27,7 +27,7 @@ async function loadFees() {
     const tile = el("div", "panel tile", null, tiles);
     el("small", "dim", name, tile);
     el("div", "big num", money(value), tile);
-    el("small", "dim", "mUSD · " + hint, tile);
+    el("small", "dim", COIN + " · " + hint, tile);
   }
   if (f.books_agree) note(root, "✓ 账目相符。以上四项口径不同，不能相加。", "green");
   else note(root, "✗ 账目不符，请勿采信这些数字。" + (f.orders_that_do_not_add_up.length ? "有问题的订单：" + f.orders_that_do_not_add_up.map(brief).join("、") : ""), "red");

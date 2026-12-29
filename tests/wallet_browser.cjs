@@ -25,6 +25,7 @@ async function main() {
     };
     const order = async () => {
       await page.getByRole("tab", {name: "找算力"}).click();
+      if (!await page.locator("#f-budget").isVisible()) await page.locator("#f-more").click();  // folded on a phone
       await page.locator("#f-budget").fill("0.3");
       await page.locator(".offer").first().getByRole("button", {name: "获取报价"}).click();
       await page.getByRole("button", {name: "预留名额"}).click();
@@ -40,7 +41,7 @@ async function main() {
     // A no, by the key Escape.
     await order();
     const most = await value("最高支出");
-    assert.match(most, /^[0-9.]+ simUSDC$/);
+    assert.match(most, /^[0-9.]+ 模拟 USDC$/);
     assert.equal(await value("本次授权额度"), most + "，只够这一单");
     assert.match(await value("维护费"), /^最多 .+从卖家收入中扣/);
     assert.match(await value("Gas（另付）"), /^最多 .+ 测试 ETH$/);
@@ -80,8 +81,8 @@ async function main() {
     await box.getByRole("checkbox").check();
     await box.getByRole("button").first().click();
     await wallet.getByText("模拟钱包：确认操作").waitFor({timeout: 15000});
-    assert.match(await value("退给你"), /simUSDC$/);
-    assert.match(await value("卖家净得"), /simUSDC$/);
+    assert.match(await value("退给你"), /模拟 USDC$/);
+    assert.match(await value("卖家净得"), /模拟 USDC$/);
     await fits();
     await picture("wallet-reject");
     await page.locator("#w-yes").click();

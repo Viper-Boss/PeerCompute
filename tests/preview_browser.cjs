@@ -7,6 +7,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const {chromium} = require("playwright");
+const {piece} = require("./browser_help.cjs");
 const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = process.argv[3];
 
 async function main() {
@@ -19,25 +20,25 @@ async function main() {
     const fits = async what => { const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth); assert.ok(over <= 0, what + " is " + over + " px too wide"); };
     const picture = async (part, name) => {
       if (!folder) return;
-      const take = () => part.screenshot({path: path.join(folder, name + "-" + size + ".png")});
+      const take = () => piece(part, path.join(folder, name + "-" + size + ".png"));
       await take().catch(take);  // the page may draw it anew at that very moment
     };
     const value = async (where, name) => where.getByText(name, {exact: true}).first().locator("xpath=following-sibling::*[1]").textContent();
     await page.goto(urls.hall);
-    await page.locator(".offer", {hasText: "0.25 mUSD"}).first().getByRole("button", {name: "流式提问（按量）"}).click();
+    await page.locator('.offer[data-price="0.25"]').first().getByRole("button", {name: "流式提问（按量）"}).click();
     const live = page.locator("#s-live"), dialog = page.locator("dialog"), card = page.locator("#s-list article").first();
     await page.locator("#s-text").fill("示例问题");
     await page.locator("#s-most").fill("600");
-    await page.getByText("先看前 200 字符再决定，最多花 0.0804 mUSD").click();
+    await page.getByText("先看前 200 字符再决定，最多花 0.0804 模拟 USDC").click();
     await page.getByRole("button", {name: "核对并开始"}).click();
-    assert.equal(await value(dialog, "先看一段"), "前 200 字符，不点“继续”最多花 0.0804 mUSD");
+    assert.equal(await value(dialog, "先看一段"), "前 200 字符，不点“继续”最多花 0.0804 模拟 USDC");
     assert.ok(await value(dialog, "验收期") && await value(dialog, "权重摘要（卖家自报）"));
     await fits("agreement " + size);
     await picture(dialog, "preview-agree");
     await dialog.getByRole("checkbox").check();
     await dialog.getByRole("button", {name: "付款并开始"}).click();
     await live.getByText("卖家在等你决定，还剩约").waitFor({timeout: 30000});
-    assert.equal(await value(live, "已确认收到，必须付"), "0 mUSD");
+    assert.equal(await value(live, "已确认收到，必须付"), "0 模拟 USDC");
     await fits("choice " + size);
     await picture(live, "preview-choice");
     if (goesOn) {
@@ -48,7 +49,7 @@ async function main() {
     await live.getByText("已收完").waitFor({timeout: 45000});
     await card.getByText("已交付，待你决定").waitFor();
     assert.equal(await value(card, "结束原因") === "等不到确认，提前结束", !goesOn);
-    if (!goesOn) assert.match(await value(card, "本机计数"), /输出 200 字符，0\.0804 mUSD/);
+    if (!goesOn) assert.match(await value(card, "本机计数"), /输出 200 字符，0\.0804 模拟 USDC/);
     await fits("order " + size);
     await card.getByRole("button", {name: goesOn ? "验收并付款" : "拒收"}).click();
     await dialog.getByRole("checkbox").check();

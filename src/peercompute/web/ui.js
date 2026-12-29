@@ -126,7 +126,10 @@ function ether(wei) {  // test coins of the chain, which pay for transactions
   const n = Number(BigInt(wei)) / 1e18;
   return (n === 0 ? "0" : n < 1e-6 ? "不到 0.000001" : n.toFixed(6).replace(/\.?0+$/, "")) + " 测试 ETH";
 }
-const usd = units => units == null ? "未知" : money(units) + " mUSD";
+// The only place that names the coin on the pages. It is worthless and made on this computer, whatever it stands for.
+const COIN = "模拟 USDC";
+const usd = units => units == null ? "未知" : money(units) + " " + COIN;
+document.querySelectorAll(".coin").forEach(n => { n.textContent = COIN + "，没有真实价值，不是真的 USDC。"; });
 function units(text) {
   const clean = String(text).trim();
   if (!/^\d{1,18}(\.\d{1,6})?$/.test(clean)) return null;
@@ -151,6 +154,10 @@ function figure(value, kinds, more) {
   if (more) node.append(el("small", "dim", more));
   return node;
 }
+// The same in a table, quieter: what the marks mean stands once above it.
+const MARKS = {chain: ["链上", "本机测试链上的记录"], reckoned: ["估算", "按你填的字数算出"], measured: ["实测", "真实后端，本机计时"], simulated: ["模拟", "模拟后端或模拟机器"],
+  seller: ["自报", "卖家自己说的，未核实"], unknown: ["未知", "没有数据，不当作零"]};
+const mark = kind => el("span", "k " + kind, MARKS[kind][0]);
 // Counts on while the page is open, so that an old number does not look new.
 function since(unix, oldAfter) {
   if (unix == null) return pill(...KINDS.unknown);

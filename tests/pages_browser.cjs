@@ -6,6 +6,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const {chromium} = require("playwright");
+const {piece, unfold, whole} = require("./browser_help.cjs");
 const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = process.argv[3];
 
 async function rpc(method, params = []) {
@@ -29,7 +30,7 @@ async function main() {
     assert.ok(wide <= 0, what + " is " + wide + " px too wide");
   }
   async function picture(page, name) {
-    if (folder) await page.screenshot({path: path.join(folder, name + ".png"), fullPage: true});
+    if (folder) await whole(page, path.join(folder, name + ".png"));
   }
   async function agree(page, button) {
     const box = page.locator("dialog"), go = box.getByRole("button", {name: button});
@@ -54,7 +55,7 @@ async function main() {
     await box.getByRole("button", {name: "登记申诉"}).click();
     await cases.getByText("已申诉，待复核").waitFor({timeout: 15000});
     await fits(seller, "cases wide");
-    if (folder) await cases.screenshot({path: path.join(folder, "cases-wide.png")});
+    if (folder) await piece(cases, path.join(folder, "cases-wide.png"));
     await order.getByRole("button", {name: "争议与更正"}).click();
     await order.getByRole("button", {name: "争议与更正"}).click();
     await order.getByRole("button", {name: "登记我的说明"}).click();
@@ -65,7 +66,7 @@ async function main() {
     await fits(page, "dispute narrow");
     if (folder) {
       await page.locator("#toast").waitFor({state: "hidden"});
-      await order.screenshot({path: path.join(folder, "dispute-narrow.png")});
+      await piece(order, path.join(folder, "dispute-narrow.png"));
     }
     await order.getByRole("button", {name: "更正：我拒收错了"}).click();
     await page.locator("dialog textarea").fill("示例更正：当时点错了");
@@ -79,13 +80,14 @@ async function main() {
     await order.getByRole("button", {name: "争议与更正"}).click();
     await page.getByRole("tab", {name: "找算力"}).click();
     await page.locator("#f-budget").fill("0.3");
-    const card = page.locator(".offer", {hasText: "0.25 mUSD"}).first();
+    const card = page.locator('.offer[data-price="0.25"]').first();
+    await unfold(card);
     await card.getByRole("button", {name: "为什么是这个分数"}).click();
     await card.getByText("更正后重算").waitFor();
     const shown = (await card.textContent()).match(/评分(\d+\.\d) \/ 100/)[1];
     assert.ok((await card.locator(".why table").textContent()).includes(shown), "card and explanation show different scores");
     await fits(page, "second count narrow");
-    if (folder) await card.screenshot({path: path.join(folder, "second-count-narrow.png")});
+    if (folder) await piece(card, path.join(folder, "second-count-narrow.png"));
     await page.getByRole("tab", {name: "我的订单"}).click();
     await order.waitFor();
     await seller.context().close();
@@ -93,7 +95,7 @@ async function main() {
   const nonce = address => rpc("eth_getTransactionCount", [address, "latest"]).then(Number);
   for (const [size, width] of [["wide", 1280], ["narrow", 390]]) {
     const page = await open(urls.hall, width);
-    const card = page.locator(".offer", {hasText: "0.25 mUSD"}).first();
+    const card = page.locator('.offer[data-price="0.25"]').first();
     await card.waitFor();
     assert.ok(!page.url().includes("key"), "the key leaves the address bar");
     assert.equal(await page.title(), "PeerCompute 交易大厅");
@@ -101,11 +103,12 @@ async function main() {
     assert.ok(await page.getByText("<img src=x onerror").first().isVisible());
     await fits(page, "market " + size);
     await picture(page, "market-" + size);
+    if (size === "narrow") await page.getByRole("button", {name: "更多筛选"}).click();
     await page.locator("#f-budget").fill("0.2");
     await card.waitFor({state: "detached"});
     const out = page.locator("#excluded");
     await out.locator("summary").click();
-    await out.getByText("超出预算：0.25 mUSD，上限 0.2 mUSD").first().waitFor();
+    await out.getByText("超出预算：0.25 模拟 USDC，上限 0.2 模拟 USDC").first().waitFor();
     await fits(page, "excluded " + size);
     await picture(page, "excluded-" + size);
     await page.locator("#f-budget").fill("0.3");
@@ -114,26 +117,28 @@ async function main() {
     await page.getByText("没有实测时延，不能当作零").first().waitFor();
     assert.equal(await page.locator(".offer").count(), 0, "unmeasured is not fast");
     await page.locator("#f-unmeasured").check();
+    await unfold(card);
     await card.getByText("未实测，不等于零").waitFor();
     await page.locator("#f-unmeasured").uncheck();
     await page.locator("#f-wait").fill("");
     await card.waitFor();
     // why this score: new, corrected, above the capacity
     await page.locator("#f-budget").fill("0.4");
-    await page.locator(".offer", {hasText: "0.32 mUSD"}).waitFor();
-    for (const [price, name, words] of [["0.25 mUSD", "new", size === "wide" ? "不是好评" : "成交太少"],
-        ["0.18 mUSD", "corrected", "原声明仍保留"], ["0.32 mUSD", "flagged", "评分已下调"]]) {
-      const one = page.locator(".offer", {hasText: price}).first();
+    await page.locator('.offer[data-price="0.32"]').waitFor();
+    for (const [price, name, words] of [["0.25", "new", size === "wide" ? "不是好评" : "成交太少"],
+        ["0.18", "corrected", "原声明仍保留"], ["0.32", "flagged", "评分已下调"]]) {
+      const one = page.locator('.offer[data-price="' + price + '"]').first();
+      await unfold(one);
       await one.getByRole("button", {name: "为什么是这个分数"}).click();
       await one.locator(".why").getByText(words).first().waitFor();
       await one.locator(".why").getByText("不认定欺诈").waitFor();
       await fits(page, name + " " + size);
-      if (folder) await one.screenshot({path: path.join(folder, "review-" + name + "-" + size + ".png")});
+      if (folder) await piece(one, path.join(folder, "review-" + name + "-" + size + ".png"));
       await one.getByRole("button", {name: "为什么是这个分数"}).click();
       assert.equal(await one.locator(".why").count(), 0);
     }
     await page.locator("#f-budget").fill("0.3");
-    await page.locator(".offer", {hasText: "0.32 mUSD"}).waitFor({state: "detached"});
+    await page.locator('.offer[data-price="0.32"]').waitFor({state: "detached"});
     // cancel: no transaction
     const buyer = await page.evaluate(() => api("state").then(s => s.address));
     const start = await nonce(buyer);
@@ -185,7 +190,7 @@ async function main() {
     await page.getByText("为已结束的订单另选卖家").waitFor();
     await page.locator("#excluded").getByText("原单的卖家").waitFor();
     await page.locator("#f-budget").fill("0.4");
-    const next = page.locator(".offer", {hasText: "0.32 mUSD"});
+    const next = page.locator('.offer[data-price="0.32"]');
     await next.waitFor();
     await fits(page, "switch " + size);
     await next.getByRole("button", {name: "获取报价"}).click();
@@ -226,7 +231,7 @@ async function main() {
     await seller.getByText("正在接单").waitFor();
     await fits(seller, "console " + size);
     await picture(seller, "console-" + size);
-    const price = seller.getByLabel("固定价（mUSD／次）");
+    const price = seller.getByLabel("固定价（模拟 USDC／次）");
     await price.fill("0.26");
     await seller.getByRole("button", {name: "核对并保存价格"}).click();
     await agree(seller, "保存并更新挂牌");
@@ -260,7 +265,7 @@ async function main() {
     await seller.context().close();
   }
   const stranger = await open(urls.hall.split("#")[0], 800);
-  await stranger.getByText("请从终端显示的完整地址打开").waitFor();
+  await stranger.getByText("请从终端显示的完整地址打开").first().waitFor();
   await browser.close();
   const real = seen.filter(line => !line.includes("401"));
   assert.deepEqual(real, []);
