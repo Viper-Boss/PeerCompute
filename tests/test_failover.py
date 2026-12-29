@@ -97,7 +97,7 @@ def test_delivered_but_undecided_is_still_open(two, fair):
 
 def test_overdue_and_the_refund_takes_its_time(two, fair, monkeypatch):
     order = two.stuck()
-    fair.advance(61)
+    fair.advance(65)
     assert two.get(f"orders/{order}/switch")["code"] == "refund_due"
     assert two.quote_(two, instead_of=order, status=409)["error"] == "refund_due"
     # The refund is sent, but not mined yet.
@@ -115,7 +115,7 @@ def test_overdue_and_the_refund_takes_its_time(two, fair, monkeypatch):
 # -- after it has ended -----------------------------------------------------------------------------
 def refunded(two, fair):
     order = two.stuck()
-    fair.advance(61)
+    fair.advance(65)
     assert two.act(order, "refund")["state"] == "Refunded"
     return order
 
@@ -195,7 +195,7 @@ def test_a_refunded_replacement_can_be_replaced(two, fair):
     fair.router.apps[BOB] = Cut(fair.router.apps[BOB], "/v0/result", "/v0/inference")
     second = two.pay(two, two.reserved(two, instead_of=order))["order"]
     until(lambda: fair.chain.order(second).state == "Funded")
-    fair.advance(61)
+    fair.advance(65)
     two.act(second, "refund", amount=str(DEAR))
     third = two.pay(two, two.reserved(two, "carol", instead_of=order))["order"]
     assert two.wait(third)["state"] == "Delivered" and payments(fair) == 3 and carol.backend.calls == 1
@@ -246,7 +246,7 @@ def test_after_the_quote_has_ended_it_cannot_be_paid_any_more(two, fair, monkeyp
         broken.setattr(type(fair.chain), "fund_offer", lambda self, offer: (_ for _ in ()).throw(ChainError("timeout")))
         order = two.pay(two, draft)["order"]
         until(lambda: two.get("quotes/" + draft["id"])["state"] == "failed")
-    fair.advance(62)
+    fair.advance(65)
     said = two.get(f"orders/{order}/switch")
     assert (said["allowed"], said["code"], said["back"], said["question"]) == (True, "never_paid", "0", SECRET)
     with pytest.raises(ChainError):
@@ -327,7 +327,7 @@ def test_command_line(two, fair, monkeypatch):
     for more in (("--prompt", SECRET), ("--instead-of", order, "--same-question")):
         result = CliRunner().invoke(cli.app, ["market", *map(str, (*buy, *more)), *where])
         assert isinstance(result.exception, failover.Blocked) and payments(fair) == 1
-    fair.advance(61)
+    fair.advance(65)
     two.act(order, "refund")
     said = json.loads(run("switch", order).stdout)
     assert said["came_back"] == PRICE and [c["node"] for c in said["chosen"]] == [two.refs["bob"]]
