@@ -49,6 +49,7 @@ from .rebuild import VISIBLE, Rebuild, look_for, private_texts
 from .relay import Relay
 from .relaynode import cli as relay_cli
 from .store import NewerFormat, Store
+from .wallet import WalletAccount
 from .tape import Tape
 
 LIMITS = (
@@ -1546,10 +1547,17 @@ def market_hall(
     port: PagePort = 8811, verifiers: Verifiers = None, evidence: EvidenceFiles = None,
     simulate_segments: Annotated[bool, typer.Option("--simulate-segments", help=(
         "SIMULATED: listings are passed on between two network segments inside this program, which the page can cut apart."))] = False,
+    simulated_wallet: Annotated[bool, typer.Option("--wallet/--no-wallet", help=(
+        "SIMULATED: a program of its own holds the test key and asks before every payment. Without it this program signs by itself."))] = True,
     rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME,
 ):
     """Open the buyer's trading hall (in Chinese) in a browser on this computer: compare, pay, accept or reject."""
-    files, chain = _evidence(evidence, verifiers), _market(rpc, deployment, home, key=True)
+    files, held = _evidence(evidence, verifiers), None
+    if simulated_wallet:
+        held = WalletAccount.open(home, rpc, deployment)
+        chain = Chain(rpc, Deployment.load(deployment), held).market()
+    else:
+        chain = _market(rpc, deployment, home, key=True)
     relay = Relay(home, [c for c in (chain.deployment.market, chain.deployment.node_market) if c]) if simulate_segments else None
     hall = Hall(chain, home, trust=worldid.Trust.load(verifiers) if verifiers else None, evidence=files, relay=relay,
                 client=httpx.Client(timeout=30, follow_redirects=False, trust_env=False))
@@ -1557,6 +1565,8 @@ def market_hall(
         _open_page(hall_app(hall), port, "买家交易大厅（仅本机）")
     finally:
         hall.close()
+        if held:
+            held.close()
 
 
 @market.command("api")

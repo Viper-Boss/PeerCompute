@@ -18,7 +18,7 @@ from pydantic import ValidationError
 
 from . import budget as limits
 from .buyer import ORDER_ID, RETRY, BuyerError, BuyerService, ProviderRefused, UnusableRecord, check_url, require_all_known
-from .chain import UNREACHABLE, ChainError, MeteredChain
+from .chain import UNREACHABLE, ChainError, MeteredChain, NotSigned
 from .compat import Incompatible, agree
 from .fleet import SeatProof, check_proof
 from .local import file_lock, read_private, write_private
@@ -394,7 +394,12 @@ class MeteredBuyer:
                 raise
             stream.payment_sent = True
             self._save(stream)
-            stream.fund_tx = self.chain.fund_offer(offer)
+            try:
+                stream.fund_tx = self.chain.fund_offer(offer)
+            except NotSigned:  # the wallet refused, so nothing was sent, unless something earlier is under way
+                if not self._sending():
+                    self._forget(stream)
+                raise
             self._save(stream)
         return stream
 

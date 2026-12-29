@@ -107,6 +107,7 @@ def main() -> int:
     parser.add_argument("--linked", action="store_true")
     parser.add_argument("--one-card", action="store_true", help="two more models that share one simulated card")
     parser.add_argument("--json", type=Path, help="write the two addresses into this new file, for a test")
+    parser.add_argument("--wallet", action="store_true", help="with --json, too, ask in the simulated wallet before every payment")
     options = parser.parse_args()
     sellers = {**SELLERS, **({"mallory": (STRANGE, 100_000)} if options.strange_text else {})}
     if options.one_card:
@@ -182,7 +183,7 @@ def main() -> int:
                 process, _ = start(node, "provider", "run", "provider.toml", "--market")
                 wait_for(lambda url=f"http://127.0.0.1:{public}/v0/info": answers(url), process, "seller", time.monotonic() + 60)
                 run(node, "market", "publish", "provider.toml", "chat")
-            hall = page("buyer", "market", "hall", "--simulate-segments", *measure())
+            hall = page("buyer", "market", "hall", "--wallet" if options.wallet or not options.json else "--no-wallet", "--simulate-segments", *measure())
             console = page("alice", "provider", "console", "--admin-port", ports["alice"][1])
             shared = page("dora", "provider", "console", "--admin-port", ports["dora"][1]) if options.one_card else None
             print(f"\n买家交易大厅： {hall}\n卖家控制台：   {console}\n" + (f"共用显卡的卖家：{shared}\n" if shared else "") + "\n在浏览器打开以上完整地址。按 Ctrl+C 结束，所有测试数据会一并删除。"
