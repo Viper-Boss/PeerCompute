@@ -13,6 +13,7 @@ from web3.exceptions import ContractCustomError
 
 from peercompute import devchain, failover, upgrade
 from peercompute import market as trading
+from peercompute.api import Requests, Wish
 from peercompute.buyer import BuyerService, ProviderRefused
 from peercompute.chain import Chain, ChainError
 from peercompute.config import ProviderConfig
@@ -158,3 +159,79 @@ def test_appeals_know_only_their_own_market(two):
     with pytest.raises(Exception):  # noqa: B017 - whatever the contract calls it
         board.functions.appeal(done.order_id, a.chain.deployment.escrow, salted_digest("0x" + "11" * 32, "x")).call(
             {"from": a.seller})
+
+
+# -- no question is paid for in both ------------------------------------------------------------------
+def in_turn(m, work):
+    """The buyer's program for one market at a time, as after a start with another deployment file."""
+    desk = Requests(m.chain, m.buyer.home, client=httpx.Client(trust_env=False))
+    try:
+        return work(desk)
+    finally:
+        desk.close()
+
+
+@pytest.mark.parametrize("wish", [Wish("hello", max_spend=PRICE, max_chars=50), Wish("hello", max_spend=PRICE, max_tokens=32, billing="fixed")],
+                         ids=["by use", "fixed price"])
+def test_a_repeated_request_is_not_paid_again_in_the_other_market(two, wish):
+    a, b = two
+
+    def ask(desk):
+        job = desk.begin("the same key", wish)
+        assert job.done.wait(20) and not job.trouble, job.trouble
+        return job.order
+
+    order = in_turn(a, ask)
+    paid = a.chain.balance(a.buyer.address)
+    assert paid < START
+    with pytest.raises((OtherMarket, failover.Blocked)):
+        in_turn(b, ask)
+    # What it may have cost still counts against the budget there, because that market cannot tell.
+    assert int(in_turn(b, lambda desk: desk.used())["held"]) >= START - paid
+    assert a.chain.balance(a.buyer.address) == paid and b.service.store.open_count() == 0
+    assert in_turn(a, ask) == order and a.chain.balance(a.buyer.address) == paid
+
+
+def buy(m, prompt, instead_of=None):
+    offer = m.buyer.request_offer(m.url, PRICE)
+    return m.buyer.fund(m.url, offer, prompt, 32, instead_of=instead_of,
+                        guard=lambda new: failover.guard(m.chain, m.buyer.home, prompt, m.seller, new, instead_of))
+
+
+def test_an_open_question_is_not_paid_for_in_the_other_market(two):
+    a, b = two
+    first = buy(a, "hello")
+    paid = a.chain.balance(a.buyer.address)
+    for instead_of in (None, first.order_id):
+        with pytest.raises(failover.Blocked) as said:
+            buy(b, " hello ", instead_of)
+        assert said.value.order == first.order_id and said.value.code == ("no_record" if instead_of else "other_market")
+    assert a.chain.balance(a.buyer.address) == paid and len(list((a.buyer.home / "orders").glob("0x*.json"))) == 1
+    second = buy(b, "something else")  # another question is nobody's second payment
+    a.buyer.collect(first, wait=5)
+    with pytest.raises(failover.Blocked, match="other market"):
+        buy(b, "hello")  # delivered, but not decided
+    a.chain.close("confirm", first.order_id)
+    third = buy(b, "hello")  # over: asking again is a new wish
+    assert {b.chain.order(p.order_id).state for p in (second, third)} == {"Funded"}
+
+
+def test_a_payment_with_an_unknown_end_in_one_market_blocks_the_same_question_in_the_other(two, monkeypatch):
+    a, b = two
+    monkeypatch.setattr(type(a.chain), "fund_offer", lambda *_: (_ for _ in ()).throw(ConnectionError("lost")))
+    with pytest.raises(ConnectionError):
+        buy(a, "hello")
+    monkeypatch.undo()
+    with pytest.raises(failover.Blocked, match="other market"):
+        buy(b, "hello")
+    b.chain.w3.provider.make_request("evm_increaseTime", [4000])
+    b.chain.w3.provider.make_request("evm_mine", [])
+    assert not failover.elsewhere_open(b.chain, failover.record(a.buyer.home, a.buyer.list_ids()[0]), b.chain.block_time())
+
+
+def test_orders_of_a_chain_that_is_gone_block_nothing(two, monkeypatch):
+    a, b = two
+    buy(a, "hello")
+    found = b.chain.w3.eth.get_code
+    monkeypatch.setattr(b.chain.w3.eth, "get_code", lambda at: b"" if at == a.chain.deployment.escrow else found(at))
+    assert buy(b, "hello").fund_tx
