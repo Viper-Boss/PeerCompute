@@ -78,6 +78,7 @@ uv run python scripts/demo.py config/provider.simulated.toml
 | **买方预算保护。** 按量订单到额就停，不受卖家影响。 | [买方预算保护](docs/budget.zh-CN.md) |
 | **先看一段再决定。** 只按看到的条件付款，出问题时有办法退出。 | [先看一段与退出方法](docs/buyer-shield.zh-CN.md) |
 | **卖家防骗。** 付款在正确的合约上并且足够深才开工。买家确认过的部分，即使买家拖延、拒收或失联也照付，前提是卖家按时交付。 | [卖家防骗](docs/seller-shield.zh-CN.md) |
+| **争议中心。** 买卖双方看同一份记录：时间线、倒计时、超时后的退路和双方最坏损失。可核实的违约与质量分歧分开，质量不由程序判定。平台、维护费地址和复核方都不能动款项。 | [争议中心](docs/dispute-centre.zh-CN.md) |
 | **故障恢复与对账。** 双方逐单与链上核对，可能已经推理过的订单退款，不再重做。放回整个卖家文件夹后，请先运行 `provider reconcile --restored`。 | [故障恢复与对账](docs/recovery.zh-CN.md) |
 | **升级与回退。** 带着在途订单，用两个真实旧版程序实测。 | [升级、回退与兼容矩阵](docs/upgrade-lab.zh-CN.md)<br>`uv run python scripts/upgrade_nodes.py` |
 | **开放格式。** 独立的最小客户端，以及互不混用的两个市场。客户端由本项目自写，目前没有第三方实现。 | [市场互通与开放格式](docs/interop.zh-CN.md)<br>`uv run python scripts/interop_nodes.py` |
