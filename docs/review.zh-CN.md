@@ -51,6 +51,8 @@ uv run peercompute meter correct evidence.json --reason 1 --out corrected.json
 
 ## 4. 卖家不同意怎么办
 
+针对拒收，建议用新的[争议与申诉](disputes.zh-CN.md)，双方和复核方的登记都绑定原订单。下面的文件方式仍然可用。
+
 卖家可以登记异议，针对计量：
 
 ```bash

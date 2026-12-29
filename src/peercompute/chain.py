@@ -33,6 +33,8 @@ class Deployment:
     node_market: str | None = None
     nodes: str | None = None
     attestations: str | None = None
+    # Index of appeals. Every contract above works without it.
+    disputes: str | None = None
 
     @classmethod
     def load(cls, path: Path) -> "Deployment":
@@ -64,7 +66,8 @@ def load_artifact(name: str) -> dict:
 
 def _error_names() -> dict[str, str]:
     names = {}
-    for contract in ("PeerComputeEscrow", "MockUSD", "PeerComputeListings", "PeerComputeNodes", "PeerComputeAttestations"):
+    for contract in ("PeerComputeEscrow", "MockUSD", "PeerComputeListings", "PeerComputeNodes", "PeerComputeAttestations",
+                     "PeerComputeDisputes"):
         for item in load_artifact(contract)["abi"]:
             if item["type"] == "error":
                 types = ",".join(i["type"] for i in item["inputs"])

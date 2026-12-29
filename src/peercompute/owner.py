@@ -19,10 +19,10 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from . import idle, market
+from . import disputes, idle, market
 from .chain import UNREACHABLE, ChainError
 from .config import ProviderConfig
-from .protocol import fee_on
+from .protocol import Delivery, fee_on
 from .provider import ProviderService, Refused
 from .webui import Yes
 
@@ -70,6 +70,14 @@ class Agreed(Wanted):
 class Listed(Wanted):
     name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")
     lifetime: int = Field(86400, ge=300, le=30 * 86400)
+
+
+class AppealWanted(Wanted):
+    order: str = Field(pattern=r"^0x[0-9a-f]{64}$")
+    entry: Literal["appeal", "appeal-withdrawal"]
+    text: str = Field(min_length=1, max_length=disputes.MAX_TEXT)
+    with_answer: bool = False  # keep the delivered answer next to the text, to show both to a reviewer
+    agreed: Yes
 
 
 class Named(Wanted):
@@ -206,6 +214,35 @@ class Owner:
             found.append({"name": entry.listing.name, "state": entry.state, "revision": entry.revision,
                           "expires_at": entry.expires_at, "up_to_date": same})
         return found
+
+    # -- appeals ------------------------------------------------------------------------------------
+    def cases(self) -> dict:
+        """Rejected orders of this seller and what stands about them on the chain. No buyer, no text."""
+        chain = self.service.chain
+        if not chain.deployment.disputes:
+            return {"orders": None, "total": 0}
+        block = chain.height()
+        known, orders = disputes.Register(chain).cases(block), disputes.rejected(chain, self.service.address, block)
+        now, found = chain.w3.eth.get_block(block)["timestamp"], []
+        for order in orders[:50]:
+            case = known.get(order) or disputes.Case(order, now)
+            amount = next(o.amount for c in chain.contracts() if (o := c.order(order)).state != "None")
+            found.append({"order": order, "amount": str(amount), "status": case.status(),
+                          "entries": [{"entry": e.kind, "at": e.at} for e in case.entries], "review_by": case.review_by})
+        return {"orders": found, "total": len(orders)}
+
+    def appeal(self, wanted: AppealWanted) -> dict:
+        output = None
+        if wanted.with_answer:
+            row = self.service.store.get(wanted.order)
+            if row is None or row["delivery"] is None:
+                raise Refused(409, "erased", "the answer is no longer kept here")
+            made = Delivery.model_validate_json(row["delivery"])
+            output = made.output, made.output_salt
+        try:
+            return disputes.submit(self.service.chain, self.home, wanted.entry, wanted.order, wanted.text, output=output)
+        except disputes.DisputeError as error:
+            raise Refused(409, "dispute_" + error.code, str(error)) from None
 
     # -- changing -----------------------------------------------------------------------------------
     def _change(self, version: str, section: str, changes: dict) -> None:

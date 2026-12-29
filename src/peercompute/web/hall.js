@@ -3,7 +3,7 @@ const STATES = {available:["可开工","green"], busy:["槽位已满","amber"], 
   unreachable:["连不上","red"], "capacity unknown":["容量未知",""], "differs from listing":["与挂牌不符","red"]};
 const DONE = {None:["未入账","amber"], Funded:["已锁款，待交付","amber"], Delivered:["已交付，待你决定","green"], Settled:["已验收付款",""],
   Rejected:["已拒收",""], Refunded:["已全额退款",""], unknown:["状态未知","red"], unusable:["记录不可用","red"], unpaid:["没有付款",""]};
-let rows = [], picked = null, draft = null, quoteTimer = null, open = new Set();
+let rows = [], picked = null, draft = null, quoteTimer = null, open = new Set(), openCases = new Set(), openWhy = new Set();
 let replacing = null;  // the ended order whose question may go to another seller
 
 // -- market -----------------------------------------------------------------------------------------
@@ -95,11 +95,17 @@ function showMarket() {
       ["输入／输出上限", r.terms.max_prompt_chars + " 字符 ／ " + r.terms.max_output_tokens + " token"]]);
     const row = el("div", "row foot", null, card);
     button(row, "获取报价（免费）", "do", () => getQuote(r));
-    const more = el("div", "", null, card), why = button(row, "为什么是这个分数", "plain", async () => {
-      if (more.childNodes.length) more.replaceChildren(); else explainScore(more, await api("review", {listing: r.node}));
-      why.setAttribute("aria-expanded", String(Boolean(more.childNodes.length)));
+    const more = el("div", "", null, card), explain = async () => {
+      const said = await api("review", {listing: r.node});
+      if (openWhy.has(r.node)) { more.replaceChildren(); explainScore(more, said); }
+    };
+    const why = button(row, "为什么是这个分数", "plain", async () => {
+      if (openWhy.delete(r.node)) more.replaceChildren();
+      else { openWhy.add(r.node); await explain().catch(e => { openWhy.delete(r.node); throw e; }); }
+      why.setAttribute("aria-expanded", String(openWhy.has(r.node)));
     });
-    why.setAttribute("aria-expanded", "false");
+    why.setAttribute("aria-expanded", String(openWhy.has(r.node)));
+    if (openWhy.has(r.node)) explain().catch(e => toast(e.message, true));  // drawn anew, for example after a new filter
   }
   if (!found.length) note(box, picked.total ? "没有符合条件的挂牌。下面写明了每一家的原因。" : "市场上还没有挂牌。", "wide");
   if (picked.excluded.length) {
@@ -133,6 +139,8 @@ function explainScore(root, v) {
     ["关联交易", l.status === "insufficient" ? "样本不足，不作判断" : l.in_both_directions || l.mostly_one_address ? "有值得复核的迹象，不影响评分" : "未见异常"],
     ["关联时段", between(l.period) + "，" + l.orders + " 单"],
     ["拒收", r.count + " 次" + (r.count ? "；不计拒收时为 " + r.score_if_not_counted.toFixed(1) + " 分" : "")],
+    ["争议登记", r.count && r.disputes ? Object.entries(r.disputes.states).map(([k, n]) => STATUS[k][0] + " " + n).join("，") : null],
+    ["更正后重算", r.disputes && r.disputes.left_out ? r.disputes.score_of_second_count.toFixed(1) + " 分（成交部分，仅供对照，不改变评分和排序）" : null],
     ["计量时段", v.scope === "node" ? between(c.period) : "挂牌没有绑定节点，无法计量"],
     ["完整／缺失小时", v.scope === "node" ? c.hours_complete + " ／ " + c.hours_missing : null],
     ["重复／矛盾声明", v.scope === "node" ? (s.repeated + s["claimed for two pools"]) + " ／ " + s.contradicted : null],
@@ -280,6 +288,34 @@ async function loadOrders(force) {
   if (!$("orders").hidden) orderTimer = setTimeout(() => loadOrders().catch(e => toast(e.message, true)),
     said.orders.some(o => PHASES[o.phase]) ? 1500 : 6000);
 }
+async function showCase(o, root) {
+  const c = await api("orders/" + o.order + "/dispute");
+  openCases.add(o.order);
+  root.className = "why stack";
+  root.replaceChildren();
+  const top = el("div", "row spread", null, root), has = kind => c.entries.some(e => e.entry === kind);
+  el("h3", "", "争议演练", top);
+  top.append(pill(...STATUS[c.status]));
+  const original = {paid: "买家锁款", delivered: "卖家交付", rejected: "买家拒收"};
+  table(root, [{name: "登记"}, {name: "谁"}, {name: "链上位置"}], [
+    ...c.original_events.map(e => [original[e.event], "原订单", "区块 " + e.block + " · " + e.index]),
+    ...c.entries.map(e => [ENTRIES[e.entry] + (e.position ? "：" + {"against the rejection": "支持申诉", "for the rejection": "支持拒收", unclear: "无法判断", "taken back": "撤回"}[e.position] : ""),
+      {buyer: "你", seller: "卖家", "trusted reviewer": "你信任的复核方", "unknown reviewer": "其他复核方，不采信"}[e.by], "区块 " + e.event.block + " · " + e.event.index])]);
+  if (c.review_by && ["appealed", "answered"].includes(c.status)) el("p", "small dim", "说明和复核的截止时间：" + moment(c.review_by), root);
+  note(root, "登记只公开订单号、类型和摘要，正文留在各自电脑里。这里不判定谁有错，也不改变已经分配的款项。");
+  const row = el("div", "row", null, root), enter = async (entry, words) => {
+    const said = await ask({...words, lines: [["订单号", brief(o.order)], ["款项", "不变"]], extra: o.answer === "ready" ? "把收到的结果一起存进本机文件，便于以后交给复核方" : null});
+    if (!said) return;
+    const done = await api("orders/" + o.order + "/dispute", {entry, text: said.text, with_answer: said.extra, agreed: true});
+    toast(done.already ? "之前已经登记过，没有重复登记。" : "已登记。正文只保存在本机。");
+    await showCase(o, root);
+  };
+  if (c.review_by >= c.as_of && !has("answer") && !has("appeal-withdrawal") && !has("rejection-withdrawal"))
+    button(row, "登记我的说明", "plain", () => enter("answer", {title: "回应卖家的申诉", write: "你的说明（只留在本机）", yes: "登记说明", agree: "公开这次登记的摘要。", warn: "每单只能登记一次。不回应也不等于承认。"}));
+  if (!has("rejection-withdrawal"))
+    button(row, "更正：我拒收错了", "danger", () => enter("rejection-withdrawal", {title: "更正拒收", write: "更正原因（只留在本机）", yes: "确认更正", danger: true, agree: "我确认当时的拒收是误操作。",
+      warn: "更正不能撤回，款项也不会重新分配。原来的拒收记录会保留。"}));
+}
 async function act(o, action) {
   const out = o.outcomes[action], missing = action === "confirm" && o.answer !== "ready";
   const words = {
@@ -294,6 +330,8 @@ async function act(o, action) {
   const yes = await ask({...words, lines: [["退给你", usd(out.back)], ["卖家净得", usd(out.seller)], ["维护费", usd(out.fee)]]});
   if (!yes) return;
   const said = await api("orders/" + o.order + "/" + action, {amount: o.amount, agreed: true, without_answer: missing});
+  rows = [];  // the seller's record has changed: ask again, and do not show the old score until then
+  for (const id of ["offers", "excluded"]) $(id).replaceChildren();
   toast(said.already ? "这一单之前已经处理过，没有重复扣款。" : "已完成：" + DONE[said.state][0]);
   await Promise.all([loadOrders(true), loadState()]);
 }
@@ -339,6 +377,11 @@ function showOrders({orders, total}) {
     if (["None", "unpaid", "Refunded", "Rejected", "Settled"].includes(o.state) && !PHASES[o.phase]) button(row, "换个卖家", "plain", () => startSwitch(o));
     else if (o.state === "Funded") note(card, "这一单还没有结束。在它结束之前，只查询原单，不会再次付款，也不会把问题发给别的卖家。");
     if (o.actions.includes("refund")) button(row, "全额退款", "do", () => act(o, "refund"));
+    if (o.state === "Rejected") {
+      const box = el("div", "", null, card), closed = () => { openCases.delete(o.order); box.className = ""; box.replaceChildren(); };
+      button(row, "争议与更正", "plain", () => openCases.has(o.order) ? closed() : showCase(o, box));
+      if (openCases.has(o.order)) showCase(o, box).catch(e => toast(e.message, true));
+    }
   }
   if (total > orders.length) note(root, "只显示最近 " + orders.length + " 单，共 " + total + " 单。其余可用命令行 buyer orders 查看。");
 }
@@ -351,15 +394,15 @@ async function loadState() {
 }
 async function show(name) {
   $("toast").hidden = true;
-  for (const tab of ["market", "orders", "fees"]) {
+  for (const tab of ["market", "orders", "fees", "checks"]) {
     $(tab).hidden = tab !== name;
     $("tab-" + tab).setAttribute("aria-selected", String(tab === name));
   }
   clearTimeout(orderTimer);
-  await Promise.all([loadState(), {market: async () => rows.length ? showMarket() : loadMarket(), orders: () => loadOrders(true), fees: loadFees}[name]()]);
+  await Promise.all([loadState(), {market: async () => rows.length ? showMarket() : loadMarket(), orders: () => loadOrders(true), fees: loadFees, checks: loadChecks}[name]()]);
 }
 $("limits").textContent = LIMITS;
-for (const tab of ["market", "orders", "fees"]) $("tab-" + tab).addEventListener("click", () => show(tab).catch(e => toast(e.message, true)));
+for (const tab of ["market", "orders", "fees", "checks"]) $("tab-" + tab).addEventListener("click", () => show(tab).catch(e => toast(e.message, true)));
 for (const id of ["f-model", "f-budget", "f-wait", "f-unmeasured"]) $(id).addEventListener("input", wishChanged);
 $("f-sort").addEventListener("input", showMarket);
 button($("again"), "刷新挂牌", "plain", () => loadMarket());

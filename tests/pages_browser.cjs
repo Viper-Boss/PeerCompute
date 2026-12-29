@@ -37,6 +37,59 @@ async function main() {
     await box.getByRole("checkbox").check();
     await go.click();
   }
+  // An appeal from the seller's console, the buyer's answer and correction. No money moves.
+  async function dispute(page, order, buyer, start) {
+    const money = await page.locator("#who").textContent();
+    await order.getByRole("button", {name: "争议与更正"}).click();
+    await order.getByText("未申诉").waitFor();
+    assert.equal(await order.getByRole("button", {name: "登记我的说明"}).count(), 0, "nothing to answer yet");
+    const seller = await open(urls.console, 1280);
+    const cases = seller.locator("#cases");
+    await cases.getByRole("button", {name: "申诉", exact: true}).click();
+    const box = seller.locator("dialog");
+    await box.locator("textarea").fill("示例理由：<b>答案符合约定</b>");
+    assert.ok(await box.getByRole("button", {name: "登记申诉"}).isDisabled(), "nothing without the tick");
+    if (folder) await seller.screenshot({path: path.join(folder, "appeal-wide.png")});
+    await box.getByRole("checkbox").nth(1).check();
+    await box.getByRole("button", {name: "登记申诉"}).click();
+    await cases.getByText("已申诉，待复核").waitFor({timeout: 15000});
+    await fits(seller, "cases wide");
+    if (folder) await cases.screenshot({path: path.join(folder, "cases-wide.png")});
+    await order.getByRole("button", {name: "争议与更正"}).click();
+    await order.getByRole("button", {name: "争议与更正"}).click();
+    await order.getByRole("button", {name: "登记我的说明"}).click();
+    await page.locator("dialog textarea").fill("示例说明");
+    await page.locator("dialog").getByRole("checkbox").nth(1).check();
+    await page.getByRole("button", {name: "登记说明"}).click();
+    await order.getByText("双方已说明，待复核").waitFor({timeout: 15000});
+    await fits(page, "dispute narrow");
+    if (folder) {
+      await page.locator("#toast").waitFor({state: "hidden"});
+      await order.screenshot({path: path.join(folder, "dispute-narrow.png")});
+    }
+    await order.getByRole("button", {name: "更正：我拒收错了"}).click();
+    await page.locator("dialog textarea").fill("示例更正：当时点错了");
+    await page.locator("dialog").getByRole("checkbox").nth(1).check();
+    await page.getByRole("button", {name: "确认更正"}).click();
+    await order.getByText("买家已更正拒收").waitFor({timeout: 15000});
+    await order.getByText("已拒收，已分账").or(order.getByText("已拒收")).first().waitFor();
+    assert.equal(await order.locator(".why b").count(), 0);
+    assert.equal(await nonce(buyer), start + 2, "one entry each");
+    assert.equal(await page.locator("#who").textContent(), money, "money moved");
+    await order.getByRole("button", {name: "争议与更正"}).click();
+    await page.getByRole("tab", {name: "找算力"}).click();
+    await page.locator("#f-budget").fill("0.3");
+    const card = page.locator(".offer", {hasText: "0.25 mUSD"}).first();
+    await card.getByRole("button", {name: "为什么是这个分数"}).click();
+    await card.getByText("更正后重算").waitFor();
+    const shown = (await card.textContent()).match(/评分(\d+\.\d) \/ 100/)[1];
+    assert.ok((await card.locator(".why table").textContent()).includes(shown), "card and explanation show different scores");
+    await fits(page, "second count narrow");
+    if (folder) await card.screenshot({path: path.join(folder, "second-count-narrow.png")});
+    await page.getByRole("tab", {name: "我的订单"}).click();
+    await order.waitFor();
+    await seller.context().close();
+  }
   const nonce = address => rpc("eth_getTransactionCount", [address, "latest"]).then(Number);
   for (const [size, width] of [["wide", 1280], ["narrow", 390]]) {
     const page = await open(urls.hall, width);
@@ -125,6 +178,8 @@ async function main() {
       await order.getByText("已拒收").waitFor({timeout: 15000});
     }
     assert.equal(await nonce(buyer), start + 3);
+    if (size === "narrow") await dispute(page, order, buyer, start + 3);
+    const before = await nonce(buyer);
     // another seller for the ended order: a new quote and a new yes, nothing by itself
     await order.getByRole("button", {name: "换个卖家"}).click();
     await page.getByText("为已结束的订单另选卖家").waitFor();
@@ -138,7 +193,7 @@ async function main() {
     await page.getByRole("button", {name: "预留名额"}).click();
     await page.locator("#prompt").waitFor();
     assert.equal(await page.locator("#prompt").inputValue(), "示例问题：什么是哈希？<b>x</b>");
-    assert.equal(await nonce(buyer), start + 3, "looking for another seller paid something");
+    assert.equal(await nonce(buyer), before, "looking for another seller paid something");
     await fits(page, "switch quote " + size);
     await picture(page, "switch-" + size);
     await page.getByRole("button", {name: "核对并锁款"}).click();
@@ -147,7 +202,7 @@ async function main() {
     const second = page.locator("#orders article").first();
     await second.getByText("替换原单").waitFor();
     await second.getByText("已交付，待你决定").waitFor({timeout: 30000});
-    assert.equal(await nonce(buyer), start + 5);
+    assert.equal(await nonce(buyer), before + 2);
     await second.getByRole("button", {name: "验收并付款"}).click();
     await agree(page, "确认验收");
     await second.getByText("已验收付款").waitFor({timeout: 15000});
@@ -158,6 +213,14 @@ async function main() {
     await page.getByText("账目相符").waitFor();
     await fits(page, "fees " + size);
     await picture(page, "fees-" + size);
+    await page.getByRole("tab", {name: "模拟抽检"}).click();
+    await page.getByRole("button", {name: "运行模拟抽检"}).click();
+    await page.getByText("盲测结果").waitFor({timeout: 40000});
+    await page.getByText("没有运行模型").waitFor();
+    assert.equal(await page.locator("#checks table").first().locator("tbody tr").count(), 6);
+    await fits(page, "checks " + size);
+    await picture(page, "checks-" + size);
+    assert.equal(await nonce(buyer), before + 3, "a simulated check sent something");
 
     const seller = await open(urls.console, width);
     await seller.getByText("正在接单").waitFor();

@@ -82,22 +82,34 @@ function toast(text, bad) {
   toasting = setTimeout(() => { box.hidden = true; }, bad ? 9000 : 4500);
 }
 // Resolves to true only if the user ticked the sentence and pressed the button.
-function ask({title, lines, warn, agree, yes, danger}) {
+const STATUS = {"no appeal": ["未申诉", ""], appealed: ["已申诉，待复核", "amber"], answered: ["双方已说明，待复核", "amber"], "against the rejection": ["复核支持申诉", "green"],
+  "for the rejection": ["复核支持拒收", ""], unclear: ["复核认为无法判断", ""], "reviewers disagree": ["复核意见矛盾", "amber"], "no review in time": ["到期无人复核", ""],
+  "appeal withdrawn": ["卖家已撤回申诉", ""], "rejection withdrawn": ["买家已更正拒收", "green"]};
+const ENTRIES = {appeal: "卖家申诉", answer: "买家说明", review: "复核", "review-correction": "复核更正", "appeal-withdrawal": "卖家撤回申诉", "rejection-withdrawal": "买家更正拒收"};
+// With `write`, a text is asked for as well and the answer is {text, extra} instead of true.
+function ask({title, lines, warn, agree, yes, danger, write, extra}) {
   return new Promise(resolve => {
     const box = el("dialog", "stack", null, document.body);
     el("h2", "", title, box);
     pairs(box, lines);
     if (warn) note(box, warn, "amber");
-    const label = el("label", "check", null, box), tick = el("input", "", null, label);
-    tick.type = "checkbox";
-    el("span", "", agree, label);
+    const check = words => {
+      const label = el("label", "check", null, box), input = el("input", "", null, label);
+      input.type = "checkbox";
+      el("span", "", words, label);
+      return input;
+    };
+    const words = write && el("textarea", "", null, el("label", "", write, box)), more = extra && check(extra), tick = check(agree);
+    if (words) words.maxLength = 4000;
     const row = el("div", "row", null, box);
     const go = el("button", danger ? "danger" : "do", yes, row);
     go.type = "button";
     go.disabled = true;
-    tick.addEventListener("change", () => { go.disabled = !tick.checked; });
+    const ready = () => { go.disabled = !tick.checked || Boolean(words && !words.value.trim()); };
+    tick.addEventListener("change", ready);
+    if (words) words.addEventListener("input", ready);
     let answer = false;
-    go.addEventListener("click", () => { answer = true; box.close(); });
+    go.addEventListener("click", () => { answer = words ? {text: words.value, extra: Boolean(more && more.checked)} : true; box.close(); });
     const no = el("button", "plain", "返回，不操作", row);
     no.type = "button";
     no.addEventListener("click", () => box.close());

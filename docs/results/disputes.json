@@ -1,0 +1,525 @@
+{
+  "scope": "one computer, loopback only, test tokens, no real model; other networks were not tested",
+  "price": 250001,
+  "fee_percent": 1,
+  "passed": true,
+  "error": null,
+  "books": {
+    "same_for_everybody": true,
+    "add_up": true,
+    "orders": 2,
+    "fees_booked": 2500,
+    "fees_match_the_balance": true,
+    "nothing_left_locked": true
+  },
+  "scenarios": [
+    {
+      "name": "simulated spot checks",
+      "passed": true,
+      "checks": {
+        "the same seed gives the same result": true,
+        "no sample is in both sets": true,
+        "signature and behaviour are told apart": true,
+        "nothing claims a proof": true,
+        "balances": true,
+        "transactions": true,
+        "inferences": true
+      },
+      "study": {
+        "version": 1,
+        "simulated": true,
+        "notice": "SIMULATED: rule-based stand-ins answered; no model ran and no seller was checked",
+        "seed": 20261230,
+        "samples": {
+          "source": "written for this project, generated from the seed, may be published",
+          "checks": 200,
+          "per_check": 40,
+          "calibration": 8000,
+          "blind": 8000,
+          "in_both": 0,
+          "calibration_digest": "0x816348eb5f68c2370bcf646316a380ccf0cbab1f5d39282d7f9f5111f8707c7a",
+          "blind_digest": "0x30124d0ad612344a314d21d1617870c477989f4ab448ea3d31db6b5b7f331c93"
+        },
+        "limits": {
+          "agree": 0.875,
+          "correct": 0.775,
+          "aimed_false_alarms": 0.05,
+          "enough": 0.9,
+          "fixed_on": "calibration samples of the matching stand-in only"
+        },
+        "one_check_with_signatures": [
+          {
+            "scenario": "match",
+            "signature": "consistent",
+            "behaviour": "similar",
+            "evidence": {
+              "asked": 40,
+              "usable": 40,
+              "missing": 0,
+              "enough": true
+            },
+            "agree": 0.975,
+            "correct": 0.925,
+            "proves_model": false
+          },
+          {
+            "scenario": "substitute",
+            "signature": "consistent",
+            "behaviour": "different",
+            "evidence": {
+              "asked": 40,
+              "usable": 40,
+              "missing": 0,
+              "enough": true
+            },
+            "agree": 0.775,
+            "correct": 0.8,
+            "proves_model": false
+          },
+          {
+            "scenario": "close substitute",
+            "signature": "consistent",
+            "behaviour": "similar",
+            "evidence": {
+              "asked": 40,
+              "usable": 40,
+              "missing": 0,
+              "enough": true
+            },
+            "agree": 0.875,
+            "correct": 0.9,
+            "proves_model": false
+          },
+          {
+            "scenario": "low quality",
+            "signature": "consistent",
+            "behaviour": "similar",
+            "evidence": {
+              "asked": 40,
+              "usable": 40,
+              "missing": 0,
+              "enough": true
+            },
+            "agree": 0.875,
+            "correct": 0.825,
+            "proves_model": false
+          },
+          {
+            "scenario": "slightly degraded",
+            "signature": "consistent",
+            "behaviour": "similar",
+            "evidence": {
+              "asked": 40,
+              "usable": 40,
+              "missing": 0,
+              "enough": true
+            },
+            "agree": 0.925,
+            "correct": 0.875,
+            "proves_model": false
+          },
+          {
+            "scenario": "missing",
+            "signature": "consistent",
+            "behaviour": "not enough evidence",
+            "evidence": {
+              "asked": 40,
+              "usable": 29,
+              "missing": 11,
+              "enough": false
+            },
+            "agree": 1.0,
+            "correct": 0.9655,
+            "proves_model": false
+          },
+          {
+            "scenario": "changed after signing",
+            "signature": "inconsistent",
+            "behaviour": "similar",
+            "evidence": {
+              "asked": 40,
+              "usable": 39,
+              "missing": 1,
+              "enough": true
+            },
+            "agree": 0.9744,
+            "correct": 0.9231,
+            "proves_model": false
+          }
+        ],
+        "cost": {
+          "assumed_price": "250000",
+          "one_check_as_orders": "10000000",
+          "really_paid": "0"
+        },
+        "effects": {
+          "score": "none",
+          "ranking": "none",
+          "money": "none"
+        },
+        "limits_of_this": [
+          "proves no model: similar behaviour, a signature or both together are not evidence of what really ran",
+          "the error rates are assumptions; real models may be closer together or further apart",
+          "the times are those of the stand-ins; a real model needs far longer",
+          "a seller who recognises the samples can answer them with another model than real questions"
+        ],
+        "blind": {
+          "match": {
+            "about": "the declared model",
+            "checks": 200,
+            "samples": 8000,
+            "similar": 196,
+            "different": 4,
+            "not_enough_evidence": 0,
+            "agree_mean": 0.9611,
+            "correct_mean": 0.8851,
+            "false_alarms": {
+              "count": 4,
+              "of": 200,
+              "rate": 0.02,
+              "interval_95": [
+                0.0078,
+                0.0503
+              ]
+            },
+            "misses": null,
+            "cost": {
+              "requests": 8000,
+              "answered": 8000,
+              "reference_requests": 8000,
+              "prompt_tokens": 113331,
+              "completion_tokens": 16135,
+              "if_each_were_an_order": "2000000000"
+            }
+          },
+          "substitute": {
+            "about": "another model, clearly weaker",
+            "checks": 200,
+            "samples": 8000,
+            "similar": 0,
+            "different": 200,
+            "not_enough_evidence": 0,
+            "agree_mean": 0.6176,
+            "correct_mean": 0.6914,
+            "false_alarms": null,
+            "misses": {
+              "count": 0,
+              "of": 200,
+              "rate": 0.0,
+              "interval_95": [
+                0.0,
+                0.0188
+              ]
+            },
+            "cost": {
+              "requests": 8000,
+              "answered": 8000,
+              "reference_requests": 8000,
+              "prompt_tokens": 113331,
+              "completion_tokens": 16135,
+              "if_each_were_an_order": "2000000000"
+            }
+          },
+          "close substitute": {
+            "about": "another model, almost as good",
+            "checks": 200,
+            "samples": 8000,
+            "similar": 11,
+            "different": 189,
+            "not_enough_evidence": 0,
+            "agree_mean": 0.7666,
+            "correct_mean": 0.8616,
+            "false_alarms": null,
+            "misses": {
+              "count": 11,
+              "of": 200,
+              "rate": 0.055,
+              "interval_95": [
+                0.031,
+                0.0958
+              ]
+            },
+            "cost": {
+              "requests": 8000,
+              "answered": 8000,
+              "reference_requests": 8000,
+              "prompt_tokens": 113331,
+              "completion_tokens": 16135,
+              "if_each_were_an_order": "2000000000"
+            }
+          },
+          "low quality": {
+            "about": "the declared model, degraded",
+            "checks": 200,
+            "samples": 8000,
+            "similar": 14,
+            "different": 186,
+            "not_enough_evidence": 0,
+            "agree_mean": 0.7754,
+            "correct_mean": 0.6911,
+            "false_alarms": null,
+            "misses": {
+              "count": 14,
+              "of": 200,
+              "rate": 0.07,
+              "interval_95": [
+                0.0422,
+                0.1141
+              ]
+            },
+            "cost": {
+              "requests": 8000,
+              "answered": 8000,
+              "reference_requests": 8000,
+              "prompt_tokens": 113331,
+              "completion_tokens": 16135,
+              "if_each_were_an_order": "2000000000"
+            }
+          },
+          "slightly degraded": {
+            "about": "the declared model, a little worse",
+            "checks": 200,
+            "samples": 8000,
+            "similar": 170,
+            "different": 30,
+            "not_enough_evidence": 0,
+            "agree_mean": 0.919,
+            "correct_mean": 0.8417,
+            "false_alarms": null,
+            "misses": {
+              "count": 170,
+              "of": 200,
+              "rate": 0.85,
+              "interval_95": [
+                0.7939,
+                0.8929
+              ]
+            },
+            "cost": {
+              "requests": 8000,
+              "answered": 8000,
+              "reference_requests": 8000,
+              "prompt_tokens": 113331,
+              "completion_tokens": 16135,
+              "if_each_were_an_order": "2000000000"
+            }
+          },
+          "missing": {
+            "about": "the declared model, one answer in four missing",
+            "checks": 200,
+            "samples": 8000,
+            "similar": 1,
+            "different": 0,
+            "not_enough_evidence": 199,
+            "agree_mean": 0.973,
+            "correct_mean": 0.8378,
+            "false_alarms": {
+              "count": 0,
+              "of": 1,
+              "rate": 0.0,
+              "interval_95": [
+                0.0,
+                0.7935
+              ]
+            },
+            "misses": null,
+            "cost": {
+              "requests": 8000,
+              "answered": 5977,
+              "reference_requests": 8000,
+              "prompt_tokens": 84899,
+              "completion_tokens": 12072,
+              "if_each_were_an_order": "1494250000"
+            }
+          }
+        },
+        "seconds": {
+          "calibration": 0.353,
+          "blind": 1.011,
+          "signatures": 5.541
+        }
+      },
+      "balances": {
+        "alice": 0,
+        "buyer": 0,
+        "maintenance": 0,
+        "market contract": 0,
+        "register": 0
+      },
+      "transactions": {
+        "buyer": 0,
+        "rival": 0
+      },
+      "maintenance_fee": 0,
+      "inferences": 0,
+      "seconds": 8.4
+    },
+    {
+      "name": "rejected, appealed, strangers refused",
+      "passed": true,
+      "checks": {
+        "strangers, the buyer and an early review refused": true,
+        "entered once": true,
+        "no second wording": true,
+        "tied to the events of the order": true,
+        "an appeal alone changes no score": true,
+        "balances": true,
+        "transactions": true,
+        "inferences": true
+      },
+      "balances": {
+        "alice": 123750,
+        "buyer": -125000,
+        "maintenance": 1250,
+        "market contract": 0,
+        "register": 0
+      },
+      "transactions": {
+        "buyer": 3,
+        "rival": 0
+      },
+      "maintenance_fee": 1250,
+      "inferences": 1,
+      "seconds": 17.3
+    },
+    {
+      "name": "killed while entering",
+      "passed": true,
+      "checks": {
+        "nothing is sent twice meanwhile": true,
+        "found after the restart": true,
+        "one entry": true,
+        "balances": true,
+        "transactions": true,
+        "inferences": true
+      },
+      "balances": {
+        "alice": 0,
+        "buyer": 0,
+        "maintenance": 0,
+        "market contract": 0,
+        "register": 0
+      },
+      "transactions": {
+        "buyer": 1,
+        "rival": 0
+      },
+      "maintenance_fee": 0,
+      "inferences": 0,
+      "seconds": 5.1
+    },
+    {
+      "name": "contradictory reviews and texts",
+      "passed": true,
+      "checks": {
+        "one review is enough for the second count": true,
+        "reviewers disagree": true,
+        "who trusts nobody sees no review": true,
+        "the buyer may repeat it unchanged": true,
+        "contradictory texts are recognised": true,
+        "balances": true,
+        "transactions": true,
+        "inferences": true
+      },
+      "balances": {
+        "alice": 0,
+        "buyer": 0,
+        "maintenance": 0,
+        "market contract": 0,
+        "register": 0
+      },
+      "transactions": {
+        "buyer": 0,
+        "rival": 0
+      },
+      "maintenance_fee": 0,
+      "inferences": 0,
+      "seconds": 10.3
+    },
+    {
+      "name": "review corrected, counted again",
+      "passed": true,
+      "checks": {
+        "the first review stays visible": true,
+        "counted again without the rejection": true,
+        "score and order of the market as before": true,
+        "the rejection stays on record": true,
+        "balances": true,
+        "transactions": true,
+        "inferences": true
+      },
+      "balances": {
+        "alice": 0,
+        "buyer": 0,
+        "maintenance": 0,
+        "market contract": 0,
+        "register": 0
+      },
+      "transactions": {
+        "buyer": 0,
+        "rival": 0
+      },
+      "maintenance_fee": 0,
+      "inferences": 0,
+      "seconds": 5.3
+    },
+    {
+      "name": "replay and independent readers",
+      "passed": true,
+      "checks": {
+        "the same transaction does not count again": true,
+        "two programs without records agree": true,
+        "balances": true,
+        "transactions": true,
+        "inferences": true
+      },
+      "balances": {
+        "alice": 0,
+        "buyer": 0,
+        "maintenance": 0,
+        "market contract": 0,
+        "register": 0
+      },
+      "transactions": {
+        "buyer": 0,
+        "rival": 0
+      },
+      "maintenance_fee": 0,
+      "inferences": 0,
+      "seconds": 1.5
+    },
+    {
+      "name": "too late, and a withdrawn rejection",
+      "passed": true,
+      "checks": {
+        "no review after the time": true,
+        "silence decides nothing": true,
+        "the buyer can still put it right": true,
+        "balances": true,
+        "transactions": true,
+        "inferences": true
+      },
+      "balances": {
+        "alice": 123750,
+        "buyer": -125000,
+        "maintenance": 1250,
+        "market contract": 0,
+        "register": 0
+      },
+      "transactions": {
+        "buyer": 4,
+        "rival": 0
+      },
+      "maintenance_fee": 1250,
+      "inferences": 1,
+      "seconds": 19.1
+    }
+  ],
+  "logs_are_clean": true,
+  "listings_are_clean": true,
+  "cleanup": {
+    "programs_that_had_to_be_killed": 0,
+    "ports_still_open": 0,
+    "temporary_folder_removed": true
+  }
+}
