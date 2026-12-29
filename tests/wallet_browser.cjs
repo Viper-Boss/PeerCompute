@@ -6,6 +6,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const {chromium} = require("playwright");
+const {piece} = require("./browser_help.cjs");
 const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = process.argv[3];
 
 // The simulated issuer is an open account of the test chain of this demo.
@@ -117,7 +118,7 @@ async function main() {
     await card.waitFor({state: "detached", timeout: 15000});
     const kept = page.locator("#owed");
     await kept.waitFor({timeout: 20000});
-    assert.match(await kept.textContent(), /有 [0-9.]+ simUSDC 没能转给你/);
+    assert.match(await kept.textContent(), /有 [0-9.]+ 模拟 USDC 没能转给你/);
     // The seller sees the same for its own part, can have it only after the pause, and then once.
     const seller = await context.newPage(), collect = seller.locator("#collect"), arrived = seller.locator("#income .tile .big").first();
     seller.on("pageerror", e => seen.push("error " + e.message));
@@ -126,11 +127,10 @@ async function main() {
     await seller.getByText("有 0.12375 模拟 USDC 没能转给你").waitFor();
     const income = await arrived.textContent();
     await collect.click();
-    await seller.locator("#toast:not([hidden])").waitFor({timeout: 15000});
-    assert.ok(!(await seller.locator("#toast").textContent()).includes("已领取"), "collected in spite of the pause");
+    await seller.getByText("现在还领不了").waitFor({timeout: 15000});
     assert.ok(await collect.isVisible(), "the offer stays");
     assert.ok(await seller.evaluate(() => document.documentElement.scrollWidth - innerWidth) <= 0, "the console is too wide");
-    if (folder) await seller.locator("#income").screenshot({path: path.join(folder, "collect-seller-" + size + ".png")});
+    if (folder) { await seller.locator("#toast").waitFor({state: "hidden", timeout: 15000}); await piece(seller.locator("#income"), path.join(folder, "collect-seller-" + size + ".png")); }
     await issuer(page, "unpause()");
     await collect.click();
     await seller.getByText("已领取。").waitFor({timeout: 15000});
