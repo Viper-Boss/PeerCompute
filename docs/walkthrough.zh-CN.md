@@ -97,7 +97,7 @@ uv run peercompute market list
 uv run peercompute market quote 卖家地址/chat
 ```
 
-把问题写进 `question.txt`，然后购买。`250000` 是 0.25 mUSD，也是这次的最高支出：
+把问题写进 `question.txt`，然后购买。`250000` 是 0.25 模拟 USDC，也是这次的最高支出：
 
 ```bash
 uv run peercompute market buy 卖家地址/chat --revision 1 --max-spend 250000 --prompt-file question.txt
@@ -114,6 +114,14 @@ uv run peercompute buyer orders
 ```bash
 uv run peercompute market ledger
 ```
+
+把每一单和币的实际转账逐单核对。有一处不符，退出码就是 1：
+
+```bash
+uv run peercompute market settlement
+```
+
+命令行用 `y` 确认付款。[大厅](hall.zh-CN.md)里则由[模拟钱包](usdc-wallet.zh-CN.md)逐笔询问，可以拒签。
 
 ## 4. 争议
 
@@ -143,7 +151,7 @@ uv run peercompute dispute show 订单号
 uv run peercompute dispute withdraw-rejection 订单号 --text-file reply.txt
 ```
 
-申诉、复核和更正都不移动钱。完整规则见[争议与申诉](disputes.zh-CN.md)和[按量单的争议](metered-disputes.zh-CN.md)。
+申诉、复核和更正都不移动钱。大厅里的[争议中心](dispute-centre.zh-CN.md)还能看时间线和倒计时，导出、核对证据文件。更多规则见[争议与申诉](disputes.zh-CN.md)和[按量单的争议](metered-disputes.zh-CN.md)。
 
 ## 5. 出了问题怎么办
 
@@ -153,6 +161,18 @@ uv run peercompute dispute withdraw-rejection 订单号 --text-file reply.txt
 uv run peercompute buyer status 订单号
 ```
 
+不确定付过没有时，和测试链逐单核对。只读，不付款：
+
+```bash
+uv run peercompute buyer reconcile
+```
+
+如果订单结束时币被暂停或账户被冻结，款项会留在合约里，恢复后领取。没有待领款时，这条命令什么也不做：
+
+```bash
+uv run peercompute market collect
+```
+
 | 情况 | 怎么办 | 钱 |
 |---|---|---|
 | 买家程序或电脑关了 | 重新打开，用 `buyer fetch 订单号` 取回答，**不要重新买** | 不会重复付款 |
@@ -160,6 +180,7 @@ uv run peercompute buyer status 订单号
 | 卖家推理时断线 | 卖家重启后自动退款，不会重跑 | 全额退回 |
 | 买家收到后不表态 | 验收期（默认 10 分钟）过后，卖家程序自动收款 | 按验收结算 |
 | 按量单读到一半断线 | 用同一个请求再问一次，接着读，见[流式与按量计费](streaming.zh-CN.md) | 只付一次 |
+| 放回了旧备份 | 先对账，见[故障恢复与对账](recovery.zh-CN.md) | 对不上时停止新单，不当作没付款 |
 | 转发程序或大厅关了 | 不影响订单，命令行照常可用，见[没有中心也能成交](no-center.zh-CN.md) | 不变 |
 | 测试链停了 | 只能查看本机记录：`buyer orders --offline` | 暂时动不了 |
 
@@ -230,4 +251,4 @@ uv run peercompute upgrade check .peercompute/provider
 
 ## 8. 这份指南没有证明什么
 
-没有真实模型，没有评判回答质量，没有跨网络实测，没有真实 USDC。完整清单见[联合验收](acceptance.zh-CN.md#6-没有证明的事)。
+没有真实模型，没有评判回答质量，没有跨网络实测，没有真实 USDC。完整清单见[联合验收](acceptance.zh-CN.md#7-没有证明的事)。

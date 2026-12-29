@@ -8,6 +8,7 @@ const path = require("node:path");
 function playwright() {
   try { return require("playwright"); } catch { return require(path.join(execSync("npm root -g", {encoding: "utf8"}).trim(), "playwright")); }
 }
+const {piece} = require("./browser_help.cjs");
 const plan = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 
 function blot() {
@@ -18,7 +19,7 @@ function blot() {
 async function main() {
   const browser = await playwright().chromium.launch(), seen = [];
   for (const [size, width] of [["wide", 1280], ["narrow", 390]]) {
-    for (const {page: which, tab, name, press} of plan.shots) {
+    for (const {page: which, tab, name, card, press, part} of plan.shots) {
       const context = await browser.newContext({viewport: {width, height: size === "wide" ? 900 : 1200}, deviceScaleFactor: 2, locale: "zh-CN"});
       const page = await context.newPage();
       page.on("pageerror", e => seen.push("error " + e.message));
@@ -26,9 +27,11 @@ async function main() {
       await page.goto(plan.pages[which]);
       if (tab) await page.getByRole("tab", {name: tab}).click();
       if (press) {
-        const button = page.getByRole("button", {name: press}).first();
-        await button.click();
-        await page.locator(".case").first().waitFor();
+        const one = page.locator("article", {hasText: card}).first(), more = one.getByRole("button", {name: /^展开/});
+        await one.waitFor();
+        if (await more.count()) await more.click();
+        await one.getByRole("button", {name: press}).click();
+        await page.locator(part).getByText("证据时间线").waitFor();
       }
       await page.waitForLoadState("networkidle").catch(() => {});  // a page that asks again and again is never idle
       const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
@@ -37,7 +40,8 @@ async function main() {
       await page.evaluate(blot);
       const text = await page.evaluate(() => document.body.innerText);
       assert.ok(!/0x[0-9a-f]{4}/i.test(text) && !plan.private.some(p => text.includes(p)), "something private on " + name);
-      await page.screenshot({path: path.join(plan.out, name + "-" + size + ".png")});
+      const file = path.join(plan.out, name + "-" + size + ".png");
+      if (part) await piece(page.locator(part).first(), file); else await page.screenshot({path: file});
       await context.close();
     }
   }

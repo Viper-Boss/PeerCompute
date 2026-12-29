@@ -33,7 +33,7 @@ WORDS = {"bob": "the sellers private words", "buyer": "the buyers private words"
 KINDS = {"listing": "挂牌", "normal": "正常", "seller": "卖家违约", "buyer": "买家违约", "cut": "断线", "refund": "退款", "kept": "付款受阻",
          "dispute": "争议", "recovery": "恢复", "leaving": "退出"}
 NOT_PROVEN = {
-    "model": "没有运行真实模型。回答来自替身程序，无法说明卖家真的运行了所说的模型。",
+    "model": "没有运行真实模型。回答来自替身程序，无法说明卖家真的运行了所说的模型。页面上标为“实测”的速度，也是替身程序的速度。",
     "quality": "没有评判回答好坏。程序只核对签名、单号、字数和摘要，付款不等于质量合格。",
     "network": "只有一台电脑，全部走 127.0.0.1。没有验证不同网络、家用路由器、真实延迟或攻击流量。",
     "money": "只有本机测试链上的模拟 USDC。没有接入真实 USDC、真实钱包、公共测试网或主网。",
@@ -41,10 +41,10 @@ NOT_PROVEN = {
     "count": "这里的程序都如实计数。虚报用量由合约测试和 tests/test_streaming.py 覆盖，本次演练没有演示。",
     "people": "没有验证真实身份。同一个人可以有许多地址；World ID 只有模拟。",
 }
-PICTURES = [  # which page, which tab, name of the file, and perhaps a button to press before
+PICTURES = [  # which page, which tab, name of the file; perhaps a button of one card to press before, and then only a part
     {"page": "hall", "tab": "找算力", "name": "market"},
     {"page": "hall", "tab": "我的订单", "name": "orders"},
-    {"page": "hall", "tab": "我的订单", "name": "dispute", "press": "争议中心"},
+    {"page": "hall", "tab": "我的订单", "name": "dispute", "card": "已拒收", "press": "争议中心", "part": ".case"},
     {"page": "hall", "tab": "维护费", "name": "fees"},
     {"page": "console", "tab": None, "name": "seller"},
 ]
