@@ -16,7 +16,8 @@ import uvicorn
 from requests import RequestException
 from web3.exceptions import Web3Exception
 
-from . import comparison, devchain, idle, metering, negotiation, nodes, webui, worldid
+from . import comparison, devchain, failover, idle, metering, negotiation, nodes, selection, webui, worldid
+from . import review as reviewing
 from . import market as trading
 from .advice import advise, as_text, deadline_view, deadlines, moment, passed
 from .buyer import (
@@ -38,7 +39,7 @@ from .hall import Hall, hall_app
 from .local import LockedError, existing_address, load_or_create_key, load_or_create_token, write_private
 from .owner import Owner
 from .procs import interrupt_on_termination
-from .protocol import NOT_PROOF, ProtocolError, sign
+from .protocol import NOT_PROOF, Objection, ProtocolError, new_salt, salted_digest, sign
 from .provider import ProviderService, admin_app, public_app
 from .store import Store
 from .tape import Tape
@@ -468,7 +469,7 @@ def buyer_buy(
               schedule=comparison.schedule(info, int(time.time())))
 
 
-def _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wait, *, entry=None, priced=None, reserve=True, **costs) -> None:
+def _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wait, *, entry=None, priced=None, reserve=True, instead_of=None, **costs) -> None:
     """From an offer that was checked to the end of the order: show it, ask, pay, receive, ask again."""
     show({"seller": offer.quote.seller, "price": offer.quote.amount, "terms": offer.terms.model_dump(),
           "deliver_within_s": offer.quote.deliveryWindow, "review_within_s": offer.quote.reviewWindow,
@@ -477,9 +478,10 @@ def _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wai
     if not yes:
         typer.confirm(f"Lock {offer.quote.amount} base units of test mUSD?", abort=True)
     agreed = time.monotonic()
-    guard = (lambda: trading.recheck(service, entry, offer, priced)) if entry else None
+    recheck = (lambda: trading.recheck(service, entry, offer, priced)) if entry else None
+    guard = (lambda new: failover.guard(service.chain, service.home, text, offer.quote.seller, new, instead_of)) if entry else None
     purchase = service.fund(url, offer, text, max_tokens, round(temperature * 1000), seed,
-                            before_payment=guard, reserve=reserve)
+                            before_payment=recheck, reserve=reserve, guard=guard, instead_of=instead_of)
     typer.echo(f"order {purchase.order_id}\nfunded in {purchase.fund_tx}")
     _deliver(service, purchase, wait, agreed=agreed)
     if yes or typer.confirm("Confirm delivery and pay the seller?"):
@@ -1026,6 +1028,72 @@ def market_list(
     }))
 
 
+def _write_new(path: Path, evidence: metering.Evidence) -> None:
+    with path.open("x", encoding="utf-8", newline="\n") as file:
+        file.write(evidence.model_dump_json())
+
+
+@meter_cli.command("correct")
+def meter_correct(
+    files: Annotated[list[Path], typer.Argument(help="Files with statements of this meter.")],
+    reason: Annotated[int, typer.Option(min=1, max=len(metering.CORRECTIONS), help="; ".join(f"{k}: {v}" for k, v in metering.CORRECTIONS.items()))],
+    out: Annotated[Path, typer.Option(help="New file with the old statements and the corrections.")],
+    hour: Annotated[int | None, typer.Option(help="Only the statements about this hour (Unix time).")] = None,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = METER_HOME,
+):
+    """Take back wrong statements. The originals stay in the file; buyers who read it no longer count them."""
+    chain = _market(rpc, deployment).node_market()
+    made = metering.correct([metering.Evidence.load(f) for f in files], reason, chain.block_time(), chain.deployment.nodes,
+                            load_or_create_key(home), hour)
+    _write_new(out, made)
+    typer.echo(f"{len(made.corrections)} corrections; no statement was removed")
+
+
+@market.command("review")
+def market_review(listing: str, verifiers: Verifiers = None, evidence: EvidenceFiles = None,
+                  rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
+    """Why a listing has its score: history, trades between the same addresses, measurements, corrections, objections.
+
+    Shows ranges and periods, no buyers and no orders. It never decides that somebody cheated."""
+    files = _evidence(evidence, verifiers)
+    typer.echo(_plain_json(reviewing.review(_market(rpc, deployment), listing, evidence=files,
+                                            trust=worldid.Trust.load(verifiers) if verifiers else None)))
+
+
+@market.command("object")
+def market_object(
+    reason: Annotated[int, typer.Option(min=1, max=len(metering.OBJECTIONS), help="; ".join(f"{k}: {v}" for k, v in metering.OBJECTIONS.items()))],
+    text_file: Annotated[Path, typer.Option(help="Your reasons. Only a salted digest is written into the new file.")],
+    out: Annotated[Path, typer.Option(help="New file for buyers.")],
+    evidence: Annotated[list[Path] | None, typer.Option(help="Object to what these files say about your pools.")] = None,
+    order: Annotated[str | None, typer.Option(help="Object to the rejection of this order.")] = None,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = SELLER_HOME,
+):
+    """As a seller, put on record that you disagree. It changes no score and moves no money; the original stays."""
+    if bool(evidence) == bool(order):
+        raise typer.BadParameter("name either --evidence or --order")
+    account, chain, text = load_or_create_key(home), _market(rpc, deployment), text_file.read_text(encoding="utf-8-sig")
+    files = [metering.Evidence.load(f) for f in evidence or ()]
+    if order:
+        found = _contract_of(chain, order, None).order(order)
+        if (found.state, found.seller) != ("Rejected", account.address):
+            raise BuyerError("this is not a rejected order of yours")
+    about = [order] if order else reviewing.statements_about(chain, files, account.address)
+    if not about:
+        raise BuyerError("these files say nothing about your pools")
+    made, now = [], chain.block_time()
+    for what in about:
+        salt = new_salt()
+        said = Objection(seller=account.address, kind=int(bool(order)), about=what, reason=reason,
+                         text=salted_digest(salt, text), issuedAt=now)
+        write_private(home / "objections" / f"{said.text}.json", json.dumps({"about": what, "salt": salt, "text": text}))
+        made.append(metering.SignedObjection(objection=said, signature=sign(said, chain.deployment.market, account)))
+    _write_new(out, metering.Evidence(
+        version=2, hours=tuple(h for f in files for h in f.hours), corrections=tuple(c for f in files for c in f.corrections),
+        objections=(*(o for f in files for o in f.objections), *made)))
+    typer.echo(f"{len(made)} objections. Your text and its salt stay in {home / 'objections'}")
+
+
 def _trust_view(entry, checked: dict, record: comparison.History, known: dict,
                 capacity: comparison.Capacity | None = None) -> dict:
     """Identity and performance side by side, never mixed into one."""
@@ -1163,6 +1231,8 @@ def market_buy(
     max_tokens: int = 256,
     temperature: Annotated[float, typer.Option(min=0, max=2)] = 0.0,
     seed: int = 0,
+    instead_of: Annotated[str | None, typer.Option(help="The ended order that this one replaces, see `market switch`.")] = None,
+    same_question: Annotated[bool, typer.Option("--same-question", help="With --instead-of: ask what that order asked.")] = False,
     locked: Annotated[str | None, typer.Option(help="Pay the price agreed on with `market negotiate`; its order id.")] = None,
     yes: Annotated[bool, typer.Option("--yes", help="Do not ask before paying or confirming.")] = False,
     wait: float = 300,
@@ -1170,7 +1240,16 @@ def market_buy(
 ):
     """Buy from exactly this listing. Never changes to another seller; other `buyer` commands work as usual after."""
     text = prompt_file.read_text(encoding="utf-8-sig") if prompt_file else prompt
-    chain = _market(rpc, deployment, home, key=True)
+    if same_question and (not instead_of or text):
+        raise typer.BadParameter("--same-question needs --instead-of and no other prompt")
+    chain, replaced = _market(rpc, deployment, home, key=True), {}
+    if instead_of:
+        old = failover.standing(chain, home, instead_of)
+        if not old.ended:
+            raise failover.Blocked(old.code, instead_of, old.wait)
+        replaced = {"instead_of": {"order": old.order, "state": old.state, "seller": old.seller, "came_back": old.back}}
+    if same_question:
+        text = stored_purchase(home, instead_of).sent.prompt
     entry = trading.at_revision(chain, listing, revision)
     chain = chain.settling(entry.listing.market)
     service, priced = _asker(chain, home), None
@@ -1185,10 +1264,78 @@ def market_buy(
         raise BuyerError("this seller runs an earlier version that cannot reserve a slot; nothing was paid")
     typer.echo(FEE_RULE)
     _purchase(service, entry.listing.url, offer, text, max_tokens, temperature, seed, yes, wait,
-              entry=entry, priced=priced, costs=trading.costs(chain, offer.quote.amount),
+              entry=entry, priced=priced, instead_of=instead_of, **({"replaces": replaced["instead_of"]} if replaced else {}),
+              costs=trading.costs(chain, offer.quote.amount),
               pricing={**trading.price_view(entry), "locked_until": moment(offer.quote.expiresAt),
                        **({"price_of_the_hour": priced.tag.listAmount} if priced else {})},
               schedule=comparison.schedule(info, int(time.time())))
+
+
+def _pick(chain, home, wish: selection.Wish, verifiers, evidence) -> dict:
+    files, service = _evidence(evidence, verifiers), _asker(chain, home)
+    try:
+        report = comparison.compare(chain, service, evidence=files, trust=worldid.Trust.load(verifiers) if verifiers else None)
+    finally:
+        service.http.close()
+    rows = {row["node"]: row for row in report["rows"]}
+    found = selection.select(report["rows"], wish, int(time.time()), report["block"], report["unpriced"])
+    for view in found["chosen"]:
+        row = rows[view["node"]]
+        view |= {"model": row["model"], "price": row["price"], "score": None if row["new"] else row["score"],
+                 "history": "none yet; this is not a good record" if row["new"] else "see `market review`",
+                 "buy_with": f"market buy {view['node']} --revision {row['revision']} --max-spend {row['price']}"}
+    return {"wish": {"model": wish.model or None, "max_spend": wish.budget, "max_seconds": wish.max_seconds,
+                     "allow_unmeasured": wish.allow_unmeasured}, "block": report["block"], **found,
+            "quote": "none was asked for; a quote states how long it is valid before you pay",
+            "order": "what does not fit is left out first; then certified operators, score, price", "notice": FOUND_ONLY}
+
+
+MaxSeconds = Annotated[int | None, typer.Option(min=1, help="Longest acceptable time from the payment to the answer.")]
+Unmeasured = Annotated[bool, typer.Option("--allow-unmeasured", help="Keep sellers whose time is unknown, after the others.")]
+
+
+@market.command("pick")
+def market_pick(
+    max_spend: Annotated[int, typer.Option(min=1, help="Spending limit for the whole order, fee included.")],
+    model: str = "", max_seconds: MaxSeconds = None, allow_unmeasured: Unmeasured = False,
+    verifiers: Verifiers = None, evidence: EvidenceFiles = None,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME,
+):
+    """Which offers fit, best first, and why each of the others does not. Pays nothing and asks for no quote.
+
+    Exit code 4 if none fits."""
+    found = _pick(_market(rpc, deployment), home, selection.Wish(model, max_spend, max_seconds, allow_unmeasured), verifiers, evidence)
+    typer.echo(_plain_json(found))
+    if not found["chosen"]:
+        raise typer.Exit(4)
+
+
+@market.command("switch")
+def market_switch(
+    order_id: str,
+    max_spend: Annotated[int | None, typer.Option(min=1, help="Without it, the price of the first order.")] = None,
+    model: Annotated[str | None, typer.Option(help="Without it, the model of the first order.")] = None,
+    max_seconds: MaxSeconds = None, allow_unmeasured: Unmeasured = False,
+    verifiers: Verifiers = None, evidence: EvidenceFiles = None,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME,
+):
+    """Whether an order has ended for certain, and only then other sellers for it. Never pays or sends anything:
+    `market buy --instead-of` does, after you agreed to the new seller and quote. Exit code 4 if it may not be replaced."""
+    chain = Chain(rpc, Deployment.load(deployment), load_or_create_key(home) if existing_address(home) else None).market()
+    old = failover.standing(chain, home, order_id)
+    view = {"order": order_id, "state": old.state, "standing": old.code, "may_be_replaced": old.ended,
+            "came_back": old.back, "seconds_left": old.wait}
+    if not old.ended:
+        typer.echo(_plain_json(view | {"why_not": str(failover.Blocked(old.code, order_id)), "next": f"buyer status {order_id}"}))
+        raise typer.Exit(4)
+    purchase = failover.record(home, order_id)
+    terms = purchase and purchase.offer.terms.model
+    wish = selection.Wish(terms or "" if model is None else model, max_spend or old.amount, max_seconds, allow_unmeasured, old.seller)
+    found = _pick(chain, home, wish, verifiers, evidence)
+    for choice in found["chosen"]:
+        choice["buy_with"] += f" --instead-of {order_id} --same-question" + (
+            f" --max-tokens {purchase.sent.request.maxTokens}" if purchase else "")
+    typer.echo(_plain_json(view | found))
 
 
 @market.command("hall")

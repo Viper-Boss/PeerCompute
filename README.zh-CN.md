@@ -64,6 +64,7 @@ uv run python scripts/demo.py config/provider.simulated.toml
 | **自愿 World ID 认证。** 在合格报价中，认证过的卖家优先显示。目前仅为本地模拟，从未验证过真实身份，也不能证明硬件或模型。 | [节点与认证](docs/worldid.zh-CN.md) |
 | **浮动定价与闲时出售。** 价格跟随成交，自动议价受双方限价约束，电脑空闲时才出售。仅模拟信号。 | [定价与议价](docs/pricing-rule1.zh-CN.md) · [闲时出售](docs/idle.zh-CN.md) |
 | **在浏览器里操作。** 买家交易大厅、卖家控制台和维护费看板，仅限本机。 | [交易大厅](docs/hall.zh-CN.md)<br>`uv run python scripts/hall_demo.py` |
+| **给出理由。** 为什么选中或排除某个卖家，原单结束后如何换卖家，评分的来源与更正。 | [选购与换卖家](docs/picking.zh-CN.md) · [评分解释与复核](docs/review.zh-CN.md) |
 
 **挂牌信息由卖家声明。** 实验评分只依据卖家历史，同一卖家仍能使用多个地址。**市价可能被操纵**，大量虚假账户互相交易就能推动价格，请设好底价、封顶和预算。
 

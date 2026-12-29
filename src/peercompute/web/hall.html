@@ -21,12 +21,15 @@
         <label>模型名称<input id="f-model" type="search" maxlength="80" placeholder="全部"></label>
         <label>预算上限（mUSD／次）<input id="f-budget" inputmode="decimal" autocomplete="off" placeholder="例如 0.3"></label>
         <label>排序<select id="f-sort"><option value="rank">综合推荐</option><option value="price">价格从低到高</option><option value="score">评分从高到低</option></select></label>
-        <label class="check"><input id="f-free" type="checkbox" checked><span>只看现在能开工的</span></label>
+        <label>最长等待（秒，付款到出结果）<input id="f-wait" inputmode="numeric" autocomplete="off" placeholder="不限"></label>
+        <label class="check"><input id="f-unmeasured" type="checkbox"><span>没有实测时延的也列出</span></label>
       </div>
       <div class="row spread"><span id="found" class="dim" role="status"></span><span id="again"></span></div>
     </div>
+    <div id="switching"></div>
     <div id="quote"></div>
     <div id="offers" class="offers"></div>
+    <div id="excluded"></div>
   </section>
   <section id="orders" role="tabpanel" aria-labelledby="tab-orders" hidden></section>
   <section id="fees" role="tabpanel" aria-labelledby="tab-fees" hidden></section>

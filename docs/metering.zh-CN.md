@@ -62,7 +62,11 @@ uv run peercompute market compare --verifiers trust.toml --evidence evidence.jso
 
 超过 24 小时的计量不再影响分数。拒收和退款历史一直保留。
 
-## 5. 本地演练
+## 5. 算错了怎么更正
+
+计量方可以撤回自己的声明，卖家可以登记异议，原记录都会保留。见[评分解释与复核](review.zh-CN.md)。
+
+## 6. 本地演练
 
 自动演练正常、爆量和缺少证据等情况，约半分钟：
 
@@ -80,7 +84,7 @@ uv run peercompute meter address
 uv run peercompute meter simulate 节点编号 --times 2.3 --hours 3 --out evidence.json
 ```
 
-## 6. 限制
+## 7. 限制
 
 - 真实的计量方需要能独立看到全部输出，并测出同型号显卡的基准。这两件事都还没有实现
 - 计量方本身也可能出错或作弊，签名只能证明是谁说的

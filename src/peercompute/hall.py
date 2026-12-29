@@ -17,7 +17,8 @@ from typing import Annotated, Literal
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import comparison, negotiation
+from . import comparison, failover, negotiation, selection
+from . import review as reviewing
 from . import market as trading
 from .advice import advise
 from .buyer import BuyerError, BuyerService, Purchase, SavedAnswer, UnusableRecord, stored_purchase
@@ -26,10 +27,11 @@ from .fees import FeeIndex
 from .market import Entry
 from .protocol import NOT_PROOF, Offer, PricedOffer, digest, fee_on
 from .tape import Tape
-from .webui import Problem, Yes, explain, label, new_app
+from .webui import BLOCKED, Problem, Yes, explain, label, new_app
 
 log = logging.getLogger("peercompute.hall")
 MAX_DRAFTS, MAX_ORDERS = 20, 100
+KEEP = 8  # seconds for which the answers of the sellers are used again
 Amount = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,30}$")]  # base units, as text: browsers round large numbers
 OrderId = Annotated[str, Field(pattern=r"^0x[0-9a-f]{64}$")]
 DONE = {"confirm": "Settled", "reject": "Rejected", "refund": "Refunded"}
@@ -39,10 +41,24 @@ class Body(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
+class PickWanted(Body):
+    model: str = Field("", max_length=80)
+    budget: Amount | None = None
+    max_seconds: int | None = Field(None, ge=1, le=86400)
+    allow_unmeasured: bool = False
+    instead_of: OrderId | None = None  # only offers of other sellers, and only once that order has ended
+    fresh: bool = False
+
+
+class ReviewWanted(Body):
+    listing: str = Field(max_length=200)
+
+
 class QuoteWanted(Body):
     listing: str = Field(max_length=200)
     revision: int = Field(ge=1)
     budget: Amount
+    instead_of: OrderId | None = None
 
 
 class PayWanted(Body):
@@ -52,6 +68,7 @@ class PayWanted(Body):
     temperature_milli: int = Field(0, ge=0, le=2000)
     seed: int = Field(0, ge=0, lt=2**32)
     agreed: Yes
+    new_seller: str | None = Field(None, max_length=42)  # to replace an order, the page repeats whom the user agreed to
 
 
 class ActionWanted(Body):
@@ -74,6 +91,7 @@ class Draft:
     state: str = "quoted"  # quoted, reserved, paying, paid, failed, cancelled
     held_until: int | None = None
     trouble: Problem | None = None
+    instead_of: failover.Standing | None = None
     paid_out: bool | None = None  # after a failure: whether money may have moved
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -99,6 +117,7 @@ class Hall:
         self._drafts: dict[str, Draft] = {}
         self._lock, self._order_locks = threading.Lock(), {}
         self._pool = ThreadPoolExecutor(workers, thread_name_prefix="hall")
+        self._look_lock, self._seen = threading.Lock(), None
 
     def close(self) -> None:
         self._pool.shutdown(wait=False, cancel_futures=True)
@@ -115,9 +134,35 @@ class Hall:
             "drafts": [self._draft_view(d) for d in drafts], "not_proof": NOT_PROOF,
         }
 
-    def market(self) -> dict:
+    def _look(self, fresh: bool = True) -> dict:
+        """What the sellers of this computer say now, or said a moment ago: typing a filter must not flood them."""
+        with self._look_lock:
+            if fresh or self._seen is None or time.monotonic() - self._seen[0] > KEEP:
+                report = comparison.compare(self.chain, self._service(self.chain), trust=self.trust, evidence=self.evidence)
+                self._seen = time.monotonic(), report
+            return self._seen[1]
+
+    def pick(self, wanted: PickWanted) -> dict:
+        """The offers that fit, best first, and the others with the reason. Asks for no quote and pays nothing."""
+        old = self._ended(wanted.instead_of) if wanted.instead_of else None
+        wish = selection.Wish(wanted.model.strip(), wanted.budget and int(wanted.budget), wanted.max_seconds,
+                              wanted.allow_unmeasured, old and old.seller)
+        report = self._look(wanted.fresh)
+        found = selection.select(report["rows"], wish, int(time.time()), report["block"], report["unpriced"])
+        shown = self.market(report)
+        rows = {row["node"]: row for row in shown.pop("rows")}
+        return {**shown, "total": len(report["rows"]) + len(report["unpriced"]), "quotes": "none yet",
+                "rows": [{**rows[v["node"]], "pick": v} for v in found["chosen"] if v["node"] in rows],
+                "excluded": [{"model": label(rows[v["node"]]["terms"]["model"]) if v["node"] in rows else None, **v}
+                             for v in found["excluded"]]}
+
+    def review(self, wanted: ReviewWanted) -> dict:
+        """Why one listing has its score. No seller is asked."""
+        return reviewing.review(self.chain, wanted.listing, trust=self.trust, evidence=self.evidence)
+
+    def market(self, report: dict | None = None) -> dict:
         """Asks the listed sellers of this computer how they are. No quote, no key and no money is involved."""
-        report = comparison.compare(self.chain, self._service(self.chain), trust=self.trust, evidence=self.evidence)
+        report = report or self._look()
         listed = {e.ref: e for e in trading.read_board(self.chain)[0]}
         rows = []
         for row in comparison.exact(report)["rows"]:
@@ -135,7 +180,10 @@ class Hall:
     def quote(self, wanted: QuoteWanted) -> dict:
         """A signed quote, checked against the listing and the budget. No slot is taken and nothing is sent to the
         chain."""
+        old = self._ended(wanted.instead_of) if wanted.instead_of else None
         entry, budget = trading.at_revision(self.chain, wanted.listing, wanted.revision), int(wanted.budget)
+        if old and entry.seller == old.seller:
+            raise failover.Blocked("same_seller", old.order)
         service = self._service(self.chain.settling(entry.listing.market))
         priced = None
         if entry.listing.pricing:
@@ -145,7 +193,7 @@ class Hall:
         info = service.info(entry.listing.url)
         if not isinstance(info.get("reservations"), dict):
             raise Problem("old_seller", "卖家的程序版本太旧，不能预留名额，没有付款。")
-        draft = Draft(secrets.token_urlsafe(9), entry, service, offer, priced, budget, info)
+        draft = Draft(secrets.token_urlsafe(9), entry, service, offer, priced, budget, info, instead_of=old)
         with self._lock:
             for old in [d for d in self._drafts.values() if d.state in ("quoted", "failed", "cancelled")]:
                 del self._drafts[old.id]
@@ -181,6 +229,8 @@ class Hall:
             "max_prompt_chars": d.offer.terms.max_prompt_chars, "max_output_tokens": d.offer.terms.max_output_tokens,
             "schedule": comparison.schedule(d.info, int(time.time())),
             "trouble": d.trouble and {"error": d.trouble.code, "message": d.trouble.message}, "may_be_paid": d.paid_out,
+            "instead_of": d.instead_of and {"order": d.instead_of.order, "seller": d.instead_of.seller,
+                                            "amount": str(d.instead_of.amount), "back": str(d.instead_of.back)},
         }
 
     def reserve(self, draft_id: str) -> dict:
@@ -220,12 +270,16 @@ class Hall:
                 raise Problem("not_reserved", "请先预留名额，再确认付款。")
             if int(wanted.amount) != quote.amount or quote.amount > draft.budget:
                 raise Problem("other_amount", "金额与报价不一致，没有付款。请重新核对。")
+            if draft.instead_of and wanted.new_seller != quote.seller:
+                raise Problem("new_seller", "换卖家需要你确认新的卖家，没有付款。")
             if len(wanted.prompt) > terms.max_prompt_chars or wanted.max_tokens > terms.max_output_tokens:
                 raise Problem("too_long", "问题或输出长度超过卖家允许的上限，没有付款。")
             if quote.expiresAt <= draft.service.chain.now():
                 raise Problem("expired", "报价已过期，没有付款。请重新获取报价。")
             if draft.held_until <= time.time():
                 raise Problem("reservation_over", "预留已结束，没有付款。请重新获取报价。")
+            # `fund` asks this again under its lock. Here it only gives a quick answer.
+            self._guard(draft, wanted.prompt, draft.order_id)
             draft.state = "paying"
             self.jobs[draft.order_id] = Job("paying", about={
                 "amount": str(quote.amount), "seller": quote.seller, "model": label(terms.model)})
@@ -238,7 +292,9 @@ class Hall:
             purchase = service.fund(
                 draft.entry.listing.url, draft.offer, wanted.prompt, wanted.max_tokens, wanted.temperature_milli,
                 wanted.seed, reserve=True,
-                before_payment=lambda: trading.recheck(service, draft.entry, draft.offer, draft.priced))
+                before_payment=lambda: trading.recheck(service, draft.entry, draft.offer, draft.priced),
+                guard=lambda new: self._guard(draft, wanted.prompt, new),
+                instead_of=draft.instead_of and draft.instead_of.order)
         except BaseException as error:
             draft.trouble = explain(error)
             # `fund` removes the record if it is certain that nothing was paid. Otherwise the order list has it.
@@ -275,22 +331,44 @@ class Hall:
         if purchase is None:
             raise Problem("no_record", "本机没有这笔订单的记录。", 404)
         contract = self.chain.settling(purchase.offer.escrow)
-        if contract is None and purchase.offer.escrow == self.chain.base_escrow:
-            contract = self._direct()
         if contract is None:
             raise Problem("other_chain", "这笔订单属于另一条测试链。")
         service = self._service(contract)
         return service.load(order_id), service
 
-    def _direct(self):
-        from dataclasses import replace
+    # -- another seller, after the first order has ended ---------------------------------------------
+    def _standing(self, order_id: str) -> failover.Standing:
+        if (self.home / "orders" / f"{order_id}.json").exists():
+            return failover.standing(self.chain, self.home, order_id)
+        job = self.jobs.get(order_id)
+        if not job or not job.about or job.phase != "failed":
+            raise failover.Blocked("no_record" if not job else "in_progress", order_id)
+        # The record was removed because it was certain that nothing had been paid.
+        return failover.Standing(order_id, "never_paid", "None", job.about["seller"], int(job.about["amount"]))
 
-        from .chain import Chain
+    def _ended(self, order_id: str) -> failover.Standing:
+        found = self._standing(order_id)
+        if not found.ended:
+            raise failover.Blocked(found.code, order_id, found.wait)
+        return found
 
-        if not hasattr(self, "_plain"):
-            self._plain = Chain(self.chain._rpc_url, replace(self.chain.deployment, escrow=self.chain.base_escrow),
-                                self.chain.account)
-        return self._plain
+    def _guard(self, draft: Draft, question: str, new_order: str) -> None:
+        old = draft.instead_of and draft.instead_of.order
+        failover.guard(draft.service.chain, self.home, question, draft.offer.quote.seller, new_order, old,
+                       removed=bool(old) and not (self.home / "orders" / f"{old}.json").exists())
+
+    def switch(self, order_id: str) -> dict:
+        """Whether this question may go to another seller now, and if not, what to do about the first order."""
+        found = self._standing(order_id)
+        purchase = failover.record(self.home, order_id) if found.ended else None
+        view = {"order": order_id, "allowed": found.ended, "code": found.code, "state": found.state,
+                "seller": found.seller, "amount": found.amount and str(found.amount), "wait": found.wait,
+                "back": None if found.back is None else str(found.back),
+                "message": None if found.ended else BLOCKED[found.code]}
+        if purchase:  # the buyer's own words, for the buyer's own page, once no other seller can still answer them
+            view |= {"model": label(purchase.offer.terms.model), "question": purchase.sent.prompt,
+                     "max_tokens": purchase.sent.request.maxTokens}
+        return view
 
     def order(self, order_id: str) -> dict:
         try:
@@ -316,6 +394,7 @@ class Hall:
                            "fee": str(fee_on(half, bps))},
                 "refund": {"back": str(quote.amount), "seller": "0", "fee": "0"}},
             "answer": None if answer is None else "ready" if answer.viewable else "bad",
+            "instead_of": purchase.instead_of,
             "phase": job.phase if job else None, "trouble": job.trouble.message if job and job.trouble else None,
         }
         try:
@@ -393,6 +472,18 @@ def hall_app(hall: Hall) -> FastAPI:
     @app.get("/api/market")
     def market():
         return hall.market()
+
+    @app.post("/api/pick")
+    def pick(wanted: PickWanted):
+        return hall.pick(wanted)
+
+    @app.post("/api/review")
+    def review(wanted: ReviewWanted):
+        return hall.review(wanted)
+
+    @app.get("/api/orders/{order}/switch")
+    def switch(order: OrderId):
+        return hall.switch(order)
 
     @app.get("/api/fees")
     def fees():
