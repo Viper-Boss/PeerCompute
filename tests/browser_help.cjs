@@ -6,6 +6,8 @@ exports.unfold = async card => {
   await more.waitFor();
   if (await more.getAttribute("aria-expanded") === "false") await more.click();
 };
+// The whole page, seen from its top: what stays in sight while scrolling is drawn where one is.
+exports.whole = async (page, path) => { await page.evaluate(() => scrollTo(0, 0)); await page.screenshot({path, fullPage: true}); };
 // Every text that is on a page now, against what is really behind it: at least 4.5 to 1, large text 3 to 1 (WCAG 2.2 AA).
 exports.contrast = (page, where = "body") => page.evaluate(where => {
   const parse = c => { const n = c.match(/[\d.]+/g).map(Number); return n.length < 4 ? [...n, 1] : n; };

@@ -7,7 +7,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const {chromium} = require("playwright");
-const {contrast} = require("./browser_help.cjs");
+const {contrast, whole} = require("./browser_help.cjs");
 const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = process.argv[3];
 
 (async () => {
@@ -18,7 +18,7 @@ const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = proc
     page.on("console", m => { if (m.type() === "error" && !/ERR_FAILED/.test(m.text())) seen.push(m.text()); });
     page.on("request", r => { if (!r.url().startsWith("http://127.0.0.1:")) seen.push("outside " + r.url()); });
     const fits = async what => { const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth); assert.ok(over <= 0, what + " is " + over + " px too wide"); };
-    const picture = async (name, options = {}) => { if (folder) await page.screenshot({path: path.join(folder, name + "-" + size + ".png"), ...options}); };
+    const picture = async name => { if (folder) await page.screenshot({path: path.join(folder, name + "-" + size + ".png")}); };
     const readable = async (what, where) => { const c = await contrast(page, where); assert.deepEqual(c.found, [], what); assert.ok(c.texts > 10); return c.lowest; };
     // the sellers cannot be asked: loading is shown, then the reason and a way to try again
     let hold = true;
@@ -106,7 +106,7 @@ const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = proc
     await offers.first().getByText("挂牌来源").waitFor();
     assert.equal(await offers.first().locator('[data-act="more"]').getAttribute("aria-expanded"), "true");
     await readable("details");
-    await picture("market-details", {fullPage: true});
+    if (folder) await whole(page, path.join(folder, "market-details-" + size + ".png"));
     await fits("details");
     await page.keyboard.press("ArrowDown");
     assert.ok(await offers.nth(1).evaluate(n => n.contains(document.activeElement)), "down goes to the next offer");

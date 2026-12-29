@@ -6,7 +6,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const {chromium} = require("playwright");
-const {unfold} = require("./browser_help.cjs");
+const {unfold, whole} = require("./browser_help.cjs");
 const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = process.argv[3];
 
 async function rpc(method, params = []) {
@@ -30,7 +30,7 @@ async function main() {
     assert.ok(wide <= 0, what + " is " + wide + " px too wide");
   }
   async function picture(page, name) {
-    if (folder) await page.screenshot({path: path.join(folder, name + ".png"), fullPage: true});
+    if (folder) await whole(page, path.join(folder, name + ".png"));
   }
   async function agree(page, button) {
     const box = page.locator("dialog"), go = box.getByRole("button", {name: button});
