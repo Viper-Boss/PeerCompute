@@ -86,7 +86,7 @@ function meters(parent, v) {
   const tiles = el("div", "tiles", null, parent);
   for (const [name, value, hint] of [
     ["首字延迟", quick(v.first_ms), "从开始读取到第一个字"],
-    ["速度", v.chars_per_s ?? "—", "字符/秒，本机实测"],
+    ["速度", v.chars_per_s ?? "—", "字符/秒，" + (v.simulated ? "模拟后端" : "本机实测")],
     ["已用额度", money(v.cost), "mUSD，最高 " + money(v.cap)],
     ["回答长度", v.counted.output, "字符，上限 " + v.max_output]]) {
     const t = el("div", "panel tile", null, tiles);

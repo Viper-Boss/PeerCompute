@@ -111,10 +111,11 @@ def test_no_confirmation_beyond_the_budget_is_ever_signed(world, monkeypatch):
     assert signed and max(signed) <= 19 and int(b.view(stream)["cost"]) <= price(25)
 
 
-def test_seller_need_not_wait_for_a_confirmation_that_will_not_come(world):
-    w = world(metered={**STEP, "confirm_wait": 25})
+@pytest.mark.parametrize("words", [60, 22])  # stopped by the budget, and written to its end a moment before
+def test_seller_need_not_wait_for_a_confirmation_that_will_not_come(world, words):
+    w = world(metered={**STEP, "confirm_wait": 25}, backend=Writer(*WORDS[:words]))
     b = w.buyer()
-    stream = b.run(w.buy(b, budget=price(20)), wait=15)
+    stream = b.run(w.buy(b, budget=price(25)), wait=15)
     assert stream.problems == [] and b.chain.order(stream.order_id).state == "Delivered"
 
 
