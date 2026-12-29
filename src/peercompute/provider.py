@@ -10,12 +10,12 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import compat, nodes
+from . import card, compat, nodes, pace
 from .backends import Backend, BackendError
 from .chain import UNREACHABLE, Chain, ChainError, Order
 from .config import ProviderConfig
 from .fleet import Gateway, NoMajority, SeatProof
-from .load_report import MIN_SAMPLES, LoadReport
+from .load_report import MIN_SAMPLES
 from .negotiation import Desk
 from .performance import Performance, summary
 from .pricing import PriceRule
@@ -90,7 +90,7 @@ class ProviderService:
             store.close()
             raise ChainError("[fleet] is set, but no machines were given; nothing can be sold safely")
         self.fleet = fleet  # the seats that this computer shares with other machines
-        self.config, self.chain, self.backend, self.store = config, chain, backend, store
+        self.config, self.chain, self.store = config, chain, store
         self.address = chain.account.address
         self.escrow = chain.deployment.escrow
         self._require_own_contract()
@@ -109,8 +109,8 @@ class ProviderService:
         self.guard = None  # with `idle.IdleGuard`: asked before every promise and every start
         self._pool_id = chain.node(self.binding.node).pool if self.binding else NOWHERE
         self._reserving = threading.Lock()
-        self._slots = LoadReport(config.offer.max_concurrency, pool=nodes.pool(config),
-                                 timeout=config.offer.inference_timeout, wall=lambda: time.time())
+        self._slots = card.slots(config)
+        self.backend = card.backend(config, backend, self._slots)
         for kept in store.held(int(time.time())):  # promised before a restart
             if not self._slots.reserve(kept["order_id"], kept["until"]):
                 log.warning("cannot keep the slot reserved for order=%s", kept["order_id"])
@@ -195,6 +195,7 @@ class ProviderService:
             for order_id in self.store.end_all_reservations(int(time.time())):
                 self._slots.cancel(order_id)
                 self._leave_seat(order_id)
+        self._slots.leave()
 
     def open_for_guard(self) -> bool:
         """False if the owner has paused it, or if the end of the pause cannot be settled with the chain."""
@@ -240,6 +241,7 @@ class ProviderService:
                 self._mode = "paused"
                 log.warning("still paused: cannot check paid orders: %s", type(error).__name__)
                 raise Refused(503, "still_paused", "cannot check paid orders on the test chain; retry") from None
+            self._slots.back()
             self._mode = "open"
             log.info("taking orders again, for payments after block %s", block)
             for order_id in refunds:
@@ -297,8 +299,18 @@ class ProviderService:
         """First character and pace of the streamed answers, from the last day, but only in full hours and only if there
         are enough: single orders must not show."""
         until = int(time.time()) // 3600 * 3600
-        found = [s for kind in self.by_use for s in kind.speeds(until - 24 * 3600, until)]
-        return summary(found, until) if len(found) >= MIN_SAMPLES else None
+        since = until - pace.DAY
+
+        def answers(start, end):
+            return [s for kind in self.by_use for s in kind.speeds(max(since, start), min(until, end))]
+
+        if len(found := answers(since, until)) < MIN_SAMPLES:
+            return None
+        # Also by time of day, as far as there are enough: a busy evening must not be measured against a quiet morning.
+        windows = {start: answers(start, start + pace.WINDOW) for start in range(since // pace.WINDOW * pace.WINDOW, until, pace.WINDOW)}
+        said = {start: summary(seen, until) for start, seen in windows.items() if len(seen) >= MIN_SAMPLES}
+        return summary(found, until) | {"windows": [
+            {"from": start, **{k: one[k] for k in ("chars_per_s_p50", "chars_per_s_p5")}} for start, one in said.items()]}
 
     def price(self, rule: PriceRule | None = None) -> tuple[int, View | None]:
         """What one request costs now. A new price applies to new quotes only; signed ones stay as they are."""
@@ -340,6 +352,8 @@ class ProviderService:
             self.chain.fee_bps or self.config.server.publish_load) else None
         if self.config.server.publish_load:
             extra["load"] = self._load(self._mode == "open" and free)
+            if self._mode == "open":
+                extra["queue"] = self._slots.public()
             if speed := self._speed():
                 extra["streaming"] = speed
         if (said := self.announcer.statements()) is not None:
@@ -548,6 +562,7 @@ class ProviderService:
             **{kind.name: kind.status() for kind in self.by_use},
             "announced": self.announcer.view(),
             "speed": self._own_speed(),
+            "queue": self._slots.view(),
             "resumed_after_block": self.store.setting("resumed_after_block"),
             "seller": self.address,
             "balance": str(self.chain.balance(self.address)),
@@ -602,7 +617,7 @@ class ProviderService:
                     delivery = self._run(order_id, offer, sent, request_digest, ticket)
                 finally:
                     self._leave_seat(order_id)
-                self._answered(order_id, waited, time.monotonic() - asked)
+                self._answered(order_id, waited + self._slots.switched(ticket), time.monotonic() - asked)
                 return delivery
         finally:
             self._slots.release(ticket)
@@ -663,7 +678,7 @@ class ProviderService:
             made = self.backend.generate(
                 sent.prompt, request.maxTokens, request.temperatureMilli / 1000, request.seed
             )
-            duration = time.monotonic() - began
+            duration = max(0.001, time.monotonic() - began - self._slots.switched(ticket))  # loading is no computing
             if made.completion_tokens > request.maxTokens:
                 # Known to break the buyer's limit, so it must never become payable.
                 raise BackendError("model server exceeded the requested output length")
@@ -735,7 +750,7 @@ class ProviderService:
             raise Refused(402, "not_funded", "on-chain order differs from the quote")
         # Remember it before anything else can fail or refuse: from here on the order must not be taken for unpaid.
         self.store.note_payments({order_id: order.deliver_by})
-        if order.deliver_by - self.chain.now() < self.config.offer.inference_timeout + CHAIN_MARGIN:
+        if order.deliver_by - self.chain.now() < self.config.offer.inference_timeout + self._slots.loading() + CHAIN_MARGIN:
             self._give_back(order_id, "quoted")
             raise Refused(409, "too_late", "not enough time left; the order is being refunded")
 

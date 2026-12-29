@@ -84,6 +84,12 @@ uv run peercompute meter address
 uv run peercompute meter simulate 节点编号 --times 2.3 --hours 3 --out evidence.json
 ```
 
+资源池挂了几个模型时，可以给每个模型一份声明。按数量重复 `--ceiling`，单位是每秒 token，原理见[单卡多模型调度](card-scheduling.zh-CN.md)：
+
+```bash
+uv run peercompute meter simulate 节点编号 --times 2.3 --ceiling 20 --ceiling 100 --out evidence.json
+```
+
 ## 7. 限制
 
 - 真实的计量方需要能独立看到全部输出，并测出同型号显卡的基准。这两件事都还没有实现

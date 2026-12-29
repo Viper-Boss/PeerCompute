@@ -280,7 +280,7 @@ class Streams:
         if ticket is None:
             raise service._busy("all slots are in use; retry before the delivery deadline")
         live = Live(units(sent.prompt))
-        live.salt = sent.prompt_salt
+        live.salt, live.waited = sent.prompt_salt, service._slots.switched(ticket)  # loading is not the model's time either
         began = False
         try:
             with self._lock:  # `stop` gives back the seat of an order that was not started
@@ -321,7 +321,7 @@ class Streams:
         if order.state != "Funded" or order.amount != offer.cap:
             raise self._refused(402, "not_funded", f"order is {order.state} on chain, not Funded")
         self.store._run(f"UPDATE {self.table} SET deliver_by=? WHERE id=?", order.deliver_by, order_id)
-        if order.deliver_by - self.chain.now() < self.service.config.offer.inference_timeout + MARGIN:
+        if order.deliver_by - self.chain.now() < self.service.config.offer.inference_timeout + self.service._slots.loading() + MARGIN:
             self._give_back(order_id, "quoted")
             raise self._refused(409, "too_late", "not enough time left; the order is being refunded")
 
@@ -513,13 +513,21 @@ class Streams:
 
     # -- for the owner --------------------------------------------------------------------------------
     def speeds(self, since: int, until: int) -> list[tuple[int | None, float | None]]:
-        """Milliseconds to the first character and characters per second, of the answers written in that time."""
-        found = []
+        """Milliseconds to the first character and characters per second, of the answers written in that time by the
+        model that is sold now."""
+        found, now = [], self.offer_type.model_construct(terms=self.service.config.terms, binding=self.service.binding)
+        terms = now.terms_hash()
         for row in self._rows(f"SELECT ended, first_ms, seconds FROM {self.table} WHERE ended IS NOT NULL AND made_at>=? AND made_at<?", since, until):
-            made = json.loads(row["ended"])["receipt"]["outputUnits"]
-            if made:
-                found.append((row["first_ms"], made / row["seconds"] if row["seconds"] else None))
+            said = json.loads(row["ended"])["receipt"]
+            if said["outputUnits"] and said["termsHash"] == terms:
+                found.append((row["first_ms"], self._pace(row, said["outputUnits"])))
         return found
+
+    @staticmethod
+    def _pace(row, made: int) -> float | None:
+        """Without the time before the first character: waiting for a slot or for loading is no slow writing."""
+        writing = (row["seconds"] or 0) - (row["first_ms"] or 0) / 1000
+        return made / writing if writing > 0.001 else None
 
     def status(self) -> dict:
         """No question and no answer. Buyers appear by the start of their address only."""
@@ -529,7 +537,7 @@ class Streams:
             end = json.loads(row["ended"])["receipt"] if row["ended"] else None
             made = units(live.text) if live else end["outputUnits"] if end else 0
             used = row["input_units"] or 0
-            speed = live.speed() if live else round(made / row["seconds"], 1) if row["seconds"] else None
+            speed = live.speed() if live else (pace := self._pace(row, made)) and round(pace, 1)
             cost = charge(offer.quote, used, made)
             found.append({
                 "order": row["id"], "state": row["state"], "buyer": row["buyer"][:8], "input_units": used, "output_units": made,

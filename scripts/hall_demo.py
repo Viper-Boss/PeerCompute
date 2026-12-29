@@ -6,6 +6,7 @@ Starts a test chain, simulated sellers, the buyer's hall and a seller's console 
 worthless tokens in a temporary folder that is removed at the end. No model runs: every answer is marked as simulated.
 The hall passes the sellers' listings on between two simulated network segments, which its page can cut apart.
 Measurements, a mistake of the meter and its correction are made up as well, to show how a score is explained.
+`--one-card` adds two more sellers whose models share one made-up card and do not fit on it together.
 `--strange-text` adds a seller whose listing contains HTML, to see that it is shown as text.
 `--linked` lets alice send the buyer a few test coins first, so that the buyer's orders raise her score no more.
 """
@@ -51,6 +52,22 @@ seats = 2
 machines = 3
 here = 1  # 点“模拟断网”后，这一侧只剩一台，不到半数
 """}
+ONE_CARD = {"dora": ("模拟大模型 C", 210_000, 16), "emil": ("模拟模型 D", 150_000, 12)}
+CARD = """
+[metered]
+input_price = 100000
+output_price = 400000
+max_output_chars = 2000
+
+[card]
+simulated = true  # 显存、模型大小和装载时间都是这里填的数字，不读取真实显卡
+folder = "../card"  # 两个程序共用
+memory_gb = 24
+seats = 2
+model_gb = {gb}
+load_seconds = 4
+stay_seconds = 5
+"""
 STRANGE = "<img src=x onerror=document.title='broken'><b>模型</b>" + "长" * 60
 CONFIG = """[server]
 public_port = {public}
@@ -88,9 +105,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--strange-text", action="store_true")
     parser.add_argument("--linked", action="store_true")
+    parser.add_argument("--one-card", action="store_true", help="two more models that share one simulated card")
     parser.add_argument("--json", type=Path, help="write the two addresses into this new file, for a test")
     options = parser.parse_args()
     sellers = {**SELLERS, **({"mallory": (STRANGE, 100_000)} if options.strange_text else {})}
+    if options.one_card:
+        sellers |= {name: said[:2] for name, said in ONE_CARD.items()}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as name:
         root, processes = Path(name), []
         env = {**os.environ, "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1", "PEERCOMPUTE_RPC": f"http://127.0.0.1:{(chain_port := free_port())}"}
@@ -155,7 +175,8 @@ def main() -> int:
                 ports[node] = public, admin = free_port(), free_port()
                 (root / node / "provider.toml").write_text(CONFIG.format(
                     public=public, admin=admin, price=price, model=json.dumps(model, ensure_ascii=False))
-                    + (NODE.format(name=node) if node in MEASURED else "") + BY_USE.get(node, ""), encoding="utf-8")
+                    + (NODE.format(name=node) if node in MEASURED else "") + BY_USE.get(node, "")
+                    + (CARD.format(gb=ONE_CARD[node][2]) if node in ONE_CARD else ""), encoding="utf-8")
                 if node in MEASURED:
                     run(node, "market", "register", "provider.toml")
                 process, _ = start(node, "provider", "run", "provider.toml", "--market")
@@ -163,10 +184,11 @@ def main() -> int:
                 run(node, "market", "publish", "provider.toml", "chat")
             hall = page("buyer", "market", "hall", "--simulate-segments", *measure())
             console = page("alice", "provider", "console", "--admin-port", ports["alice"][1])
-            print(f"\n买家交易大厅： {hall}\n卖家控制台：   {console}\n\n在浏览器打开以上完整地址。按 Ctrl+C 结束，所有测试数据会一并删除。"
+            shared = page("dora", "provider", "console", "--admin-port", ports["dora"][1]) if options.one_card else None
+            print(f"\n买家交易大厅： {hall}\n卖家控制台：   {console}\n" + (f"共用显卡的卖家：{shared}\n" if shared else "") + "\n在浏览器打开以上完整地址。按 Ctrl+C 结束，所有测试数据会一并删除。"
                   "\n仅限本机模拟链和测试币，回答也是模拟的。", flush=True)
             if options.json:
-                options.json.write_text(json.dumps({"hall": hall, "console": console, "chain": env["PEERCOMPUTE_RPC"]}), encoding="utf-8")
+                options.json.write_text(json.dumps({"hall": hall, "console": console, "chain": env["PEERCOMPUTE_RPC"], "card": shared}), encoding="utf-8")
             while all(p.poll() is None for p in processes):
                 time.sleep(0.5)
             print("有程序意外结束。")
