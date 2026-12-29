@@ -141,10 +141,30 @@ class Chain:
         known = ((self.deployment.market, self.market), (self.deployment.node_market, self.node_market))
         return [get() for address, get in known if address]
 
+    def direct(self) -> "Chain":
+        """The contract without a fee."""
+        if self.deployment.escrow == self.base_escrow:
+            return self
+        if Chain not in self._others:
+            self._others[Chain] = Chain(self._rpc_url, replace(self.deployment, escrow=self.base_escrow), self.account)
+        return self._others[Chain]
+
+    def contracts(self) -> list["Chain"]:
+        return [self.direct(), *self.markets()]
+
+    def sending(self) -> bool:
+        """Whether a transaction of this account is under way, for example because its answer was lost."""
+        if self.account is None:
+            return False
+        count = self.w3.eth.get_transaction_count
+        return count(self.account.address, "pending") != count(self.account.address, "latest")
+
     def settling(self, escrow: str) -> "Chain | None":
         """The one of the known contracts that has this address."""
         if escrow == self.deployment.escrow:
             return self
+        if escrow == self.base_escrow:
+            return self.direct()
         return {self.deployment.market: self.market, self.deployment.node_market: self.node_market}.get(
             escrow, lambda: None)()
 

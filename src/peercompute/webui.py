@@ -22,6 +22,7 @@ from pydantic import AfterValidator, Field
 
 from .buyer import BuyerError, ProviderRefused, UnusableRecord
 from .chain import UNREACHABLE, ChainError
+from .failover import Blocked
 from .local import LockedError
 from .protocol import ProtocolError
 from .provider import BodyLimit
@@ -92,6 +93,22 @@ PHRASES = (
 )
 
 
+# Why a question may not go to a seller now, see failover.py. Always about another order, which the page names.
+BLOCKED = {
+    "unreachable": "连不上测试链，无法核对原来的订单。没有付款，问题没有发出。请稍后再查原单。",
+    "maybe_paid": "有一单的付款结果还不确定。在它确定之前不能付新的款。没有付款，问题没有发出。",
+    "unreadable": "有一单的本机记录已损坏，无法确认是否付过款。没有付款，问题没有发出。",
+    "in_progress": "另一个程序正在处理订单，请稍后再查。",
+    "not_delivered": "原单已锁款，卖家仍可能交付。请先取回结果，或等交付期限过后退款。",
+    "refund_due": "原单已逾期，但款项还锁着。请先全额退款，再换卖家。",
+    "undecided": "原单已经交付。请先验收或拒收，再决定是否换卖家。",
+    "same_question": "同一个问题的上一单还没有结束。没有付款，问题没有发给新的卖家。请先处理原单。",
+    "already_switched": "这一单已经换过卖家，不会再付第二次。请查看替换后的订单。",
+    "same_seller": "这就是原单的卖家，请选择其他卖家。",
+    "no_record": "本机没有这笔原单的记录，无法切换。",
+}
+
+
 def explain(error: BaseException) -> Problem:
     """Chinese words for whatever went wrong. Unknown errors are not quoted: they may contain what a seller wrote."""
     if isinstance(error, Problem):
@@ -99,6 +116,8 @@ def explain(error: BaseException) -> Problem:
     if isinstance(error, ProviderRefused):
         return Problem(error.code if error.code in REFUSALS else "refused",
                        REFUSALS.get(error.code, "卖家拒绝了这次请求。"), 409, error.retry_after)
+    if isinstance(error, Blocked):
+        return Problem(error.code, BLOCKED[error.code], retry_after=error.wait)
     if isinstance(error, UnusableRecord):
         return Problem("bad_record", "本机的订单记录已损坏或属于别的买家，程序没有改动它。")
     if isinstance(error, LockedError):

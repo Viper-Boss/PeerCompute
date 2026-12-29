@@ -15,11 +15,23 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, model_serializer, model_validator
 
 from .chain import ChainError
 from .evidence import HOUR, Chunk, PoolConfig, ReviewedHour
-from .protocol import Bytes32, Message, MeterStatement, ProtocolError, Signature, UInt, require_signer, sign
+from .protocol import (
+    Bytes32,
+    Message,
+    MeterCorrection,
+    MeterStatement,
+    Objection,
+    ProtocolError,
+    Signature,
+    UInt,
+    digest,
+    require_signer,
+    sign,
+)
 from .worldid import ENVIRONMENTS, Trust
 
 SIMULATED = "SIMULATED: made-up measurements, no meter was involved"
@@ -44,9 +56,39 @@ class SignedHour(Message):
     signature: Signature
 
 
+CORRECTIONS = {1: "wrong benchmark", 2: "output counted twice", 3: "cached output counted", 4: "wrong pool", 5: "other mistake"}
+OBJECTIONS = {1: "the measurement is wrong", 2: "output counted twice", 3: "other hardware or pool",
+              4: "the answer was as agreed", 5: "other"}
+
+
+class SignedCorrection(Message):
+    correction: MeterCorrection
+    signature: Signature
+
+
+class SignedObjection(Message):
+    objection: Objection
+    signature: Signature
+
+
 class Evidence(Message):
-    version: Literal[1] = 1
+    """Version 2 adds corrections and objections. A file without them stays readable for earlier programs."""
+
+    version: Literal[1, 2] = 1
     hours: Annotated[tuple[SignedHour, ...], Field(max_length=5_000)]
+    corrections: Annotated[tuple[SignedCorrection, ...], Field(max_length=5_000)] = ()
+    objections: Annotated[tuple[SignedObjection, ...], Field(max_length=5_000)] = ()
+
+    @model_validator(mode="after")
+    def _version(self):
+        if self.version == 1 and (self.corrections or self.objections):
+            raise ValueError("version 1 has only hours")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _as_before(self, handler):
+        data = handler(self)
+        return {k: data[k] for k in ("version", "hours")} if self.version == 1 else data
 
     @classmethod
     def load(cls, path: Path) -> "Evidence":
@@ -86,9 +128,39 @@ def _problem(record: SignedHour, trust: Trust, now: int, board: str, known: dict
     return None
 
 
-def check(files: list[Evidence], trust: Trust | None, configs: list[PoolConfig], now: int, board: str) -> tuple[
-        list[ReviewedHour], dict]:
-    """What `evidence.pool_report` may use, and an account of the rest. Order and repetition do not matter."""
+def corrections(files: list[Evidence], trust: Trust | None, now: int, board: str) -> tuple[dict, Counter]:
+    """Statements that their own meter took back, by (meter, digest), and why other corrections do not count."""
+    found, ignored = {}, Counter()
+    for record in dict.fromkeys(c for file in files for c in file.corrections):
+        said = record.correction
+        try:
+            if trust is None or said.meter not in trust.meters:
+                raise ProtocolError("meter not trusted")
+            if said.environment >= len(ENVIRONMENTS) or ENVIRONMENTS[said.environment] != trust.environment:
+                raise ProtocolError("other environment")
+            if said.issuedAt > max(now, time.time()) + CLOCKS_DIFFER or said.reason not in CORRECTIONS:
+                raise ProtocolError("not valid")
+            try:
+                require_signer(said, board, record.signature, said.meter)
+            except ProtocolError:
+                raise ProtocolError("bad signature") from None
+        except ProtocolError as error:
+            ignored[str(error)] += 1
+            continue
+        key = said.meter, said.statement
+        if key not in found or said.issuedAt < found[key].issuedAt:
+            found[key] = said
+    return found, ignored
+
+
+def check(files: list[Evidence], trust: Trust | None, configs: list[PoolConfig], now: int, board: str,
+          corrected: bool = True, trail: list | None = None) -> tuple[list[ReviewedHour], dict]:
+    """What `evidence.pool_report` may use, and an account of the rest. Order and repetition do not matter.
+
+    corrected: without it, as if no meter had ever taken anything back, to show what a correction changed.
+    trail: gets one entry for each properly signed statement and what became of it."""
+    taken_back, unused = corrections(files, trust, now, board)
+    trail, named = [] if trail is None else trail, set()
     known = {(c.pool, "0x" + c.version): c for c in configs if c.profile}
     ignored, good, places = Counter(), {}, defaultdict(set)
     for record in (r for file in files for r in file.hours):
@@ -97,10 +169,24 @@ def check(files: list[Evidence], trust: Trust | None, configs: list[PoolConfig],
             continue
         said = record.statement
         config = known[said.pool, said.config]
+        name = digest(said, board)
+        note = {"pool": said.pool, "hour": said.hour, "statement": name, "status": "counted", "config": config}
+        if name not in named:  # the same statement in two files is one statement
+            named.add(name)
+            trail.append(note)
+        back = taken_back.get((said.meter, name))
+        if back and back.issuedAt >= said.issuedAt:
+            note |= {"reason": CORRECTIONS[back.reason], "corrected_at": back.issuedAt}
+            if corrected:
+                ignored["taken back by the meter"] += 1
+                note["status"] = "taken back"
+                continue
         found = ReviewedHour(said.hour, config, said.ceilingMilli / 1000, frozenset(
             Chunk(said.pool, o.node, config.version, o.key, o.at, o.tokens, o.cached) for o in record.outputs))
         if found in good:  # again, or another meter that says exactly the same
             ignored["repeated"] += 1
+            note["status"] = "repeated"
+        note["found"] = found
         good.setdefault(found, set()).add(said.meter)
         for o in record.outputs:
             places[o.key].add(said.pool)
@@ -109,13 +195,38 @@ def check(files: list[Evidence], trust: Trust | None, configs: list[PoolConfig],
     used = [hour for hour in good if not any(c.key in twice for c in hour.outputs)]
     if len(used) < len(good):
         ignored["claimed for two pools"] += len(good) - len(used)
+    places_of = Counter((hour.hour, hour.config) for hour in good)
+    for note in trail:
+        if (hour := note.pop("found", None)) is None:
+            continue
+        if any(c.key in twice for c in hour.outputs):
+            note["status"] = "claimed for two pools"
+        elif places_of[hour.hour, hour.config] > 1:  # nobody can tell which one is right, so neither counts
+            note["status"] = "contradicted"
     return used, {
         "environment": trust.environment if trust else None,
         "simulated": trust.environment != "production" if trust else None,
         "meters": len({m for hour in used for m in good[hour]}),
         "used": len(used),
         "ignored": dict(ignored),
+        **({"corrections": {"used": sum(n["status"] == "taken back" for n in trail), "ignored": dict(unused)}}
+           if any(file.corrections for file in files) else {}),
     }
+
+
+def correct(files: list[Evidence], reason: int, now: int, board: str, account, hour: int | None = None) -> Evidence:
+    """All that these files say, and that `account` takes back its own statements, or those about one hour."""
+    if reason not in CORRECTIONS:
+        raise ChainError("no such reason")
+    hours = tuple(dict.fromkeys(h for f in files for h in f.hours))
+    own = [h.statement for h in hours if h.statement.meter == account.address and hour in (None, h.statement.hour)]
+    if not own:
+        raise ChainError("these files have no such statement of this meter")
+    made = [MeterCorrection(meter=account.address, statement=digest(said, board), reason=reason,
+                            environment=said.environment, issuedAt=max(now, said.issuedAt)) for said in own]
+    return Evidence(version=2, hours=hours, objections=tuple(o for f in files for o in f.objections), corrections=(
+        *(c for f in files for c in f.corrections),
+        *(SignedCorrection(correction=c, signature=sign(c, board, account)) for c in made)))
 
 
 def simulate(configs: list[PoolConfig], pool: str, times: float, hours: int, now: int, board: str, account) -> Evidence:

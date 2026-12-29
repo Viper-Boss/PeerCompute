@@ -70,6 +70,10 @@ class Purchase:
     # Whether `delivery` passed every check, the one against the chain included, when it was received.
     # None in records of earlier versions, which kept a first delivery whether it had passed or not.
     delivery_ok: bool | None = None
+    # False until right before the payment is sent. None in records of earlier versions: unknown.
+    payment_sent: bool | None = None
+    # The order that this one replaces with another seller, see failover.py.
+    instead_of: str | None = None
     # How long the seller said "busy" to this program after the payment. Not stored.
     busy_seconds: float = 0.0
 
@@ -86,6 +90,8 @@ class Purchase:
                 "fund_tx": self.fund_tx,
                 "delivery": self.delivery and self.delivery.model_dump(),
                 "delivery_ok": self.delivery_ok,
+                "payment_sent": self.payment_sent,
+                **({"instead_of": self.instead_of} if self.instead_of else {}),
             }
         )
 
@@ -98,6 +104,10 @@ class Purchase:
                 raise ValueError(name)
         if not isinstance(delivery_ok := raw.get("delivery_ok"), bool | None):
             raise ValueError("delivery_ok")
+        if not isinstance(payment_sent := raw.get("payment_sent"), bool | None):
+            raise ValueError("payment_sent")
+        if (instead_of := raw.get("instead_of")) is not None and not re.fullmatch(ORDER_ID, instead_of):
+            raise ValueError("instead_of")
         return cls(
             raw["url"],
             Offer.model_validate(raw["offer"]),
@@ -105,6 +115,8 @@ class Purchase:
             raw["fund_tx"],
             Delivery.model_validate(raw["delivery"]) if raw["delivery"] is not None else None,
             delivery_ok,
+            payment_sent,
+            instead_of,
         )
 
 
@@ -267,7 +279,8 @@ class BuyerService:
                 raise ProtocolError("the node has another configuration by now")
 
     def fund(self, url: str, offer: Offer, prompt: str, max_tokens: int, temperature_milli: int = 0, seed: int = 0,
-             *, before_payment: Callable[[], None] | None = None, reserve: bool = False) -> Purchase:
+             *, before_payment: Callable[[], None] | None = None, reserve: bool = False,
+             guard: Callable[[str], None] | None = None, instead_of: str | None = None) -> Purchase:
         """Spends test money. Call only after the user agreed to this exact offer.
 
         Repeating a call with the same offer and request resumes it and never pays twice. A different request
@@ -275,6 +288,9 @@ class BuyerService:
 
         With `reserve`, the seller must keep a slot for this order before anything is authorised or paid. It is
         given back if it does not come to a payment.
+
+        `guard` gets the order id and may refuse, before anything is written or sent. It runs under the lock of the
+        order folder, so what it finds stays true until this order is paid.
         """
         if not 0 < len(prompt) <= offer.terms.max_prompt_chars:
             raise BuyerError(f"prompt must have 1 to {offer.terms.max_prompt_chars} characters")
@@ -283,11 +299,13 @@ class BuyerService:
         order_id = digest(offer.quote, self.escrow)
         with self._locked():
             purchase = self._read(order_id)
+            if guard and self.chain.order(order_id).state == "None":
+                guard(order_id)
             if purchase is None:
                 if (held := self.chain.balance(self.address)) < offer.quote.amount:
                     raise BuyerError(f"insufficient balance: have {held}, need {offer.quote.amount}")
                 sent = self._sign_request(order_id, prompt, max_tokens, temperature_milli, seed)
-                purchase = Purchase(check_url(url), offer, sent)
+                purchase = Purchase(check_url(url), offer, sent, payment_sent=False, instead_of=instead_of)
                 self._write(purchase)  # before any money moves
             else:
                 old = purchase.sent.request
@@ -337,12 +355,16 @@ class BuyerService:
                 self._prepare(purchase, before_payment, reserve)
             except BaseException:  # also if the user stops it: nothing was paid, so nobody should wait for this slot
                 if reserve:
-                    with suppress(BuyerError, ConnectionError):
+                    with suppress(BuyerError, ConnectionError, ChainError, *UNREACHABLE):
                         self.release(purchase.url, purchase.order_id)
-                        # The slot is given back and this quote gets no other. Nothing is left to resume.
-                        (self.orders / f"{purchase.order_id}.json").unlink(missing_ok=True)
+                        # The slot is given back and this quote gets no other. Nothing is left to resume, unless an
+                        # authorisation got no answer: then the record stays, so that nobody forgets about it.
+                        if not self.chain.sending():
+                            (self.orders / f"{purchase.order_id}.json").unlink(missing_ok=True)
                 raise
             # From here on the payment may have happened, whatever is heard of it. The slot is kept.
+            purchase.payment_sent = True
+            self._write(purchase)
             purchase.fund_tx = self.chain.fund_offer(purchase.offer)
         else:
             purchase.fund_tx = self.chain.find_fund_tx(purchase.order_id)

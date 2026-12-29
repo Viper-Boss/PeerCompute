@@ -60,6 +60,8 @@ uv run peercompute market compare --demo --html demo.html
 
 Do all of it in a browser instead: a trading hall for buyers, a console for sellers and an account of the maintenance fee, all in Chinese and on this computer only / 也可以全程在浏览器里操作，包括买家交易大厅、卖家控制台和维护费看板（中文界面，仅限本机）: **[交易大厅（中文）](docs/hall.zh-CN.md)**
 
+Why an offer was chosen or left out, how to go to another seller once an order has ended (never by itself), and why a listing has its score, with corrections / 为什么选中或排除某个卖家、原单结束后如何换卖家（不会自动切换）、评分的解释与更正: **[选购与换卖家（中文）](docs/picking.zh-CN.md)** · **[评分解释与复核（中文）](docs/review.zh-CN.md)**
+
 ```bash
 uv run python scripts/hall_demo.py
 ```

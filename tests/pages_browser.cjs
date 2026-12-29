@@ -49,8 +49,38 @@ async function main() {
     await fits(page, "market " + size);
     await picture(page, "market-" + size);
     await page.locator("#f-budget").fill("0.2");
-    assert.equal(await card.count(), 0, "above the budget");
+    await card.waitFor({state: "detached"});
+    const out = page.locator("#excluded");
+    await out.locator("summary").click();
+    await out.getByText("超出预算：0.25 mUSD，上限 0.2 mUSD").first().waitFor();
+    await fits(page, "excluded " + size);
+    await picture(page, "excluded-" + size);
     await page.locator("#f-budget").fill("0.3");
+    await card.waitFor();
+    await page.locator("#f-wait").fill("20");
+    await page.getByText("没有实测时延，不能当作零").first().waitFor();
+    assert.equal(await page.locator(".offer").count(), 0, "unmeasured is not fast");
+    await page.locator("#f-unmeasured").check();
+    await card.getByText("未实测，不等于零").waitFor();
+    await page.locator("#f-unmeasured").uncheck();
+    await page.locator("#f-wait").fill("");
+    await card.waitFor();
+    // why this score: new, corrected, above the capacity
+    await page.locator("#f-budget").fill("0.4");
+    await page.locator(".offer", {hasText: "0.32 mUSD"}).waitFor();
+    for (const [price, name, words] of [["0.25 mUSD", "new", size === "wide" ? "不是好评" : "成交太少"],
+        ["0.18 mUSD", "corrected", "原声明仍保留"], ["0.32 mUSD", "flagged", "评分已下调"]]) {
+      const one = page.locator(".offer", {hasText: price}).first();
+      await one.getByRole("button", {name: "为什么是这个分数"}).click();
+      await one.locator(".why").getByText(words).first().waitFor();
+      await one.locator(".why").getByText("不认定欺诈").waitFor();
+      await fits(page, name + " " + size);
+      if (folder) await one.screenshot({path: path.join(folder, "review-" + name + "-" + size + ".png")});
+      await one.getByRole("button", {name: "为什么是这个分数"}).click();
+      assert.equal(await one.locator(".why").count(), 0);
+    }
+    await page.locator("#f-budget").fill("0.3");
+    await page.locator(".offer", {hasText: "0.32 mUSD"}).waitFor({state: "detached"});
     // cancel: no transaction
     const buyer = await page.evaluate(() => api("state").then(s => s.address));
     const start = await nonce(buyer);
@@ -95,6 +125,32 @@ async function main() {
       await order.getByText("已拒收").waitFor({timeout: 15000});
     }
     assert.equal(await nonce(buyer), start + 3);
+    // another seller for the ended order: a new quote and a new yes, nothing by itself
+    await order.getByRole("button", {name: "换个卖家"}).click();
+    await page.getByText("为已结束的订单另选卖家").waitFor();
+    await page.locator("#excluded").getByText("原单的卖家").waitFor();
+    await page.locator("#f-budget").fill("0.4");
+    const next = page.locator(".offer", {hasText: "0.32 mUSD"});
+    await next.waitFor();
+    await fits(page, "switch " + size);
+    await next.getByRole("button", {name: "获取报价"}).click();
+    await page.getByText("替换原单").first().waitFor();
+    await page.getByRole("button", {name: "预留名额"}).click();
+    await page.locator("#prompt").waitFor();
+    assert.equal(await page.locator("#prompt").inputValue(), "示例问题：什么是哈希？<b>x</b>");
+    assert.equal(await nonce(buyer), start + 3, "looking for another seller paid something");
+    await fits(page, "switch quote " + size);
+    await picture(page, "switch-" + size);
+    await page.getByRole("button", {name: "核对并锁款"}).click();
+    await page.locator("dialog").getByText("同意换到这个新卖家").waitFor();
+    await agree(page, "确认锁款");
+    const second = page.locator("#orders article").first();
+    await second.getByText("替换原单").waitFor();
+    await second.getByText("已交付，待你决定").waitFor({timeout: 30000});
+    assert.equal(await nonce(buyer), start + 5);
+    await second.getByRole("button", {name: "验收并付款"}).click();
+    await agree(page, "确认验收");
+    await second.getByText("已验收付款").waitFor({timeout: 15000});
     await page.reload();
     await page.getByRole("tab", {name: "我的订单"}).click();
     await page.locator("#orders article").first().waitFor();

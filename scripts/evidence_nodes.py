@@ -31,7 +31,7 @@ engine = "stand-in"
 
 class EvidenceRun(ReservationRun):
     names = ("operator", *SELLERS, "meter", "stranger", "buyer", "rival")
-    scenarios = 6
+    scenarios = 7
     secret_count = 10  # six keys, two admin tokens, the prompt and the answer
 
     def set_up(self) -> None:
@@ -141,6 +141,35 @@ class EvidenceRun(ReservationRun):
               and rows["alice/fresh"]["evidence"]["earlier_pool"])
         return {}, {}, 0
 
+    def put_right(self, check):
+        """The seller objects, the meter finds its mistake and takes it back; what was said stays readable."""
+        (self.nodes["alice"] / "words.txt").write_text(PROMPT, encoding="utf-8")
+        shutil.copy(self.nodes["meter"] / self.burst, self.nodes["alice"])
+        self.cli("alice", "market", "object", "--reason", 1, "--text-file", "words.txt", "--evidence", self.burst,
+                 "--out", "objected.json")
+        for name in ("meter", "buyer"):
+            shutil.copy(self.nodes["alice"] / "objected.json", self.nodes[name])
+
+        def review(file):
+            return json.loads(self.cli("buyer", "market", "review", f"{self.parties['alice']}/fresh",
+                                       "--verifiers", "trust.toml", "--evidence", file).stdout)
+
+        before = review("objected.json")
+        check("an objection alone changes nothing", before["capacity"]["factor"] == 0.35 and len(before["objections"]) == 3)
+        self.cli("stranger", "meter", "address")
+        shutil.copy(self.nodes["alice"] / "objected.json", self.nodes["stranger"])
+        self.cli("stranger", "meter", "correct", "objected.json", "--reason", 1, "--out", "corrected.json", code=1)
+        self.cli("meter", "meter", "correct", "objected.json", "--reason", 1, "--out", "corrected.json")
+        shutil.copy(self.nodes["meter"] / "corrected.json", self.nodes["buyer"])
+        after = review("corrected.json")
+        check("the score is back", (after["capacity"]["factor_before_corrections"], after["capacity"]["factor"]) == (0.35, 1.0)
+              and after["score"]["now"] == before["score"]["steps"][0]["score"])
+        check("the record is kept", len(after["corrections"]) == 3 and "corrected" in after["findings"])
+        both = json.dumps([before, after])
+        text = (self.nodes["buyer"] / "corrected.json").read_text(encoding="utf-8")
+        check("no words and no buyers", PROMPT not in both + text and self.parties["buyer"] not in both)
+        return {}, {}, 0
+
     def still_sells(self, check):
         """A warning for the buyer, not a ban."""
         for name in SELLERS:
@@ -161,6 +190,7 @@ class EvidenceRun(ReservationRun):
         self.trial("too much output", self.too_much)
         self.trial("stranger and repetition", self.stranger)
         self.trial("new configuration, pool and name", self.walk_away)
+        self.trial("objection and correction", self.put_right)
         self.trial("a flagged node still sells", self.still_sells)
 
 

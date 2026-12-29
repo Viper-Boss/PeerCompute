@@ -163,14 +163,14 @@ class Capacity:
     pool, let alone another name, leaves a measurement behind.
     """
 
-    def __init__(self, chain, block, now, *, files=(), trust=None, reviewed=()):
+    def __init__(self, chain, block, now, *, files=(), trust=None, reviewed=(), corrected=True):
         """chain: of the node market, or None without one."""
         self.known = nodes.read_nodes(chain, block) if chain else {}
         configs = market.pool_configs(chain, block) if chain else []
-        self.account = None
+        self.account, self.trail = None, []
         if files:
             checked, self.account = metering.check(
-                files, trust, configs, now, chain.deployment.nodes if chain else "")
+                files, trust, configs, now, chain.deployment.nodes if chain else "", corrected, self.trail)
             reviewed = [*reviewed, *checked]
         self.pools, self.lately, self.flagged = {}, {}, defaultdict(set)
         declared = defaultdict(set)
@@ -377,6 +377,7 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, eviden
         "scope": "node, or seller without one",
         "evidence": capacity.account,
         "without_a_price": sum(e.price is None for e in board),
+        "unpriced": [{"node": e.ref, "model": _label(e.listing.terms.model)} for e in board if e.price is None],
         "rows": sorted(ranked, key=lambda r: r["state"] not in ("available", "unchecked")),
     }
 

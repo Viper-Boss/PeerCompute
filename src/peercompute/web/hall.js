@@ -3,15 +3,45 @@ const STATES = {available:["可开工","green"], busy:["槽位已满","amber"], 
   unreachable:["连不上","red"], "capacity unknown":["容量未知",""], "differs from listing":["与挂牌不符","red"]};
 const DONE = {None:["未入账","amber"], Funded:["已锁款，待交付","amber"], Delivered:["已交付，待你决定","green"], Settled:["已验收付款",""],
   Rejected:["已拒收",""], Refunded:["已全额退款",""], unknown:["状态未知","red"], unusable:["记录不可用","red"], unpaid:["没有付款",""]};
-let rows = [], draft = null, quoteTimer = null, open = new Set();
+let rows = [], picked = null, draft = null, quoteTimer = null, open = new Set();
+let replacing = null;  // the ended order whose question may go to another seller
 
 // -- market -----------------------------------------------------------------------------------------
-async function loadMarket() {
+const NOT_READY = {stale:"状态已超过 15 秒没有更新", unchecked:"没有询问过这个卖家", "capacity unknown":"卖家没有报告容量"};
+const AHEAD = {certified:"有有效的自愿认证", measured:"有实测时延", score:"评分更高", price:"价格更低", tie:"条件相同，按固定顺序排列"};
+const FINDINGS = {no_history:"没有成交记录，47.5 是中性起始分，不是好评", little_history:"成交太少，评分还不可靠",
+  concentrated:"近一周成交集中在一个地址，值得复核", reciprocal:"近一周与多个地址互相买卖，值得复核",
+  rejections:"有拒收记录。拒收由买家单方面决定，不能证明卖家有错", above_capacity:"独立计量显示产出多次超过保守产能，评分已下调",
+  contradicted:"有计量声明互相矛盾，矛盾的小时不计入", corrected:"计量方更正过自己的声明，评分已重算"};
+const REASONS = {"wrong benchmark":"基准速度用错", "output counted twice":"重复计量", "cached output counted":"误计缓存结果",
+  "wrong pool":"设备池认错", "other mistake":"其他错误", "the measurement is wrong":"认为计量有误",
+  "other hardware or pool":"认为硬件或设备池不符", "the answer was as agreed":"认为已按约定交付", other:"其他"};
+let asking = 0;
+async function loadMarket(fresh = true) {
+  const limitText = $("f-budget").value.trim(), waitText = $("f-wait").value.trim(), limit = limitText ? units(limitText) : null;
+  const wait = /^[1-9]\d{0,4}$/.test(waitText) && Number(waitText) <= 86400 ? Number(waitText) : null, mine = ++asking;
+  $("f-budget").setAttribute("aria-invalid", String(Boolean(limitText && !limit)));
+  $("f-wait").setAttribute("aria-invalid", String(Boolean(waitText && !wait)));
+  if (limitText && !limit || waitText && !wait) {
+    picked = null; rows = [];
+    showMarket();
+    $("found").textContent = limitText && !limit ? "预算格式不对，例如 0.3，最多 6 位小数。" : "最长等待请填整秒数，1 至 86400。";
+    return;
+  }
   $("found").textContent = "正在询问卖家…";
   try {
-    rows = (await api("market")).rows;
-  } catch (error) { $("found").textContent = "没有取到挂牌。"; throw error; }
+    const said = await api("pick", {model: $("f-model").value.trim(), budget: limit, max_seconds: wait,
+      allow_unmeasured: $("f-unmeasured").checked, instead_of: replacing && replacing.order, fresh});
+    if (mine !== asking) return;  // the wish has changed meanwhile
+    picked = said;
+    rows = said.rows;
+  } catch (error) { if (mine === asking) $("found").textContent = "没有取到挂牌。"; throw error; }
   showMarket();
+}
+let typing = null;
+function wishChanged() {
+  clearTimeout(typing);
+  typing = setTimeout(() => loadMarket(false).catch(e => toast(e.message, true)), 250);
 }
 function priceSource(p) {
   if (!p || p.mode === "fixed") return "卖家挂牌的固定价";
@@ -19,34 +49,125 @@ function priceSource(p) {
   if (p.mode === "anchor") return "卖家锚价 " + usd(p.base) + push;
   return p.base == null ? "市场成交不足，暂无自动价" : "市场成交中位价 " + usd(p.base) + push;
 }
+function timeSource(t) {
+  if (!t) return "未实测，不等于零";
+  return "约 " + span(t.seconds) + (t.kind === "median" ? "（卖家自报中位数，至少 " + t.samples_at_least + " 个样本）" : "（卖家自报估算，偏慢值）");
+}
+function whyNot(c) {
+  if (c.check === "model") return "模型不符：" + c.have;
+  if (c.check === "budget") return c.have == null ? "暂无可确认的价格" : "超出预算：" + usd(c.have) + "，上限 " + usd(c.want);
+  if (c.check === "available") return NOT_READY[c.have] || (STATES[c.have] || ["状态未知"])[0];
+  if (c.check === "time") return c.have == null ? "没有实测时延，不能当作零" : "预计 " + span(c.have) + "，超过上限 " + span(c.want);
+  return "原单的卖家";
+}
+function capacitySource(c) {
+  return !c.hours ? "没有独立计量" : "独立计量 " + c.hours + " 小时" + (c.simulated ? "（模拟）" : "");
+}
 function showMarket() {
-  const limitText = $("f-budget").value.trim(), limit = limitText ? units(limitText) : null;
-  $("f-budget").setAttribute("aria-invalid", String(Boolean(limitText && !limit)));
-  const model = $("f-model").value.trim().toLowerCase(), sort = $("f-sort").value;
-  const found = rows.filter(r => r.terms.model.toLowerCase().includes(model) && (!limit || BigInt(r.price) <= BigInt(limit))
-    && (!$("f-free").checked || r.state === "available"));
+  const found = [...rows], sort = $("f-sort").value, box = $("offers"), out = $("excluded");
   if (sort === "price") found.sort((a, b) => BigInt(a.price) < BigInt(b.price) ? -1 : 1);
   if (sort === "score") found.sort((a, b) => (b.new ? -1 : b.score) - (a.new ? -1 : a.score));
-  $("found").textContent = limitText && !limit ? "预算格式不对，例如 0.3，最多 6 位小数。" : "符合条件 " + found.length + " 家，共 " + rows.length + " 家";
-  const box = $("offers");
   box.replaceChildren();
+  out.replaceChildren();
+  showReplacing();
+  if (!picked) return;
+  $("found").textContent = "符合条件 " + found.length + " 家，排除 " + picked.excluded.length + " 家，共 " + picked.total + " 家 · 数据取自区块 " + picked.block;
   for (const r of found) {
-    const card = el("article", "panel offer", null, box), top = el("div", "row spread", null, card);
+    const card = el("article", "panel offer", null, box), top = el("div", "row spread", null, card), from = r.pick.sources;
     el("h3", "said", r.terms.model, top);
     top.append(pill(...(STATES[r.state] || ["状态未知", ""])));
     el("div", "big num", usd(r.price), card);
+    if (sort === "rank") {
+      const next = found[r.pick.rank];
+      note(card, "推荐第 " + r.pick.rank + " 位" + (next ? "。排在下一位之前，因为" + (r.pick.ahead_because === "certified" ? "" : "前面的条件相同，而它")
+        + AHEAD[r.pick.ahead_because] : "") + "。", "green");
+    }
     pairs(card, [
       ["卖家", r.name + " · " + brief(r.seller), "said"],
-      ["价格来源", priceSource(r.pricing)],
-      ["评分", r.new ? "暂无成交" : r.score.toFixed(1) + " / 100"],
-      ["卖家身份", !r.verified ? "无认证" : r.identity_mode === "verified" ? "World ID 已验证" : "模拟认证"],
+      ["价格来源", priceSource(r.pricing) + "，区块 " + from.price.block],
+      ["评分", r.risk.factor < 1 ? r.score.toFixed(1) + " / 100，按独立计量下调" + (r.new ? "，暂无成交" : "") : r.new ? "暂无成交，不是好评" : r.score.toFixed(1) + " / 100，按链上记录"],
+      ["卖家身份", !r.verified ? "无认证（自愿项）" : r.identity_mode === "verified" ? "World ID 已验证" : "模拟认证"],
+      ["预计耗时", timeSource(r.pick.time)],
+      ["产能计量", capacitySource(from.capacity)],
       ["拒收／退款", r.rejections + " ／ " + r.refunds],
       ["名额", r.load.slots ? "占用 " + (r.load.running + (r.load.reserved || 0)) + " / " + r.load.slots + "（卖家自报）" : "未知"],
+      ["交付期限", "付款后 " + span(r.delivery_window) + "，逾期可全额退款"],
       ["输入／输出上限", r.terms.max_prompt_chars + " 字符 ／ " + r.terms.max_output_tokens + " token"]]);
-    const get = button(card, "获取报价（免费）", "do", () => getQuote(r));
-    get.disabled = r.state !== "available";
+    const row = el("div", "row foot", null, card);
+    button(row, "获取报价（免费）", "do", () => getQuote(r));
+    const more = el("div", "", null, card), why = button(row, "为什么是这个分数", "plain", async () => {
+      if (more.childNodes.length) more.replaceChildren(); else explainScore(more, await api("review", {listing: r.node}));
+      why.setAttribute("aria-expanded", String(Boolean(more.childNodes.length)));
+    });
+    why.setAttribute("aria-expanded", "false");
   }
-  if (!found.length) note(box, rows.length ? "没有符合条件的挂牌。可以放宽预算，或取消“只看现在能开工的”。" : "市场上还没有挂牌。", "wide");
+  if (!found.length) note(box, picked.total ? "没有符合条件的挂牌。下面写明了每一家的原因。" : "市场上还没有挂牌。", "wide");
+  if (picked.excluded.length) {
+    const fold = el("details", "panel", null, out);
+    fold.open = !found.length;
+    el("summary", "", "被排除的 " + picked.excluded.length + " 家和原因", fold);
+    table(fold, [{name: "卖家"}, {name: "模型"}, {name: "原因"}], picked.excluded.map(e => {
+      const [seller, name] = e.node.split("/"), failed = e.checks.filter(c => !c.ok);
+      const cell = (text, cls) => { const s = document.createElement("span"); s.className = cls || ""; s.textContent = text; return s; };
+      return [cell(name + " · " + brief(seller), "said"), cell(e.model || "未知", "said"),
+        failed.map(whyNot).join("；") || "暂无可确认的价格"];
+    }));
+    el("p", "small dim", "未知的数据按未知处理，不会当成零或满足条件。", fold);
+  }
+}
+
+// -- why this score ---------------------------------------------------------------------------------
+const day = unix => new Date(unix * 1000).toLocaleString("zh-CN", {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false});
+const between = p => (typeof p.from === "number" ? day(p.from) : "第一单") + " 至 " + day(p.to);
+function explainScore(root, v) {
+  const box = el("div", "why stack", null, root), h = v.history, l = v.linked_trades, c = v.capacity, r = v.rejections;
+  el("h3", "", "评分怎么来的", box);
+  const names = {history: h.orders === "0" ? "中性起始分（没有成交）" : "按链上成交", "certified operator": "加上有效的自愿认证",
+    "first measurements": "按最初的独立计量", "after corrections": "计量更正后"};
+  table(box, [{name: "步骤"}, {name: "分数", right: true}], v.score.steps.map(s => [names[s.step], s.score.toFixed(1)]));
+  for (const f of v.findings) note(box, FINDINGS[f], ["corrected"].includes(f) ? "green" : ["no_history", "little_history"].includes(f) ? "" : "amber");
+  const s = c.statements;
+  pairs(box, [
+    ["成交样本", h.orders + " 单，买家地址 " + h.buyer_addresses + " 个"],
+    ["样本时段", h.orders === "0" ? "没有成交" : between(h.period)],
+    ["关联交易", l.status === "insufficient" ? "样本不足，不作判断" : l.in_both_directions || l.mostly_one_address ? "有值得复核的迹象，不影响评分" : "未见异常"],
+    ["关联时段", between(l.period) + "，" + l.orders + " 单"],
+    ["拒收", r.count + " 次" + (r.count ? "；不计拒收时为 " + r.score_if_not_counted.toFixed(1) + " 分" : "")],
+    ["计量时段", v.scope === "node" ? between(c.period) : "挂牌没有绑定节点，无法计量"],
+    ["完整／缺失小时", v.scope === "node" ? c.hours_complete + " ／ " + c.hours_missing : null],
+    ["重复／矛盾声明", v.scope === "node" ? (s.repeated + s["claimed for two pools"]) + " ／ " + s.contradicted : null],
+    ["产能系数", c.factor_before_corrections === c.factor ? "×" + c.factor : "×" + c.factor_before_corrections + "，更正后 ×" + c.factor],
+    ["计量来源", !c.hours_complete && !v.corrections.length ? "没有独立计量" : c.simulated ? "模拟计量方" : "受信任的计量方"]]);
+  const groups = (list, name) => Object.entries(Object.groupBy ? Object.groupBy(list, name) : list.reduce((all, x) =>
+    { (all[name(x)] ||= []).push(x); return all; }, {}));
+  for (const [reason, found] of groups(v.corrections, x => REASONS[x.reason])) note(box, "更正：原计量方撤回了 " + found.length + " 个小时的声明（"
+    + found.map(x => day(x.hour)).join("、") + " 起）。原因：" + reason + "。原声明仍保留。", "green");
+  for (const [words, found] of groups(v.objections, x => REASONS[x.reason] + "。" + (x.outcome.startsWith("open") ? "已登记，未裁决" : "计量方已撤回该声明")))
+    note(box, "卖家异议 " + found.length + " 项：" + words + "。正文不公开，摘要 " + found.map(x => brief(x.text_digest)).join("、") + "。");
+  el("p", "small dim", "这里只提示值得复核的地方，不认定欺诈。拒收和退款计入交付记录，独立计量异常会下调评分，关联交易和卖家自报不影响评分。这些都不能直接证明作弊。", box);
+}
+
+// -- another seller, after the first order has ended ------------------------------------------------
+async function startSwitch(o) {
+  const said = await api("orders/" + o.order + "/switch");
+  if (!said.allowed) throw new Error(said.message);
+  replacing = said;
+  $("f-model").value = said.model || "";
+  $("f-budget").value = said.amount ? money(said.amount) : "";
+  rows = [];
+  if (draft) await dropQuote(true);
+  await show("market");
+}
+function showReplacing() {
+  const root = $("switching");
+  root.replaceChildren();
+  if (!replacing) return;
+  const box = el("div", "panel stack", null, root);
+  el("h2", "", "为已结束的订单另选卖家", box);
+  pairs(box, [["原单", brief(replacing.order) + "，" + (DONE[replacing.state === "None" ? "unpaid" : replacing.state] || DONE.unknown)[0]],
+    ["原卖家", replacing.seller && brief(replacing.seller)], ["原单已退给你", usd(replacing.back)]]);
+  note(box, "这是一笔新的付款。新的卖家和价格需要你重新确认，在你确认锁款之前，问题不会发给任何人。");
+  button(box, "不换了", "plain", async () => { replacing = null; if (draft) await dropQuote(true); await loadMarket(); });
 }
 
 // -- one quote, up to the payment -------------------------------------------------------------------
@@ -54,7 +175,8 @@ async function getQuote(r) {
   const typed = $("f-budget").value.trim(), budget = typed ? units(typed) : r.price;
   if (!budget) throw new Error("请先把预算改成正确的数字，例如 0.3。");
   if (draft) await dropQuote(true);
-  draft = await api("quotes", {listing: r.node, revision: r.revision, budget});
+  draft = await api("quotes", {listing: r.node, revision: r.revision, budget,
+    instead_of: replacing && replacing.order});
   showQuote();
   $("quote").scrollIntoView({behavior: "smooth", block: "start"});
 }
@@ -77,6 +199,8 @@ function showQuote() {
   el("h2", "said", "报价明细 · " + d.model, top);
   const timer = el("span", "pill amber num", "", top), split = el("div", "split", null, box);
   timer.setAttribute("role", "timer");
+  if (d.instead_of) note(top.parentNode, "替换原单 " + brief(d.instead_of.order) + "。原卖家 " + brief(d.instead_of.seller || "未知") + "，新卖家 "
+    + brief(d.seller) + "。原价 " + usd(d.instead_of.amount) + "，新价 " + usd(d.price) + "。", "amber");
   const left = el("div", "stack", null, split), right = el("div", "stack", null, split);
   el("small", "dim", "你一共支付", left);
   el("div", "big num", usd(d.price), left);
@@ -84,6 +208,7 @@ function showQuote() {
     ["价格来源", priceSource(d.pricing)],
     ["价格上下限", d.pricing.floor ? usd(d.pricing.floor) + " 至 " + usd(d.pricing.cap) : null],
     ["计价区块", d.price_block],
+    ["报价有效期", "还剩 " + span(d.expires_in) + "，到期后不能付款"],
     ["你的预算", usd(d.budget)],
     ["卖家", brief(d.seller) + "，挂牌第 " + d.revision + " 版"],
     ["名额", reserved ? "已为你预留" : "尚未预留"],
@@ -104,6 +229,7 @@ function showQuote() {
     const form = el("div", "stack", null, box);
     const label = el("label", "", "你的问题（最多 " + d.max_prompt_chars + " 字符）", form), prompt = el("textarea", "", null, label);
     prompt.id = "prompt";
+    if (d.instead_of && replacing && replacing.order === d.instead_of.order) prompt.value = replacing.question || "";
     const small = el("div", "fields", null, form);
     const size = el("input", "", null, el("label", "", "最多输出 token（上限 " + d.max_output_tokens + "）", small));
     size.type = "number"; size.min = 1; size.max = d.max_output_tokens; size.value = Math.min(256, d.max_output_tokens);
@@ -114,11 +240,13 @@ function showQuote() {
       if ([...text].length > d.max_prompt_chars) throw new Error("问题太长了。");
       if (!Number.isInteger(most) || most < 1 || most > d.max_output_tokens) throw new Error("输出上限不正确。");
       const yes = await ask({title: "确认锁款", yes: "确认锁款 " + usd(d.price),
-        lines: [["锁定金额", usd(d.price)], ["其中维护费", usd(d.fee)], ["卖家", brief(d.seller)], ["模型", d.model, "said"]],
+        lines: [["替换原单", d.instead_of && brief(d.instead_of.order)], ["锁定金额", usd(d.price)], ["其中维护费", usd(d.fee)], ["卖家", brief(d.seller)], ["模型", d.model, "said"]],
         warn: "锁款后不能随意取消。卖家逾期未交付，你可以全额退款。交付后拒收，退回 " + usd(r.back_to_you) + "。",
-        agree: "我已核对金额和卖家，同意把测试币锁进合约。"});
+        agree: d.instead_of ? "原单已经结束。我同意换到这个新卖家，并按新报价锁款。" : "我已核对金额和卖家，同意把测试币锁进合约。"});
       if (!yes) return;
-      const paid = await api("quotes/" + d.id + "/pay", {amount: d.price, prompt: text, max_tokens: most, agreed: true});
+      const paid = await api("quotes/" + d.id + "/pay", {amount: d.price, prompt: text, max_tokens: most, agreed: true,
+        new_seller: d.instead_of ? d.seller : null});
+      replacing = null;
       clearInterval(quoteTimer);
       draft = null;
       root.replaceChildren();
@@ -180,7 +308,7 @@ function showOrders({orders, total}) {
     top.append(pill(...(o.phase === "paying" ? ["正在付款", "amber"] : DONE[o.state] || DONE.unknown)));
     if (o.state === "unusable") { note(card, o.trouble, "red"); continue; }
     const finished = {Settled: "confirm", Rejected: "reject", Refunded: "refund"}[o.state], out = finished && o.outcomes[finished];
-    pairs(card, [["金额", usd(o.amount)], ["卖家", brief(o.seller)], ["订单号", brief(o.order)], ["方式", o.way === "direct" ? "直连，零维护费" : null],
+    pairs(card, [["金额", usd(o.amount)], ["卖家", brief(o.seller)], ["订单号", brief(o.order)], ["替换原单", o.instead_of && brief(o.instead_of)], ["方式", o.way === "direct" ? "直连，零维护费" : null],
       ["交付期限还剩", o.state === "Funded" ? (o.deliver_in ? span(o.deliver_in) : "已过期") : null],
       ["验收期还剩", o.state === "Delivered" ? (o.review_in ? span(o.review_in) : "已结束，不能再拒收") : null],
       ["退给你", out && usd(out.back)], ["卖家净得", out && usd(out.seller)], ["维护费", out && usd(out.fee)]]);
@@ -208,6 +336,8 @@ function showOrders({orders, total}) {
     }
     if (o.actions.includes("confirm")) button(row, "验收并付款", "do", () => act(o, "confirm"));
     if (o.actions.includes("reject")) button(row, "拒收（退回一半）", "danger", () => act(o, "reject"));
+    if (["None", "unpaid", "Refunded", "Rejected", "Settled"].includes(o.state) && !PHASES[o.phase]) button(row, "换个卖家", "plain", () => startSwitch(o));
+    else if (o.state === "Funded") note(card, "这一单还没有结束。在它结束之前，只查询原单，不会再次付款，也不会把问题发给别的卖家。");
     if (o.actions.includes("refund")) button(row, "全额退款", "do", () => act(o, "refund"));
   }
   if (total > orders.length) note(root, "只显示最近 " + orders.length + " 单，共 " + total + " 单。其余可用命令行 buyer orders 查看。");
@@ -230,8 +360,9 @@ async function show(name) {
 }
 $("limits").textContent = LIMITS;
 for (const tab of ["market", "orders", "fees"]) $("tab-" + tab).addEventListener("click", () => show(tab).catch(e => toast(e.message, true)));
-for (const id of ["f-model", "f-budget", "f-sort", "f-free"]) $(id).addEventListener("input", showMarket);
-button($("again"), "刷新挂牌", "plain", loadMarket);
+for (const id of ["f-model", "f-budget", "f-wait", "f-unmeasured"]) $(id).addEventListener("input", wishChanged);
+$("f-sort").addEventListener("input", showMarket);
+button($("again"), "刷新挂牌", "plain", () => loadMarket());
 show("market").then(async () => {
   const kept = (await loadState()).drafts.find(d => d.state === "reserved" || d.state === "quoted");
   if (kept && !draft) { draft = kept; showQuote(); }

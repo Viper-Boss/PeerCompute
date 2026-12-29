@@ -180,6 +180,29 @@ class MeterStatement(Message):
     issuedAt: UInt
 
 
+class MeterCorrection(Message):
+    """A meter takes back one of its own statements, named by its digest. The statement itself is kept."""
+
+    meter: Address
+    statement: Bytes32
+    reason: UInt
+    environment: UInt
+    issuedAt: UInt
+
+
+class Objection(Message):
+    """A seller disagrees with a measurement (`about` is the digest of a statement) or a rejection (an order id).
+
+    It decides nothing. `text` is a salted digest: the wording stays with the seller."""
+
+    seller: Address
+    kind: UInt = Field(le=1)
+    about: Bytes32
+    reason: UInt
+    text: Bytes32
+    issuedAt: UInt
+
+
 class PriceTag(Message):
     """Signed by the seller together with a quote whose price follows a rule: what the price was computed from.
 
@@ -298,6 +321,10 @@ _TYPES: dict[type[Message], list[tuple[str, str]]] = {
         ("environment", "uint64"),
         ("issuedAt", "uint64"),
     ],
+    MeterCorrection: [("meter", "address"), ("statement", "bytes32"), ("reason", "uint64"), ("environment", "uint64"),
+                      ("issuedAt", "uint64")],
+    Objection: [("seller", "address"), ("kind", "uint64"), ("about", "bytes32"), ("reason", "uint64"), ("text", "bytes32"),
+                ("issuedAt", "uint64")],
     PriceTag: [
         ("orderId", "bytes32"),
         ("rule", "bytes32"),

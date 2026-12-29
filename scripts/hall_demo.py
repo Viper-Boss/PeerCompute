@@ -4,6 +4,7 @@
 
 Starts a test chain, simulated sellers, the buyer's hall and a seller's console on 127.0.0.1, with throwaway keys and
 worthless tokens in a temporary folder that is removed at the end. No model runs: every answer is marked as simulated.
+Measurements, a mistake of the meter and its correction are made up as well, to show how a score is explained.
 `--strange-text` adds a seller whose listing contains HTML, to see that it is shown as text.
 """
 
@@ -15,6 +16,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
 from demo import CLI, answers, free_port, is_open, wait_for
@@ -22,6 +24,17 @@ from demo import CLI, answers, free_port, is_open, wait_for
 from peercompute.procs import interrupt_on_termination, spawn, stop
 
 SELLERS = {"alice": ("模拟模型 A", 250_000), "bob": ("模拟模型 B", 180_000), "carol": ("模拟模型 A", 320_000)}
+MEASURED = {"bob": "一次误判，已由计量方更正，卖家也登记过异议", "carol": "模拟计量显示产出超过保守产能"}
+NODE = """
+[node]
+id = "node-1"
+pool = "{name}-rig"
+gpu = "simulated"
+gpu_count = 1
+vram_gb = 24
+engine = "simulated"
+pool_concurrency = 2
+"""
 STRANGE = "<img src=x onerror=document.title='broken'><b>模型</b>" + "长" * 60
 CONFIG = """[server]
 public_port = {public}
@@ -72,8 +85,30 @@ def main() -> int:
             return processes[-1], root / f"{len(processes) - 1}.log"
 
         def run(node, *command):
-            return subprocess.run([*CLI, *map(str, command)], cwd=root / node, env=env, check=True, capture_output=True,
-                                  encoding="utf-8", timeout=60).stdout.strip()
+            done = subprocess.run([*CLI, *map(str, command)], cwd=root / node, env=env, capture_output=True,
+                                  encoding="utf-8", timeout=60)
+            if done.returncode:
+                raise SystemExit(f"{' '.join(map(str, command[:2]))}: {done.stderr.strip()[-300:]}")
+            return done.stdout.strip()
+
+        def measure():
+            """Five hours pass on the test chain, then a made-up meter reports about two sellers."""
+            for method, values in (("evm_increaseTime", [5 * 3600]), ("evm_mine", [])):
+                body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": values}).encode()
+                asked = urllib.request.Request(env["PEERCOMPUTE_RPC"], body, {"content-type": "application/json"})
+                urllib.request.build_opener(urllib.request.ProxyHandler({})).open(asked, timeout=10).close()
+            files = {}
+            for node in MEASURED:
+                listed = json.loads(run("meter", "market", "list", "--unchecked"))["listings"]
+                of = next(e for e in listed if e["listing"].startswith(run(node, "provider", "address")))
+                files[node] = root / f"{node}.json"
+                run("meter", "meter", "simulate", of["node"]["id"], "--times", 2.3, "--out", files[node])
+            (root / "bob" / "words.txt").write_text("示例异议正文，只留在卖家本机。", encoding="utf-8")
+            run("bob", "market", "object", "--reason", 1, "--text-file", "words.txt", "--evidence", files["bob"], "--out", "objected.json")
+            run("meter", "meter", "correct", root / "bob" / "objected.json", "--reason", 1, "--out", root / "corrected.json")
+            trust = root / "buyer" / "trust.toml"
+            trust.write_text(f'environment = "test"\nmeters = ["{run("meter", "meter", "address")}"]\n', encoding="utf-8")
+            return "--verifiers", trust, "--evidence", root / "corrected.json", "--evidence", files["carol"]
 
         def page(node, *command):
             port = free_port()
@@ -82,12 +117,13 @@ def main() -> int:
             return re.search(r"http://\S+#key=\S+", log.read_text(encoding="utf-8"))[0]
 
         try:
-            for node in ("operator", "buyer", *sellers):
+            for node in ("operator", "meter", "buyer", *sellers):
                 (root / node).mkdir()
             print("正在启动本机模拟链和卖家，大约需要半分钟……", flush=True)
             chain, _ = start("operator", "dev", "chain", "--port", chain_port)
             deployment = root / "operator" / "deployment.json"
             wait_for(deployment.exists, chain, "test chain", time.monotonic() + 60)
+            shutil.copy(deployment, root / "meter")
             for node in ("buyer", *sellers):
                 shutil.copy(deployment, root / node)
                 run("operator", "dev", "faucet", run(node, "buyer" if node == "buyer" else "provider", "address"),
@@ -96,11 +132,14 @@ def main() -> int:
             for node, (model, price) in sellers.items():
                 ports[node] = public, admin = free_port(), free_port()
                 (root / node / "provider.toml").write_text(CONFIG.format(
-                    public=public, admin=admin, price=price, model=json.dumps(model, ensure_ascii=False)), encoding="utf-8")
+                    public=public, admin=admin, price=price, model=json.dumps(model, ensure_ascii=False))
+                    + (NODE.format(name=node) if node in MEASURED else ""), encoding="utf-8")
+                if node in MEASURED:
+                    run(node, "market", "register", "provider.toml")
                 process, _ = start(node, "provider", "run", "provider.toml", "--market")
                 wait_for(lambda url=f"http://127.0.0.1:{public}/v0/info": answers(url), process, "seller", time.monotonic() + 60)
                 run(node, "market", "publish", "provider.toml", "chat")
-            hall = page("buyer", "market", "hall")
+            hall = page("buyer", "market", "hall", *measure())
             console = page("alice", "provider", "console", "--admin-port", ports["alice"][1])
             print(f"\n买家交易大厅： {hall}\n卖家控制台：   {console}\n\n在浏览器打开以上完整地址。按 Ctrl+C 结束，所有测试数据会一并删除。"
                   "\n仅限本机模拟链和测试币，回答也是模拟的。", flush=True)
