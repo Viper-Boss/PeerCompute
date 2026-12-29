@@ -24,7 +24,7 @@ const REASONS = {"wrong benchmark":"基准速度用错", "output counted twice":
   "wrong pool":"设备池认错", "other mistake":"其他错误", "the measurement is wrong":"认为计量有误",
   "other hardware or pool":"认为硬件或设备池不符", "the answer was as agreed":"认为已按约定交付", other:"其他"};
 const LINKED = {"bought from this customer":"卖家也向对方买过", "sent this customer coins":"卖家给对方转过测试币"};
-const VERDICT = {independent:"已更正，恢复加分", "not independent":"维持不加分", "reviewers disagree":"复核意见不一，不恢复"};
+const INDEPENDENT = {independent:"已更正，恢复加分", "not independent":"维持不加分", "reviewers disagree":"复核意见不一，不恢复"};
 let asking = 0;
 async function loadMarket(fresh = true) {
   const limitText = $("f-budget").value.trim(), waitText = $("f-wait").value.trim(), limit = limitText ? units(limitText) : null;
@@ -195,7 +195,7 @@ function explainScore(root, v) {
     ["独立买家", h.orders === "0" ? null : k.independent_customers + " 个，可信度" + {none: "：无", low: "低", medium: "中", high: "高"}[k.confidence]],
     ["大致范围", h.orders === "0" ? null : k.range.map(n => n.toFixed(1)).join(" 至 ")],
     ["关联买家", x.customers === "0" ? null : x.customers + " 个，" + x.orders + " 单：" + x.reasons.map(w => LINKED[w]).join("，")],
-    ["关联复核", x.statements.length ? x.statements.map(t => day(t.at) + (t.independent ? " 认为独立" : " 认为不独立")).join("；") + "。" + Object.entries(x.reviewed).map(([w, n]) => VERDICT[w] + " " + n + " 个").join("，") : null],
+    ["关联复核", x.statements.length ? x.statements.map(t => day(t.at) + (t.independent ? " 认为独立" : " 认为不独立")).join("；") + "。" + Object.entries(x.reviewed).map(([w, n]) => INDEPENDENT[w] + " " + n + " 个").join("，") : null],
     ["成交样本", h.orders + " 单，买家地址 " + h.buyer_addresses + " 个"],
     ["样本时段", h.orders === "0" ? "没有成交" : between(h.period)],
     ["近一周迹象", l.status === "insufficient" ? "样本不足，不作判断" : l.in_both_directions || l.mostly_one_address ? "有值得复核的迹象，本身不影响评分" : "未见异常"],

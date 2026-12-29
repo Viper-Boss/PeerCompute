@@ -2,8 +2,8 @@
 
 Only what the seller did itself counts, so nobody can hang such a link on somebody else: it bought from this customer
 the other way round, or it sent the customer test coins outside of any order. Both can be perfectly honest. The only
-consequence is that orders of such a customer no longer raise the score (insights.Rule); rejections by it still count,
-or a seller could get rid of them with a small gift. Nobody is called a cheat for it.
+consequence is that such a customer counts only as far as it lowers the score (insights.estimate): it can not help, and
+a seller can not get rid of its rejections with a small gift. Nobody is called a cheat for it.
 
 A link can be wrong in what it suggests. Then a reviewer whom the reader trusts signs that the two are independent, the
 orders count again, and the statement stays on file next to the link. What is not on the chain is not seen: an address

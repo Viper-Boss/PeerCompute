@@ -62,6 +62,8 @@ Do all of it in a browser instead: a trading hall for buyers, a console for sell
 
 Why an offer was chosen or left out, how to go to another seller once an order has ended (never by itself), and why a listing has its score, with corrections / 为什么选中或排除某个卖家、原单结束后如何换卖家（不会自动切换）、评分的解释与更正: **[选购与换卖家（中文）](docs/picking.zh-CN.md)** · **[评分解释与复核（中文）](docs/review.zh-CN.md)**
 
+How far a score withstands people who trade with themselves, what that costs honest sellers, and what it cannot see / 防刷分：误判、漏判与拦不住的情况: **[防刷分（中文）](docs/rating-guard.zh-CN.md)**
+
 ```bash
 uv run python scripts/hall_demo.py
 ```

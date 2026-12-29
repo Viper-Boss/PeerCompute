@@ -12,7 +12,9 @@ honest orders alone. Two mistakes are counted, and which is which was written do
   harmed   an honest seller stands MARGIN points or more below it
 
 The scenarios, MARGIN and the grid were fixed first. Then the grid was run on the development seeds, the best entry went
-into insights.RULES, and only then were the test seeds run. Scenarios in UNSEEN cannot be told from honest trade by what
+into insights.RULES, and only then were the test seeds run. Afterwards a gap was found in how linked customers count (a
+gift could make a mixed record disappear). It was closed, the choice repeated on the same development seeds with the same
+result, and the test moved to seeds that had not been used: 3000001 to 3001000 instead of 1000001 to 1001000. Scenarios in UNSEEN cannot be told from honest trade by what
 is on the chain. They are reported, but had no part in the choice, because no choice could solve them.
 """
 
@@ -28,7 +30,7 @@ from peercompute.insights import RULE, RULES, Rule, Trade, rating
 
 DAY, NOW, PERIOD = 86400, 400 * 86400, 90
 MARGIN = 5.0
-DEVELOPMENT, TEST = range(1, 301), range(1_000_001, 1_001_001)
+DEVELOPMENT, TEST = range(1, 301), range(3_000_001, 3_001_001)
 GRID = [Rule(cap, prior, False) for cap in (1, 1.5, 2, 3) for prior in (10, 15, 20)]
 # Chance of a refund and of a rejection by an honest customer.
 GOOD, BAD = (0.01, 0.02), (0.12, 0.40)

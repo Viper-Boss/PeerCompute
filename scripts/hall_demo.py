@@ -7,6 +7,7 @@ worthless tokens in a temporary folder that is removed at the end. No model runs
 The hall passes the sellers' listings on between two simulated network segments, which its page can cut apart.
 Measurements, a mistake of the meter and its correction are made up as well, to show how a score is explained.
 `--strange-text` adds a seller whose listing contains HTML, to see that it is shown as text.
+`--linked` lets alice send the buyer a few test coins first, so that the buyer's orders raise her score no more.
 """
 
 import argparse
@@ -22,6 +23,8 @@ from pathlib import Path
 
 from demo import CLI, answers, free_port, is_open, wait_for
 
+from peercompute.chain import Chain, Deployment
+from peercompute.local import load_or_create_key
 from peercompute.procs import interrupt_on_termination, spawn, stop
 
 SELLERS = {"alice": ("模拟模型 A", 250_000), "bob": ("模拟模型 B", 180_000), "carol": ("模拟模型 A", 320_000)}
@@ -84,6 +87,7 @@ hours = ["22:00-08:00"]
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--strange-text", action="store_true")
+    parser.add_argument("--linked", action="store_true")
     parser.add_argument("--json", type=Path, help="write the two addresses into this new file, for a test")
     options = parser.parse_args()
     sellers = {**SELLERS, **({"mallory": (STRANGE, 100_000)} if options.strange_text else {})}
@@ -141,6 +145,11 @@ def main() -> int:
                 shutil.copy(deployment, root / node)
                 run("operator", "dev", "faucet", run(node, "buyer" if node == "buyer" else "provider", "address"),
                     "--amount", 5_000_000 if node == "buyer" else 0)
+            if options.linked:
+                key, to = load_or_create_key(root / "alice" / ".peercompute" / "provider"), run("buyer", "buyer", "address")
+                run("operator", "dev", "faucet", key.address, "--amount", 5)
+                chain_of_alice = Chain(env["PEERCOMPUTE_RPC"], Deployment.load(deployment), key)
+                chain_of_alice._send(chain_of_alice.token.functions.transfer(to, 5))
             ports = {}
             for node, (model, price) in sellers.items():
                 ports[node] = public, admin = free_port(), free_port()

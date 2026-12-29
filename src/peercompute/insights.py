@@ -60,15 +60,23 @@ def estimate(rows, now, value, rule=RULES[RULE]):
         if x is not None:
             groups[t.buyer].append((2 ** (-(now - t.closed) / 7776000), x))
     # The cap is relative to the newest observation.
-    weights, wins = [], []
+    weights, wins, held = [], [], []
     for buyer, obs in groups.items():
         total = fsum(w for w, _ in obs)
         if not total:
             continue
         good = fsum(w * x for w, x in obs) / total
-        if buyer in linked and good > 0.5:
-            continue  # can neither help nor, by being left out, make a bad record disappear
         mass = min(total, rule.cap * max(w for w, _ in obs))
+        if buyer in linked:
+            held.append((good, mass))
+            continue
+        weights.append(mass)
+        wins.append(mass * good)
+    # Linked ones count as far as they lower the result, the worst first. So a link never helps: not by what such a
+    # customer says, and not by making it disappear, or a seller could send coins to whoever rejected an answer.
+    for good, mass in sorted(held):
+        if good >= (rule.prior / 2 + fsum(wins)) / (rule.prior + fsum(weights)):
+            break
         weights.append(mass)
         wins.append(mass * good)
     n = fsum(weights)

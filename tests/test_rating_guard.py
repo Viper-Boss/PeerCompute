@@ -71,6 +71,19 @@ def test_a_linked_customer_can_not_help_and_can_not_be_silenced():
     assert said["score"] == 47.5 and said["history"] == 0 and said["sparse"]
 
 
+def test_no_gift_raises_a_score():
+    """Also not when the customer was happy sometimes, and leaving out the whole record would hide the rejections."""
+    for seed in range(400):
+        dice = random.Random(seed)
+        unhappy = dice.random() * 0.6
+        plain = [Trade(f"{b}/{i}", f"b{b}", "Settled" if dice.random() > unhappy else dice.choice(("Rejected", "Refunded")), 1000,
+                       NOW - dice.randrange(90 * 86400)) for b in range(dice.randint(1, 25)) for i in range(dice.randint(1, 6))]
+        given = {f"b{dice.randrange(6)}" for _ in range(dice.randint(1, 3))}
+        after = rating([replace(t, linked=t.buyer in given) for t in plain], NOW)["score"]
+        assert after <= rating(plain, NOW)["score"], seed
+        assert after <= rating([t for t in plain if t.buyer not in given], NOW)["score"], seed
+
+
 def test_the_range_narrows_with_more_customers_and_not_with_more_orders():
     width = lambda *groups: (lambda r: r[1] - r[0])(rating(trades(*groups), NOW)["range"])  # noqa: E731
     assert width(("a", "Settled", 2)) == width(("a", "Settled", 99)) > width(*((f"b{n}", "Settled", 2) for n in range(30)))

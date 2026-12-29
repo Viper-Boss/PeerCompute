@@ -52,7 +52,7 @@ def _counting(history, entry, trades, now: int, certified: bool, factor: float) 
         "linked": {
             "customers": span(len(here), HOW_MANY_BUYERS), "orders": span(sum(t.buyer in here for t in trades)),
             "reasons": sorted({why for found in here.values() for why in found}), "proof": "none: this can be perfectly honest",
-            "effect_on_score": "their orders do not raise it, their rejections count",
+            "effect_on_score": "counted only as far as they lower it",
             "reviewed": {name: span(n, HOW_MANY_BUYERS) for name in VERDICTS if (n := sum(v == name for v in verdicts.values()))},
             "statements": sorted(({"at": s.issuedAt, "independent": bool(s.independent)}
                                   for b in here for s in history.links.record(entry.seller, b)), key=lambda s: (s["at"], s["independent"]))},
