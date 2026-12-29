@@ -100,12 +100,6 @@ Trading without a centre: buyers, sellers and replaceable relays as separate pro
 uv run python scripts/no_center_nodes.py
 ```
 
-The whole trade with one command: listing, payment, breach by either side, disconnection, refund, dispute, recovery and leaving, with all balances before and after, and what it does **not** prove / 一条命令演练整个交易：挂牌、成交、双方各自违约、断线、退款、争议、恢复和退出，列出前后余额，并写明**没有**证明什么: **[联合验收（中文）](docs/acceptance.zh-CN.md)** · **[从零走一遍（中文）](docs/walkthrough.zh-CN.md)**
-
-```bash
-uv run python scripts/acceptance.py
-```
-
 A budget for answers paid by use: they stop before they cost more, whatever the seller does / 按量订单的预算保护，到额就停: **[买方预算保护（中文）](docs/budget.zh-CN.md)**
 
 ```bash
