@@ -76,11 +76,11 @@ One graphics card for several models, waiting foretold and measured, and waiting
 
 Capacity shared by several machines in two simulated network segments, never sold twice / 两个模拟网段里的跨机容量，断网时不超卖: **[分布式发现与跨机容量（中文）](docs/discovery.zh-CN.md)**
 
-Listings passed on between two simulated segments inside the trading hall, with source, age and unknowns marked / 大厅里的挂牌转发模拟，标明来源、时间和未知项: **[大厅里的挂牌转发（中文）](docs/relay.zh-CN.md)**
-
 ```bash
 uv run python scripts/segments_demo.py
 ```
+
+Listings passed on between two simulated segments inside the trading hall, with source, age and unknowns marked / 大厅里的挂牌转发模拟，标明来源、时间和未知项: **[大厅里的挂牌转发（中文）](docs/relay.zh-CN.md)**
 
 Moving orders to a new version and back, tried with the real programs of two earlier versions / 带着在途订单升级和回退，用两个真实旧版程序实测: **[升级、回退与兼容矩阵（中文）](docs/upgrade-lab.zh-CN.md)**
 

@@ -18,6 +18,7 @@ from test_nodes import CARD
 
 from peercompute import comparison, devchain, webui
 from peercompute import market as trading
+from peercompute.api import Wish
 from peercompute.buyer import BuyerError
 from peercompute.config import ProviderConfig
 from peercompute.discovery import FRESH, LONGEST, Announcement, Peer, announce, best, capacity
@@ -213,6 +214,32 @@ def test_a_cut_after_the_reservation_stops_the_reserved_one_too(halls, fair, mon
     assert now["trouble"]["error"] in ("not_confirmed", "approved_only") and payments(fair) == 0
 
 
+def test_nothing_passes_the_cut_and_no_seat_is_asked_for(halls, fair, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("peercompute.relay.SAY_AGAIN", 0)
+    halls.pick()
+    draft, asked, service = halls.page.quote(), [], fair.alice.service
+    halls.relay.set_cut(True)
+    monkeypatch.setattr(service, "reserve", lambda *a: asked.append(a))
+    assert halls.page.post(f"quotes/{draft['id']}/reserve", {}, 409)["error"] == "not_confirmed"
+    assert asked == [] and payments(fair) == 0
+    service.pause()
+    [entry] = [e for e in fair.board()[0] if e.seller == fair.alice.address]
+    said = {"announcements": [s.model_dump() for s in service.announcer.statements()]}
+    [seen] = halls.relay.look([entry], [said])
+    assert (seen["free"], seen["may_order"]) == (1, False), "what was known before the cut, and no order for it"
+    halls.relay.set_cut(False)
+    assert halls.relay.look([entry], [said])[0]["free"] == 0
+
+
+def test_a_cut_right_before_a_fixed_payment_of_a_program(halls, fair, monkeypatch):  # noqa: F811
+    streams, recheck = halls.page.hall.streams, trading.recheck
+    halls.pick()
+    monkeypatch.setattr("peercompute.api.trading.recheck", lambda *a: (recheck(*a), halls.relay.set_cut(True))[0])
+    [entry] = [e for e in fair.board()[0] if e.seller == fair.alice.address]
+    job = streams.begin("0123456789abcdef", Wish("a question", max_spend=PRICE, billing="fixed", listing=entry.ref))
+    assert job.done.wait(20) and job.trouble.code == "not_confirmed" and payments(fair) == 0
+
+
 def test_a_replayed_or_reordered_statement_changes_nothing(halls, fair, monkeypatch):  # noqa: F811
     monkeypatch.setattr("peercompute.relay.SAY_AGAIN", 0)
     early = [s.model_dump() for s in fair.alice.service.announcer.statements()]
@@ -363,12 +390,15 @@ def test_a_fleet_without_a_majority(halls, fair, tmp_path):  # noqa: F811
         assert said.beacon.fleet == whole.members.digest() and said.beacon.gateway == service.fleet.account.address
         whole.wires.cut = True
         service.fleet.tidy()
-        service.announcer.look_again()
         _, out, all_of_it = halls.pick()
         alice = out["alice"]["relay"]
         assert (alice["why"], alice["free"], alice["free_within_s"], alice["may_order"]) == ("unconfirmed", None, None, False)
         assert all_of_it["capacity"] == {"groups": 1, "seats": 1, "free": 1, "unknown_groups": 1}
         assert service.announcer.view()["listings"][0]["free"] is None
+        whole.wires.cut = False
+        service.fleet.tidy()
+        found, _, _ = halls.pick()
+        assert found["alice"]["relay"]["may_order"], "the end of an outage is news at once, too"
     finally:
         service.fleet.close()
         service.fleet = None
