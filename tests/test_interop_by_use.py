@@ -22,7 +22,7 @@ from test_staged import PIECES, TEXT, until
 from peercompute import devchain
 from peercompute import market as trading
 from peercompute.api import Requests, Wish
-from peercompute.chain import Chain
+from peercompute.chain import Chain, ChainError
 from peercompute.local import load_or_create_key
 from peercompute.metered import MeteredBuyer, StagedBuyer
 from peercompute.protocol import Progress, SignedProgress, SignedQuoteRequest, SignedStream, StreamRead, fee_on, salted_digest, sign
@@ -525,19 +525,35 @@ def test_node_loses_no_more_than_a_step_to_a_silent_buyer(stall, after):
     assert w.books(buyer)[0] == START - (sure + (whole - sure) // 2)
 
 
+def refunded_once(w, buyer, order, sent=1):
+    """In the end all of it is back with the buyer, by one transaction, and further rounds of the seller add none.
+    sent: how many refunds this seller sent for all orders."""
+    until(lambda: buyer.chain.order(order).state == "Refunded" and w.sold(order)["state"] == "refunded")
+    paid, first = buyer.chain.order(order).amount, buyer.chain.w3.eth.get_transaction_count(w.seller)
+    time.sleep(1.2)  # more than two rounds
+    with pytest.raises(ChainError):  # the contract itself gives nothing back a second time, whoever asks
+        buyer.chain.close("refund", order)
+    closed = [e for e in buyer.chain.escrow.events.Closed.get_logs(from_block=0) if "0x" + bytes(e.args.orderId).hex() == order]
+    assert [(e.args.toBuyer, e.args.toSeller) for e in closed] == [(paid, 0)]
+    assert buyer.chain.w3.eth.get_transaction_count(w.seller) == first == sent, "one transaction for each refund"
+    back = [t for t in buyer.chain.token.events.Transfer.get_logs(from_block=0) if t.args["from"] == buyer.chain.deployment.escrow]
+    assert len(back) == sent and w.books(buyer) == [START, 0, 0, 0]
+
+
 def test_node_stopped_before_the_start_and_failing(stall):
     w = stall(fail_at=3)
     buyer = w.buyer()
     stream = w.buy(buyer)
     # "cancelled" if its own round has this order in hand at this very moment. The money comes back either way.
     assert buyer.stop(stream)["state"] in ("refunded", "cancelled")
-    until(lambda: buyer.chain.order(stream.order_id).state == "Refunded")
-    assert w.books(buyer) == [START, 0, 0, 0]
+    refunded_once(w, buyer, stream.order_id)
+    assert buyer.stop(stream)["state"] == "refunded"  # asked again, it says so and sends nothing
     second = w.buy(buyer, "again")
     with pytest.raises(Exception, match="inference_failed"):
         buyer.run(second)
-    until(lambda: buyer.chain.order(second.order_id).state == "Refunded")
-    assert w.books(buyer) == [START, 0, 0, 0] and w.sold(second.order_id)["runs"] == 1
+    refunded_once(w, buyer, second.order_id, sent=2)
+    refunded_once(w, buyer, stream.order_id, sent=2)
+    assert w.sold(second.order_id)["runs"] == 1
 
 
 def test_silence_pays_node_once(stall):
