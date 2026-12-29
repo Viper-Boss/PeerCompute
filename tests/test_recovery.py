@@ -313,6 +313,7 @@ def test_request_whose_record_is_gone_is_not_paid_again(staged):
         w.streams.chain.w3.provider.make_request("evm_mine", [])
         w.service.sweep()
         d.close()
+        d.requests._db.close()  # the program that had it open is gone; Windows does not remove a file that is in use
         (w.tmp / "buyer" / "requests.sqlite").unlink()
         d.open()
         assert d.requests.used()["spent"] == "0"
