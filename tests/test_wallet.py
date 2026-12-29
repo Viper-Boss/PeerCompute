@@ -13,7 +13,7 @@ from test_hall import BASE, KEY, PORT, Page
 from test_market import fair  # noqa: F401
 
 from peercompute import devchain, disputes, wallet, webui
-from peercompute.chain import Chain
+from peercompute.chain import Chain, Undecided
 from peercompute.hall import Hall, hall_app
 from peercompute.local import load_or_create_key
 from peercompute.protocol import Progress, ResultFetch, digest, sign
@@ -347,3 +347,48 @@ def test_an_entry_in_the_register_is_shown_as_one(fair):  # noqa: F811
     said = wallet.read({"type": 2, **tx}, fair.deployment)
     assert (said.action, said.note, said.order_id, said.digest) == ("note", "withdrawAppeal", "0x" + "11" * 32, "0x" + "22" * 32)
     assert said.amount is None
+
+
+def test_asking_again_is_no_answer(shop):
+    """A hall that does not wait for the person in front of the wallet gets nothing."""
+    draft = shop.begin()
+    shop.decide()
+    shop.wait(draft["order"])
+    tx = wallet.build(shop.hall.chain, "confirm", draft["order"])
+    for _ in range(3):
+        with pytest.raises(Undecided):
+            shop.held.sign_transaction(tx)
+    shop.decide(False)
+    assert shop.get("wallet")["wallet"]["pending"] is None, "the same question three times is one question"
+    with pytest.raises(Undecided):
+        shop.held.sign_transaction(tx)  # a no is not kept for later either: it is asked anew
+    shop.decide(False)
+
+
+def test_there_and_back_ends_an_agreement(shop):
+    draft = shop.quote()
+    offer = shop.hall._drafts[draft["id"]].offer
+    pays = shop.hall.chain.settling(offer.escrow)
+    waiting = threading.Thread(target=lambda: shop.held.agree(offer))
+    waiting.start()
+    shop.asked()
+    with pytest.raises(WalletError, match="nobody agreed"):  # shown is not agreed
+        shop.held.sign_transaction(wallet.build(pays, "approve", PRICE))
+    shop.decide()
+    waiting.join(10)
+    shop.held.switch(account=1)
+    shop.held.switch(account=0)
+    with pytest.raises(WalletError, match="nobody agreed"):
+        shop.held.sign_transaction(wallet.build(pays, "approve", PRICE))
+    shop.held.drop(draft["order"])
+
+
+def test_an_old_allowance_goes_before_the_next_order(shop):
+    """For example from a version that signed by itself. The order then gets exactly its own sum."""
+    draft = shop.quote()
+    pays = shop.fair.chain.settling(shop.hall._drafts[draft["id"]].offer.escrow)
+    pays.approve(5 * PRICE)
+    shop.post(f"quotes/{draft['id']}/pay", shop.wanted())
+    shop.decide()
+    shop.wait(draft["order"])
+    assert pays.allowance() == 0

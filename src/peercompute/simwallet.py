@@ -106,7 +106,7 @@ class SimulatedWallet:
                     return self._signed(tx)
             raise WalletError("nobody agreed to this payment in the wallet")
         for plan in self.plans.values():
-            if plan.kind == "end" and self._same(plan.said, said):
+            if plan.kind == "end" and plan.state in ("waiting", "changed", "agreed") and self._same(plan.said, said):
                 if plan.state != "agreed":
                     return {"plan": plan.id}
                 if said.most_gas <= int(plan.shown["most_gas"]):
