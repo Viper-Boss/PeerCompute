@@ -70,9 +70,8 @@ class InteropRun(Run):
         for name in ("buyer", "node-seller"):
             shutil.copy(self.nodes["client"] / "market-a.json", self.nodes[name] / "deployment.json")
         self.parties["buyer"] = self.cli("buyer", "buyer", "address").stdout.strip()
-        self.node_port = free_port()
         self.node_seller = {
-            "rpc": self.rpc, "key": "client-key", "deployment": "deployment.json", "home": "orders", "way": "market", "port": self.node_port, "rules": ["staged"],
+            "rpc": self.rpc, "key": "client-key", "deployment": "deployment.json", "home": "orders", "way": "market", "port": 0, "rules": ["staged"],
             "input_price": INPUT, "output_price": OUTPUT, "step": 6, "patience": 20, "max_input": 200, "max_output": 200, "delivery_window": 600,
             "review_window": 600, "quote_ttl": 120, "slots": 1, "pieces": [ANSWER[i:i + 4] for i in range(0, len(ANSWER), 4)], "piece_ms": 5, "listing": "node-made"}
         self.parties["node-seller"] = self.client(self.node_seller, 0, "address", "seller.mjs", "node-seller")["address"]
@@ -149,15 +148,8 @@ class InteropRun(Run):
         again = self.client(want, 0, "buy", "buyer.mjs")
         check("the same request again is the same order", again["again"] and again["order"] == said["order"])
 
-        path = self.nodes["node-seller"] / "seller.json"
-        path.write_text(json.dumps(self.node_seller), encoding="utf-8")
-        self.logs.append(self.folder / "node-seller.log")
-        with open(self.logs[-1], "w", encoding="utf-8") as log:
-            seller = spawn(["node", str(INTEROP / "seller.mjs"), "serve", path.name], cwd=self.nodes["node-seller"], env=self.env, stdout=log, stderr=subprocess.STDOUT)
-        self.processes.append(seller)
-        self.wait_for(seller, lambda: "selling" in self.logs[-1].read_text(encoding="utf-8"), "separate seller")
+        log = self.start_separate_seller()
         self.api_port = free_port()
-        log = self.logs[-1]
         api = self.start("buyer", "market", "api", "--max-spend", PRICE, "--budget", 4 * PRICE, "--port", self.api_port)
         self.wait_for(api, lambda: is_open(self.api_port), "local address")
         key = (self.nodes["buyer"] / ".peercompute/buyer/api-key").read_text(encoding="utf-8").strip()
@@ -173,6 +165,23 @@ class InteropRun(Run):
         order = self.markets["a"].staged().order(ours["order"])
         check("the contract has the confirmed characters", (order.state, order.confirmed_input, order.confirmed_output) == ("Settled", *counts))
         check("the separate seller says nothing about the order", len(log.read_text(encoding="utf-8")) < 300)
+
+    def start_separate_seller(self) -> Path:
+        """Its log. A port that was free a moment ago may be taken by now, even by a connection of another program: then another one."""
+        path, log = self.nodes["node-seller"] / "seller.json", self.folder / "node-seller.log"
+        self.logs.append(log)
+        for more in (True, True, False):
+            self.node_port = free_port()
+            path.write_text(json.dumps(self.node_seller | {"port": self.node_port}), encoding="utf-8")
+            with open(log, "w", encoding="utf-8") as out:
+                seller = spawn(["node", str(INTEROP / "seller.mjs"), "serve", path.name], cwd=path.parent, env=self.env, stdout=out, stderr=subprocess.STDOUT)
+            self.processes.append(seller)
+            try:
+                self.wait_for(seller, lambda: "selling" in log.read_text(encoding="utf-8"), "separate seller")
+                return log
+            except Failed:
+                if not more or "EADDRINUSE" not in log.read_text(encoding="utf-8"):
+                    raise
 
     def gas_prices(self) -> list[int]:
         """What the client offered for each of its transactions."""
