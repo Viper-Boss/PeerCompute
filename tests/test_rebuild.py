@@ -276,7 +276,7 @@ def test_no_small_group_shows_in_the_difference_of_two_numbers():
 
 def test_market_and_direct_orders_are_never_added_up():
     rows = figures([order(n) for n in range(20)] + [order(n, way="direct staged") for n in range(19)])
-    assert [(r["side"], r["withheld"]) for r in rows[:2]] == [("market", False), ("direct", True)]
+    assert [(r["side"], r["withheld"]) for r in rows[:2]] == [("market", False), ("direct", True)] and rows[0]["orders"] == 20
     assert set(weeks({}, {}, NOW)) == {"from", "rows", "needed", "amounts", "counts"}, "no total from which a withheld week could be worked out"
 
 
@@ -285,9 +285,9 @@ def test_an_unfinished_week_is_not_shown_and_a_finished_one_stays():
     assert figures(orders, now=NOW - 1) == []
     before = figures(orders)
     assert [r["withheld"] for r in before] == [False, True]
-    case = disputes.Case("3", 0, [disputes.Entry("rejection-withdrawal", "0x", "0x", 0, 1, 1, NOW + 5)])
-    later = figures([*orders, *(order(n, week=100) for n in range(5))], {"3": case}, NOW + 2 * WEEK)
-    assert later[:2] == before and len(later) == 6, "a later entry counts in its own week"
+    cases = {str(n): disputes.Case(str(n), 0, [disputes.Entry("rejection-withdrawal", "0x", "0x", 0, 1, 1, NOW + 5)]) for n in range(6)}
+    later = figures([*orders, *(order(n, week=100) for n in range(20))], cases, NOW + 2 * WEEK)
+    assert later[:2] == before and len(later) == 6 and later[2]["corrected"] == 5, "a later entry counts in its own week"
 
 
 def test_small_counts_are_named_as_such():
