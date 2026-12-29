@@ -385,7 +385,13 @@ class UpgradeRun(Run):
         self.version["old-seller"] = self.old
         shutil.copy(self.nodes["old-seller"] / "earlier.json", self.nodes["old-seller"] / "deployment.json")
         self.start_program("old-seller")
-        status = json.loads(self.cli("old-seller", "provider", "status", "--admin-port", self.ports["old-seller"][1]).stdout)
+
+        def closed() -> int:
+            said = self.cli("old-seller", "provider", "status", "--admin-port", self.ports["old-seller"][1]).stdout
+            return int(json.loads(said)["orders"].get("closed", 0))
+
+        # The program notices in its next round, not at its start, which orders have ended on the chain.
+        self.until(lambda: closed() >= self.sold + 4, "closed orders")
         self.cli("old-buyer", "upgrade", "rollback", HOMES["old-buyer"], "earlier.json", "--format", self.format)
         known = {o["order"]: o["state"] for o in self.orders("old-buyer")}
         self.version["old-buyer"] = self.old
@@ -393,7 +399,7 @@ class UpgradeRun(Run):
         check("the buyer's earlier program reads what this one wrote", {o["order"]: o["state"] for o in self.orders("old-buyer")} == known
               and len(known) == 9)
         self.as_new("old-buyer")
-        check("the earlier program knows the orders made meanwhile", int(status["orders"]["closed"]) == self.sold + 4)
+        check("the earlier program knows the orders made meanwhile", closed() == self.sold + 4)
         self.late = self.trade("new-buyer", "old-seller", PROMPT + " late", "answered")
         self.cli("new-buyer", "buyer", "confirm", self.late)
 
