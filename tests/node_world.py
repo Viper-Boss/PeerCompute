@@ -95,6 +95,7 @@ def begin(program: str, command: str, options: dict) -> subprocess.Popen:
     process = subprocess.Popen(["node", str(HERE / program), command], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
     process.stdin.write(json.dumps(options))
     process.stdin.close()
+    process.stdin = None  # or `communicate` of Python 3.11 fails: it wants to write to it once more
     return process
 
 
