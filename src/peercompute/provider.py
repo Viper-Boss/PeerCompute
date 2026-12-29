@@ -5,17 +5,18 @@ import json
 import logging
 import threading
 import time
+from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import compat, nodes
+from . import card, compat, nodes, pace
 from .backends import Backend, BackendError
 from .chain import UNREACHABLE, Chain, ChainError, Order
 from .config import ProviderConfig
 from .fleet import Gateway, NoMajority, SeatProof
-from .load_report import MIN_SAMPLES, LoadReport
+from .load_report import MIN_SAMPLES
 from .negotiation import Desk
 from .performance import Performance, summary
 from .pricing import PriceRule
@@ -50,6 +51,7 @@ from .protocol import (
     salted_digest,
     sign,
 )
+from .recovery import Check
 from .relay import Announcer
 from .store import FINISHED, Store
 from .streaming import StagedStreams, Streams
@@ -58,6 +60,7 @@ from .tape import Tape, View, service_of
 log = logging.getLogger("peercompute.provider")
 FETCH_MAX_AGE = 120
 CHAIN_MARGIN = 10  # seconds kept free for the delivery transaction
+WAITING_FOR_BLOCKS = 30  # seconds the slot of a paid order is kept after each question whether it may start
 # Against buyers who only occupy slots. Many funded addresses could still do it; that cannot be prevented here.
 UNPAID_LIMIT, UNPAID_WINDOW = 3, 600
 SLOTS_NOTE = (
@@ -67,6 +70,8 @@ SLOTS_NOTE = (
 WHY_NO_QUOTES = {
     "paused": "paused by the owner; `provider resume` takes orders again",
     "resuming": "the pause is just ending; this takes a moment",
+    "checking": "the test chain knows paid orders that these records do not, or cannot be asked;"
+                " `provider reconcile` names them",
     "full": "as many open orders as max_open_orders allows; places become free when unpaid quotes expire"
             " and when orders are settled, rejected or refunded",
 }
@@ -90,7 +95,7 @@ class ProviderService:
             store.close()
             raise ChainError("[fleet] is set, but no machines were given; nothing can be sold safely")
         self.fleet = fleet  # the seats that this computer shares with other machines
-        self.config, self.chain, self.backend, self.store = config, chain, backend, store
+        self.config, self.chain, self.store = config, chain, store
         self.address = chain.account.address
         self.escrow = chain.deployment.escrow
         self._require_own_contract()
@@ -109,8 +114,8 @@ class ProviderService:
         self.guard = None  # with `idle.IdleGuard`: asked before every promise and every start
         self._pool_id = chain.node(self.binding.node).pool if self.binding else NOWHERE
         self._reserving = threading.Lock()
-        self._slots = LoadReport(config.offer.max_concurrency, pool=nodes.pool(config),
-                                 timeout=config.offer.inference_timeout, wall=lambda: time.time())
+        self._slots = card.slots(config)
+        self.backend = card.backend(config, backend, self._slots)
         for kept in store.held(int(time.time())):  # promised before a restart
             if not self._slots.reserve(kept["order_id"], kept["until"]):
                 log.warning("cannot keep the slot reserved for order=%s", kept["order_id"])
@@ -123,6 +128,7 @@ class ProviderService:
         self.streams = self._sales(Streams, self.chain.metered)
         self.staged = self._sales(StagedStreams, self.chain.staged)
         self.announcer = Announcer(self, wall=lambda: time.time())
+        self.recovery = Check(self)  # before anything is run or promised
         self._payments_seen = -1  # last block whose payments are in the journal; starts over with each run
 
     def _sales(self, kind: type[Streams], contract) -> Streams | None:
@@ -195,6 +201,7 @@ class ProviderService:
             for order_id in self.store.end_all_reservations(int(time.time())):
                 self._slots.cancel(order_id)
                 self._leave_seat(order_id)
+        self._slots.leave()
 
     def open_for_guard(self) -> bool:
         """False if the owner has paused it, or if the end of the pause cannot be settled with the chain."""
@@ -208,6 +215,8 @@ class ProviderService:
         return self._slots.pool_free()
 
     def _ask_guard(self) -> None:
+        if self.recovery.holds:  # why is told to the owner only
+            raise Refused(503, "paused", "provider is not accepting orders")
         if self.guard is not None and not self.guard.ready():
             # The same words as for any pause: why is nobody else's business.
             raise Refused(503, "paused", "provider is not accepting orders")
@@ -240,6 +249,7 @@ class ProviderService:
                 self._mode = "paused"
                 log.warning("still paused: cannot check paid orders: %s", type(error).__name__)
                 raise Refused(503, "still_paused", "cannot check paid orders on the test chain; retry") from None
+            self._slots.back()
             self._mode = "open"
             log.info("taking orders again, for payments after block %s", block)
             for order_id in refunds:
@@ -291,14 +301,24 @@ class ProviderService:
         )
 
     def takes_orders(self) -> bool:
-        return self._mode == "open" and self.store.open_count() < self.config.offer.max_open_orders
+        return self._mode == "open" and not self.recovery.holds and self.store.open_count() < self.config.offer.max_open_orders
 
     def _speed(self) -> dict | None:
         """First character and pace of the streamed answers, from the last day, but only in full hours and only if there
         are enough: single orders must not show."""
         until = int(time.time()) // 3600 * 3600
-        found = [s for kind in self.by_use for s in kind.speeds(until - 24 * 3600, until)]
-        return summary(found, until) if len(found) >= MIN_SAMPLES else None
+        since = until - pace.DAY
+
+        def answers(start, end):
+            return [s for kind in self.by_use for s in kind.speeds(max(since, start), min(until, end))]
+
+        if len(found := answers(since, until)) < MIN_SAMPLES:
+            return None
+        # Also by time of day, as far as there are enough: a busy evening must not be measured against a quiet morning.
+        windows = {start: answers(start, start + pace.WINDOW) for start in range(since // pace.WINDOW * pace.WINDOW, until, pace.WINDOW)}
+        said = {start: summary(seen, until) for start, seen in windows.items() if len(seen) >= MIN_SAMPLES}
+        return summary(found, until) | {"windows": [
+            {"from": start, **{k: one[k] for k in ("chars_per_s_p50", "chars_per_s_p5")}} for start, one in said.items()]}
 
     def price(self, rule: PriceRule | None = None) -> tuple[int, View | None]:
         """What one request costs now. A new price applies to new quotes only; signed ones stay as they are."""
@@ -308,7 +328,7 @@ class ProviderService:
         view = self._tape.view(self.address, self._service)
         amount = view.price(rule)
         if amount is None:
-            raise Refused(503, "no_price", f"no automatic price: {view.market.status}")
+            raise Refused(503, "no_price", f"no automatic price: {view.market.reason(rule)}")
         return amount, view
 
     def _price_or_none(self) -> int | None:
@@ -328,7 +348,7 @@ class ProviderService:
             "mode": rule.mode, "rule": rule.model_dump(mode="json"), "rule_digest": rule.digest(),
             "period": view.period, "valid_until": (view.period + 1) * 3600, "block": view.block,
             "block_hash": view.block_hash, "base": base and str(base), "demand_bps": view.market.push(rule),
-            "price": amount and str(amount), "status": view.market.status if rule.mode == "market" else "ok",
+            "price": amount and str(amount), "status": view.market.reason(rule), "source": view.market.source(rule),
         }
 
     def info(self) -> dict:
@@ -340,6 +360,8 @@ class ProviderService:
             self.chain.fee_bps or self.config.server.publish_load) else None
         if self.config.server.publish_load:
             extra["load"] = self._load(self._mode == "open" and free)
+            if self._mode == "open":
+                extra["queue"] = self._slots.public()
             if speed := self._speed():
                 extra["streaming"] = speed
         if (said := self.announcer.statements()) is not None:
@@ -520,6 +542,8 @@ class ProviderService:
         used = sum(number for state, number in orders.items() if state not in FINISHED)
         reserved = self._slots.reserved
         reason = {"paused": "paused", "switching": "resuming"}.get(mode)
+        if reason is None and self.recovery.holds:
+            reason = "checking"
         if reason is None and used >= offer.max_open_orders:
             reason = "full"
         return {
@@ -548,6 +572,8 @@ class ProviderService:
             **{kind.name: kind.status() for kind in self.by_use},
             "announced": self.announcer.view(),
             "speed": self._own_speed(),
+            "queue": self._slots.view(),
+            "recovery": self.recovery.view(),
             "resumed_after_block": self.store.setting("resumed_after_block"),
             "seller": self.address,
             "balance": str(self.chain.balance(self.address)),
@@ -602,7 +628,7 @@ class ProviderService:
                     delivery = self._run(order_id, offer, sent, request_digest, ticket)
                 finally:
                     self._leave_seat(order_id)
-                self._answered(order_id, waited, time.monotonic() - asked)
+                self._answered(order_id, waited + self._slots.switched(ticket), time.monotonic() - asked)
                 return delivery
         finally:
             self._slots.release(ticket)
@@ -663,7 +689,7 @@ class ProviderService:
             made = self.backend.generate(
                 sent.prompt, request.maxTokens, request.temperatureMilli / 1000, request.seed
             )
-            duration = time.monotonic() - began
+            duration = max(0.001, time.monotonic() - began - self._slots.switched(ticket))  # loading is no computing
             if made.completion_tokens > request.maxTokens:
                 # Known to break the buyer's limit, so it must never become payable.
                 raise BackendError("model server exceeded the requested output length")
@@ -697,13 +723,15 @@ class ProviderService:
             log.warning("result discarded, order was closed meanwhile order=%s", order_id)
         return self._existing(order_id)
 
-    def _commit(self, order_id: str) -> Delivery:
-        """Put the output digest on chain before showing the output to anyone."""
+    def _commit(self, order_id: str, again: bool = False) -> Delivery:
+        """Put the output digest on chain before showing the output to anyone.
+
+        again: the chain has just shown the order as not delivered, so that an earlier transaction no longer counts."""
         row = self.store.get(order_id)
         if row is None or row["delivery"] is None:
             raise Refused(410, "erased", "the result was erased after its retention period")
         delivery = Delivery.model_validate_json(row["delivery"])
-        if delivery.deliver_tx is None:
+        if delivery.deliver_tx is None or again:
             try:
                 tx = self.chain.deliver(order_id, delivery.receipt.outputDigest)
             except (ChainError, *UNREACHABLE) as error:
@@ -727,7 +755,12 @@ class ProviderService:
             raise Refused(502, "inference_failed", "no result was produced; the order is being refunded")
         return self._commit(order_id)
 
+    def _require_checked(self) -> None:
+        if not self.recovery.done:
+            raise Refused(503, "busy", "provider is comparing its records with the test chain; retry", 5)
+
     def _check_funding(self, order_id: str, quote: Quote) -> None:
+        self._require_checked()
         order = self.chain.order(order_id)
         if order.state != "Funded":
             raise Refused(402, "not_funded", f"order is {order.state} on chain, not Funded")
@@ -735,9 +768,21 @@ class ProviderService:
             raise Refused(402, "not_funded", "on-chain order differs from the quote")
         # Remember it before anything else can fail or refuse: from here on the order must not be taken for unpaid.
         self.store.note_payments({order_id: order.deliver_by})
-        if order.deliver_by - self.chain.now() < self.config.offer.inference_timeout + CHAIN_MARGIN:
+        if order.deliver_by - self.chain.now() < self.config.offer.inference_timeout + self._slots.loading() + CHAIN_MARGIN:
             self._give_back(order_id, "quoted")
             raise Refused(409, "too_late", "not enough time left; the order is being refunded")
+        self.require_depth(self.chain, order_id)
+
+    def require_depth(self, chain: Chain, order_id: str) -> None:
+        """A payment in one of the latest blocks may still be taken back by the chain. Until it is deep enough the
+        model does not start. The buyer hears "busy", tries again, and keeps its slot as long as it does."""
+        if (needed := self.config.offer.payment_blocks) == 1:
+            return
+        latest, paid = chain.height(), chain.paid_in(order_id)
+        depth = 0 if paid is None else max(0, latest - paid + 1)
+        if depth < needed:
+            self._slots.prolong(order_id, int(time.time()) + WAITING_FOR_BLOCKS)
+            raise Refused(503, "busy", f"the payment is in {depth} of the {needed} blocks that this seller waits for", 1)
 
     def _give_back(self, order_id: str, state: str) -> None:
         # Only refund what is still in the state we decided on; another request may have started it.
@@ -780,6 +825,7 @@ class ProviderService:
         if self.guard is not None:
             self.guard.ready()
         now = self.chain.block_time()
+        self.recovery.tick()
         self._notice_payments()
         for row in self.store.due(now, self.paused):
             order_id, state = row["id"], row["state"]
@@ -791,7 +837,7 @@ class ProviderService:
                 elif state == "done":
                     order = self.chain.order(order_id)
                     if order.state == "Funded" and now <= order.deliver_by:
-                        self._commit(order_id)
+                        self._commit(order_id, again=True)
                     elif order.state in ("Funded", "Refunded"):
                         self._give_back(order_id, "done")
                     elif order.state == "None":
@@ -1038,8 +1084,12 @@ def admin_app(service: ProviderService, token: str, owner=None) -> FastAPI:
         service.resume()
         return {"paused": service.paused}
 
+    @app.post("/recovery/{what}", dependencies=[Depends(authorize)])
+    def recover(what: Literal["settle", "accept"]):
+        return {"orders": getattr(service.recovery, what)(), **service.recovery.view()}
+
     if owner is not None:
-        from .owner import Agreed, AppealWanted, Cut, IdleWanted, Listed, Named, PriceWanted
+        from .owner import Agreed, AppealWanted, CaseFiles, CaseWanted, Cut, IdleWanted, Listed, Named, PriceWanted, Wanted
 
         guarded = {"dependencies": [Depends(authorize)]}
         app.add_api_route("/owner", owner.view, methods=["GET"], **guarded)
@@ -1048,6 +1098,22 @@ def admin_app(service: ProviderService, token: str, owner=None) -> FastAPI:
         @app.post("/owner/appeal", **guarded)
         def appeal(wanted: AppealWanted):
             return owner.appeal(wanted)
+
+        @app.post("/owner/collect", **guarded)
+        def collect(wanted: Wanted):
+            return owner.collect(wanted)
+
+        @app.post("/owner/case", **guarded)
+        def case(wanted: CaseWanted):
+            return owner.case(wanted)
+
+        @app.post("/owner/case/check", **guarded)
+        def case_check(wanted: CaseFiles):
+            return owner.case_check(wanted)
+
+        @app.post("/owner/case/evidence", **guarded)
+        def case_evidence(wanted: CaseWanted):
+            return owner.case_evidence(wanted)
 
         @app.post("/owner/price", **guarded)
         def price(wanted: PriceWanted):

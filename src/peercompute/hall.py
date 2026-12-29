@@ -10,6 +10,7 @@ import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Literal
@@ -17,17 +18,17 @@ from typing import Annotated, Literal
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import adaptive, comparison, disputes, failover, negotiation, sampling, selection
+from . import adaptive, casefile, comparison, disputes, failover, negotiation, pace, sampling, selection, settlement, wallet
 from . import review as reviewing
 from . import market as trading
 from .advice import advise
 from .api import Requests, Wish
-from .buyer import BuyerError, BuyerService, Purchase, SavedAnswer, UnusableRecord, stored_purchase
-from .chain import UNREACHABLE, ChainError, MarketChain
-from .fees import FeeIndex
+from .buyer import BuyerError, BuyerService, Purchase, SavedAnswer, UnusableRecord, require_all_known, stored_purchase
+from .chain import UNREACHABLE, ChainError, MarketChain, NotSigned
 from .market import Entry
 from .performance import summary
 from .protocol import NOT_PROOF, Offer, PricedOffer, digest, fee_on
+from .rebuild import Rebuild
 from .relay import Relay
 from .tape import Tape
 from .webui import BLOCKED, Problem, Yes, explain, label, new_app
@@ -51,6 +52,7 @@ class PickWanted(Body):
     max_seconds: int | None = Field(None, ge=1, le=86400)
     allow_unmeasured: bool = False
     instead_of: OrderId | None = None  # only offers of other sellers, and only once that order has ended
+    prefer_certified: bool = True
     fresh: bool = False
 
 
@@ -63,6 +65,14 @@ class DisputeWanted(Body):
     text: str = Field(min_length=1, max_length=disputes.MAX_TEXT)
     with_answer: bool = False  # keep the received answer next to the text, to show both to a reviewer
     agreed: Yes
+
+
+class FilesWanted(Body):
+    files: list[dict] = Field(min_length=1, max_length=casefile.MAX_FILES)
+
+
+class EvidenceWanted(Body):
+    with_answer: bool = False
 
 
 class CheckWanted(Body):
@@ -78,6 +88,7 @@ class QuoteWanted(Body):
     revision: int = Field(ge=1)
     budget: Amount
     instead_of: OrderId | None = None
+    haggle: bool = False  # bid for less first, never above the budget
 
 
 class StreamWanted(Body):
@@ -87,6 +98,8 @@ class StreamWanted(Body):
     max_chars: int = Field(ge=1, lt=2**32)
     max_spend: Amount
     stop_at: Amount | None = None
+    preview: bool = False
+    shown: list[dict] | None = Field(None, min_length=2, max_length=2)  # model and prices as the page got them, compared with what holds now
     step: int = Field(ge=0, lt=2**32)  # of the rule the page showed: 0 for the earlier one, without confirmations
     agreed: Yes
 
@@ -114,6 +127,16 @@ class ActionWanted(Body):
     amount: Amount
     agreed: Yes
     without_answer: bool = False
+
+
+class WalletAnswer(Body):
+    """What the person in front of the simulated wallet does. The wallet checks it, not the hall."""
+
+    id: str = Field(default="", max_length=64)
+    mark: str = Field(default="", max_length=64)
+    agreed: bool = False
+    account: int | None = Field(default=None, ge=0, le=1)
+    chain: int | None = Field(default=None, ge=1)
 
 
 @dataclass
@@ -147,18 +170,24 @@ class Job:
     started: float = field(default_factory=time.monotonic)
 
 
+def _shown(terms) -> dict:
+    return {k: label(v) if isinstance(v, str) else v for k, v in terms.model_dump().items()}
+
+
 class Hall:
     def __init__(self, chain: MarketChain, home: Path, client=None, trust=None, evidence=(), workers: int = 8,
                  relay: Relay | None = None):
         self.chain, self.home, self.client, self.trust, self.evidence = chain, home, client, trust, evidence
         self.address = chain.account.address
-        self.fees = FeeIndex(chain)
+        self.wallet = chain.account if isinstance(chain.account, wallet.WalletAccount) else None
+        self.fees = Rebuild(chain)
         self.jobs: dict[str, Job] = {}
         self._drafts: dict[str, Draft] = {}
         self._lock, self._order_locks = threading.Lock(), {}
         self._pool = ThreadPoolExecutor(workers, thread_name_prefix="hall")
         self._look_lock, self._seen = threading.Lock(), None
         self._check_lock = threading.Lock()
+        self._closed_at: dict[tuple[str, str], int] = {}
         self.relay = relay  # the simulated passing on of listings, if it is switched on
         self.streams = Requests(chain, home, client=client, trust=trust, evidence=evidence, relay=relay)
 
@@ -193,22 +222,23 @@ class Hall:
         """The offers that fit, best first, and the others with the reason. Asks for no quote and pays nothing."""
         old = self._ended(wanted.instead_of) if wanted.instead_of else None
         wish = selection.Wish(wanted.model.strip(), wanted.budget and int(wanted.budget), wanted.max_seconds,
-                              wanted.allow_unmeasured, old and old.seller)
+                              wanted.allow_unmeasured, old and old.seller, wanted.prefer_certified)
         report = self._look(wanted.fresh)
         found = selection.select(report["rows"], wish, int(time.time()), report["block"], report["unpriced"])
         shown = self.market(report)
         rows = {row["node"]: row for row in shown.pop("rows")}
-        mine = self._measured()
+        mine = self._measured(rows)
         for row in rows.values():
-            row["measured"] = mine.get(row["node"])
+            row.update({"measured": None, "pace": None, **mine.get(row["node"], {})})
         return {**shown, "total": len(report["rows"]) + len(report["unpriced"]), "quotes": "none yet",
                 "rows": [{**rows[v["node"]], "pick": v} for v in found["chosen"] if v["node"] in rows],
                 "excluded": [{"model": label(rows[v["node"]]["terms"]["model"]) if v["node"] in rows else None,
-                              "relay": rows.get(v["node"], {}).get("relay"), **v}
+                              "relay": rows.get(v["node"], {}).get("relay"), "queue": rows.get(v["node"], {}).get("queue"), **v}
                              for v in found["excluded"]]}
 
-    def _measured(self) -> dict[str, dict]:
-        """How fast the answers came that this buyer read here, by listing. Nobody else's figures are in it."""
+    def _measured(self, rows: dict[str, dict]) -> dict[str, dict]:
+        """How fast the answers came that this buyer read here, by listing and only of the model listed there now.
+        Nobody else's figures are in it. `pace` compares them with what the seller says of the same day."""
         found: dict[str, list] = {}
         for buyer in self.streams.buyers.values():
             for at, order_id in sorted(buyer.dated(), reverse=True)[:50]:
@@ -216,11 +246,15 @@ class Hall:
                     stream = buyer.record(order_id)
                 except BuyerError:
                     continue
-                if stream and stream.listing and stream.end and (stream.first_ms is not None or stream.speed):
+                if stream and stream.listing in rows and _shown(stream.offer.terms) == rows[stream.listing]["terms"] \
+                        and stream.end and (stream.first_ms is not None or stream.speed):
+                    # The file changes again with every decision about the order, perhaps days after the answer.
                     found.setdefault(stream.listing, []).append(
-                        (at, stream.first_ms, stream.speed, stream.offer.terms.backend == "simulated"))
-        return {ref: {**summary([s[1:3] for s in seen], int(max(s[0] for s in seen))), "answers": len(seen),
-                      "simulated": any(s[3] for s in seen)} for ref, seen in found.items()}
+                        (min(at, stream.end.receipt.completedAt), stream.first_ms, stream.speed, stream.offer.terms.backend == "simulated"))
+        return {ref: {
+            "measured": {**summary([s[1:3] for s in seen], int(max(s[0] for s in seen))), "answers": len(seen),
+                         "simulated": any(s[3] for s in seen)},
+            "pace": pace.judge([s[:3] for s in seen], rows[ref].get("streaming"))} for ref, seen in found.items()}
 
     # -- the simulated passing on of listings --------------------------------------------------------
     def _confirmed(self, service: BuyerService, entry: Entry) -> None:
@@ -246,6 +280,17 @@ class Hall:
         if self._by_use(order_id) is None:
             self._record(order_id)
         return disputes.public_view(self.chain, order_id, self.trust)
+
+    def _held(self, order_id: str) -> casefile.Held:
+        stream = self._by_use(order_id)
+        return casefile.of_stream(stream) if stream is not None else casefile.of_purchase(self._record(order_id)[0])
+
+    def case(self, order_id: str) -> dict:
+        """Everything about one order that matters in a disagreement. The seller's console shows the same."""
+        return casefile.view(self.chain, order_id, "buyer", self.address, self._held(order_id), self.home, self.trust)
+
+    def case_evidence(self, order_id: str, wanted: EvidenceWanted) -> dict:
+        return casefile.evidence(self.chain, order_id, self._held(order_id), self.home, wanted.with_answer)
 
     def _by_use(self, order_id: str):
         try:
@@ -274,7 +319,8 @@ class Hall:
     def stream(self, wanted: StreamWanted) -> dict:
         """One question, paid by use, with the limits the page showed. The same key again finds the same order."""
         self.streams.begin(wanted.key, Wish(wanted.prompt, max_spend=int(wanted.max_spend), max_chars=wanted.max_chars,
-                                            listing=wanted.listing, billing="metered", step=wanted.step,
+                                            listing=wanted.listing, billing="metered", step=wanted.step, preview=wanted.preview,
+                                            shown=wanted.shown and tuple(wanted.shown),
                                             stop_at=wanted.stop_at and int(wanted.stop_at)))
         return self.streams.progress(wanted.key)
 
@@ -299,8 +345,7 @@ class Hall:
             if listing is None:  # withdrawn at this very moment
                 continue
             seller, _, name = row["node"].partition("/")
-            rows.append({**row, "seller": seller, "name": label(name), "terms": {
-                k: label(v) if isinstance(v, str) else v for k, v in listing.terms.model_dump().items()},
+            rows.append({**row, "seller": seller, "name": label(name), "terms": _shown(listing.terms),
                 "delivery_window": listing.delivery_window, "review_window": listing.review_window})
         return {"rows": rows, "relay": self.relay and self.relay.summary(board), "block": report["block"], "timestamp": report["timestamp"],
                 "without_a_price": report["without_a_price"], "observed_at": int(time.time())}
@@ -314,10 +359,16 @@ class Hall:
         if old and entry.seller == old.seller:
             raise failover.Blocked("same_seller", old.order)
         service = self._service(self.chain.settling(entry.listing.market))
+        require_all_known(self.chain, service.home, service.address)
         self._confirmed(service, entry)
         priced = None
         if entry.listing.pricing:
-            priced = negotiation.request_priced(service, entry, budget, Tape(service.chain))
+            if wanted.haggle:
+                priced, _ = negotiation.negotiate(service, entry, budget, Tape(service.chain))
+                if priced is None:
+                    raise Problem("no_agreement", "双方的价格范围没有谈拢，没有成交，也没有付款。")
+            else:
+                priced = negotiation.request_priced(service, entry, budget, Tape(service.chain))
         offer = priced.offer if priced else service.request_offer(entry.listing.url, budget, entry.seller)
         trading.check_against_listing(offer, entry, priced)
         info = service.info(entry.listing.url)
@@ -351,9 +402,9 @@ class Hall:
             "seller": d.entry.seller, "model": label(d.offer.terms.model), "price": str(quote.amount),
             "budget": str(d.budget), "fee": str(costs["maintenance_fee"]), "seller_net": str(costs["seller_net"]),
             "if_rejected": {k: str(v) for k, v in costs["if_you_reject"].items()},
-            "pricing": {k: str(v) if k in ("now", "base", "floor", "cap") and v is not None else v
+            "pricing": {k: str(v) if k in trading.PRICES and v is not None else v
                         for k, v in pricing.items()},
-            "price_block": d.priced and d.priced.tag.block,
+            "price_block": d.priced and d.priced.tag.block, "list_price": d.priced and str(d.priced.tag.listAmount),
             "expires_in": max(0, quote.expiresAt - d.service.chain.now()), "held_for": left,
             "delivery_window": quote.deliveryWindow, "review_window": quote.reviewWindow,
             "max_prompt_chars": d.offer.terms.max_prompt_chars, "max_output_tokens": d.offer.terms.max_output_tokens,
@@ -424,7 +475,14 @@ class Hall:
             trading.recheck(service, draft.entry, draft.offer, draft.priced)
             self._confirmed(service, draft.entry)
 
+        lock = self.home / "orders" / ".lock"
         try:
+            try:
+                wallet.agree(service.chain, draft.offer, lock, draft.held_until - time.time())
+            except NotSigned:
+                with suppress(BuyerError, ChainError, *UNREACHABLE):
+                    service.release(draft.entry.listing.url, order_id)
+                raise
             purchase = service.fund(
                 draft.entry.listing.url, draft.offer, wanted.prompt, wanted.max_tokens, wanted.temperature_milli,
                 wanted.seed, reserve=True,
@@ -432,6 +490,7 @@ class Hall:
                 guard=lambda new: self._guard(draft, wanted.prompt, new),
                 instead_of=draft.instead_of and draft.instead_of.order)
         except BaseException as error:
+            wallet.take_back(service.chain, lock, order_id)
             draft.trouble = explain(error)
             # `fund` removes the record if it is certain that nothing was paid. Otherwise the order list has it.
             draft.paid_out = (self.home / "orders" / f"{order_id}.json").exists()
@@ -548,7 +607,24 @@ class Hall:
             actions = [a for a in actions if a != "fetch"]
         return view | {
             "state": order.state, "actions": actions, "deliver_in": max(0, order.deliver_by - now) if order.deliver_by else None,
-            "review_in": max(0, order.review_by - now) if order.review_by else None}
+            "review_in": max(0, order.review_by - now) if order.review_by else None,
+            "times": self._times(service, order_id, order, quote.deliveryWindow)}
+
+    def _times(self, service: BuyerService, order_id: str, order, window: int) -> dict:
+        """When each step of an order happened, by the clock of the chain."""
+        times = {"locked": order.deliver_by - window if order.deliver_by else None, "deliver_by": order.deliver_by or None,
+                 "delivered": order.review_by - order.review_window if order.review_by else None, "review_by": order.review_by or None}
+        if order.state in DONE.values():
+            known = order_id, order.state
+            if known not in self._closed_at:
+                chain = service.chain
+                try:
+                    logs = chain.escrow.events.Closed.get_logs(argument_filters={"orderId": order_id}, from_block=0)
+                    self._closed_at[known] = chain.w3.eth.get_block(logs[-1]["blockNumber"])["timestamp"]
+                except (IndexError, *UNREACHABLE):  # the time is an extra: without it the order is shown all the same
+                    pass
+            times["closed"] = self._closed_at.get(known)
+        return times
 
     def fetch(self, order_id: str) -> dict:
         """After a disconnect or a restart. Never pays, and the order runs at most once."""
@@ -599,11 +675,38 @@ class Hall:
 
 def hall_app(hall: Hall) -> FastAPI:
     app = new_app({"/": "hall.html", "/static/ui.css": "ui.css", "/static/ui.js": "ui.js", "/static/hall.js": "hall.js",
-                   "/static/fees.js": "fees.js", "/static/checks.js": "checks.js", "/static/stream.js": "stream.js"})
+                   "/static/fees.js": "fees.js", "/static/checks.js": "checks.js", "/static/stream.js": "stream.js",
+                   "/static/market.js": "market.js", "/static/wallet.js": "wallet.js", "/static/orders.js": "orders.js",
+                   "/static/case.js": "case.js"})
 
     @app.get("/api/state")
     def state():
         return hall.state()
+
+    @app.get("/api/wallet")
+    def wallet_():
+        return {"wallet": hall.wallet and hall.wallet.view()}
+
+    @app.get("/api/owed")
+    def owed():
+        """Payments to this buyer that failed and are kept in a contract."""
+        return {"owed": settlement.waiting(hall.chain, hall.address)}
+
+    @app.post("/api/owed/collect")
+    def collect(_wanted: Body):
+        return {"collected": settlement.collect(hall.chain)}
+
+    @app.post("/api/wallet/{what}")
+    def answer_wallet(what: Literal["decide", "switch", "again"], said: WalletAnswer):
+        if (held := hall.wallet) is None:
+            raise Problem("no_wallet", "这个大厅没有连接模拟钱包。")
+        if what == "decide":
+            held.decide(said.id, said.mark, said.agreed)
+        elif what == "again":
+            held.again(said.id)
+        else:
+            held.switch(said.account, said.chain)
+        return {"wallet": held.view()}
 
     @app.get("/api/market")
     def market():
@@ -673,6 +776,18 @@ def hall_app(hall: Hall) -> FastAPI:
     def enter(order: OrderId, wanted: DisputeWanted):
         return hall.enter(order, wanted)
 
+    @app.get("/api/orders/{order}/case")
+    def case(order: OrderId):
+        return hall.case(order)
+
+    @app.post("/api/orders/{order}/case/check")
+    def case_check(order: OrderId, wanted: FilesWanted):
+        return casefile.check(hall.chain, order, wanted.files)
+
+    @app.post("/api/orders/{order}/case/evidence")
+    def case_evidence(order: OrderId, wanted: EvidenceWanted):
+        return hall.case_evidence(order, wanted)
+
     @app.get("/api/streams")
     def streams():
         return hall.streams.streams()
@@ -694,7 +809,7 @@ def hall_app(hall: Hall) -> FastAPI:
         return hall.streams.lower(order, int(wanted.stop_at))
 
     @app.post("/api/streams/{order}/{action}")
-    def decide(order: OrderId, action: Literal["stop", "fetch", "confirm", "dispute", "reject", "refund"], wanted: StreamAction):
+    def decide(order: OrderId, action: Literal["stop", "continue", "fetch", "confirm", "dispute", "reject", "refund"], wanted: StreamAction):
         return hall.streams.act(order, action, wanted.cost)
 
     @app.post("/api/checks")

@@ -7,6 +7,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const {chromium} = require("playwright");
+const {piece} = require("./browser_help.cjs");
 const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = process.argv[3];
 
 async function main() {
@@ -19,12 +20,12 @@ async function main() {
     const fits = async what => { const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth); assert.ok(over <= 0, what + " is " + over + " px too wide"); };
     const picture = async (part, name) => {
       if (!folder) return;
-      const take = () => part.screenshot({path: path.join(folder, name + "-" + size + ".png")});
+      const take = () => piece(part, path.join(folder, name + "-" + size + ".png"));
       await take().catch(take);  // the page may draw it anew at that very moment
     };
     const value = async (where, name) => where.getByText(name, {exact: true}).first().locator("xpath=following-sibling::*[1]").textContent();
     await page.goto(urls.hall);
-    await page.locator(".offer", {hasText: "0.25 mUSD"}).first().getByRole("button", {name: "流式提问（按量）"}).click();
+    await page.locator('.offer[data-price="0.25"]').first().getByRole("button", {name: "流式提问（按量）"}).click();
     const go = page.getByRole("button", {name: "核对并开始"}), live = page.locator("#s-live"), dialog = page.locator("dialog");
     // An emoji of several characters, as the contract counts them.
     await page.locator("#s-text").fill("示例👨‍👩‍👧");
@@ -33,11 +34,11 @@ async function main() {
     await page.locator("#s-most").fill("2000");
     await page.locator("#s-halt").fill("0.0001");
     await go.click();
-    await page.getByText("不能低于问题加第一段的价格 0.0807 mUSD").waitFor();
+    await page.getByText("不能低于问题加第一段的价格 0.0807 模拟 USDC").waitFor();
     await page.locator("#s-halt").fill("0.5");
     await go.click();
-    assert.equal(await value(dialog, "锁定金额，也是最高支出"), "0.8007 mUSD");
-    assert.equal(await value(dialog, "花到多少就停"), "0.5 mUSD");
+    assert.equal(await value(dialog, "锁定金额，也是最高支出"), "0.8007 模拟 USDC");
+    assert.equal(await value(dialog, "花到多少就停"), "0.5 模拟 USDC");
     assert.match(await value(dialog, "Gas（另付，估计）"), /^最多约 .+ 测试 ETH，现有 .+ 测试 ETH$/);
     await dialog.getByText("也不是验收").waitFor();
     await picture(dialog, "budget-agree");
@@ -54,7 +55,7 @@ async function main() {
     await page.getByText("上限不能更低").waitFor();
     await page.locator("#s-lower").fill("0.2");
     await live.getByRole("button", {name: "改上限"}).click();
-    await page.getByText("已改为花到 0.2 mUSD 就停").waitFor();
+    await page.getByText("已改为花到 0.2 模拟 USDC 就停").waitFor();
     await live.getByText("已收完").waitFor({timeout: 30000});
     const card = page.locator("#s-list article").first();
     await card.getByText("已交付，待你决定").waitFor();

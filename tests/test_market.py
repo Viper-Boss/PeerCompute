@@ -226,10 +226,10 @@ def test_wrong_fee_rules_are_refused(fair):
     d = fair.deployment
     for wrong, reason in (
         (replace(d, maintenance=fair.alice.address), "fee rules"),
-        (replace(d, market=d.escrow), "not one with a maintenance fee"),
+        (replace(d, market=d.escrow), "not that of PeerComputeMarket"),
         (replace(d, market=None), "names no market"),
         (replace(d, listings=fair.address), "notice board"),
-        (replace(d, token=d.market), "token"),
+        (replace(d, token=d.market), "coin at the configured address"),
     ):
         with pytest.raises(ChainError, match=reason):
             MarketChain(fair.rpc, wrong)
@@ -300,7 +300,7 @@ def test_books_of_several_orders(fair):
     fair.chain._send(fair.chain.token.functions.transfer(fair.deployment.market, 7))  # a stray gift
     books = trading.ledger(fair.chain)
     assert books["books_agree"] and books["whole_market"] == {
-        "orders": {"Settled": 1, "Rejected": 1, "Funded": 1}, "locked": PRICE, "held_by_contract": PRICE + 7,
+        "orders": {"Settled": 1, "Rejected": 1, "Funded": 1}, "locked": PRICE, "kept_after_failed_payments": 0, "held_by_contract": PRICE + 7,
         "maintenance_fees_booked": FEE + 1_250, "balance_of_maintenance_address": FEE + 1_250}
     assert len(trading.ledger(fair.chain, party=fair.bob.address)["orders"]) == 1
     assert trading.ledger(fair.chain, waiting.order_id)["orders"][0]["locked"] == PRICE

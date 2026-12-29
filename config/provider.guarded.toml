@@ -1,0 +1,25 @@
+# 跟随市价并加强保护的示例。没有真实模型，只用于本地测试链。说明见 docs/price-guard.zh-CN.md
+# 使用 [pricing] 时，[offer] 里不能再写 price。
+
+[offer]
+quote_ttl = 120           # 报价和锁价的有效期，单位是秒
+
+[terms]
+model = "simulated"
+revision = "none"
+weights_sha256 = "none"
+quantization = "none"
+license = "none"
+backend = "simulated"
+max_prompt_chars = 8000
+max_output_tokens = 512
+
+[pricing]
+mode = "market"           # 跟随市价
+guarded = true            # 加强保护：要求更多独立成交，一天内最多涨跌四分之一
+fallback = 250000         # 备用价，0.25 mUSD。行情不足或过期时按它卖；删掉这一行则暂停接单
+up_bps = 2000             # 需求高时最多上浮 20%（1 基点 = 0.01%）
+down_bps = 1000           # 需求低时最多下浮 10%
+floor = 200000            # 绝对底价
+cap = 320000              # 绝对封顶
+negotiate_bps = 500       # 买家议价时，程序最多自动让 5%；0 表示不议价

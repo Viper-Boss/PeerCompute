@@ -16,13 +16,20 @@ function el(tag, cls, text, parent) {
   if (parent) parent.append(node);
   return node;
 }
+let pressed = null;  // a button at work is disabled, which takes the keyboard away from it
 function button(parent, text, cls, act) {
   const node = el("button", cls, text, parent);
   node.type = "button";
   node.addEventListener("click", async () => {
     if (node.disabled) return;
+    const held = document.activeElement === node;
+    if (held) pressed = node;
     node.disabled = true;
-    try { await act(); } catch (error) { toast(error.message, true); } finally { node.disabled = false; }
+    try { await act(); } catch (error) { toast(error.message, true); } finally {
+      node.disabled = false;
+      if (pressed === node) pressed = null;
+      if (held && node.isConnected && document.activeElement === document.body) node.focus({preventScroll: true});
+    }
   });
   return node;
 }
@@ -51,6 +58,77 @@ function table(parent, heads, rows) {
 }
 function pill(text, cls) { return el("span", "pill " + (cls || ""), text); }
 function note(parent, text, cls) { return el("p", "note " + (cls || ""), text, parent); }
+
+// -- what the desks of both sides share ---------------------------------------------------------------
+function tiles(parent, list) {
+  const box = el("div", "tiles", null, parent);
+  for (const [name, value, hint] of list) {
+    const t = el("div", "panel tile", null, box);
+    el("small", "dim", name, t); el("div", "big num", value, t); el("small", "dim", hint, t);
+  }
+  return box;
+}
+// Parts of a whole, with their names below: the colour alone says nothing. `max` and the parts are whole numbers.
+function gauge(parent, {label, max, parts, stop, rest}) {
+  const box = el("div", "gauge", null, parent), bar = el("div", "bar", null, box), words = el("div", "legend", null, box), all = BigInt(max);
+  const share = n => all > 0n ? Number(BigInt(n) * 10000n / all) / 100 : 0;
+  bar.setAttribute("role", "img");
+  bar.setAttribute("aria-label", label);
+  el("span", "all", label, words);
+  for (const [n, look, name] of parts) {
+    el("i", look, null, bar).style.width = Math.min(100, share(n)) + "%";
+    el("span", "of " + look, name, words);
+  }
+  if (rest) el("span", "of", rest, words);
+  if (stop) { el("b", "", null, bar).style.left = Math.min(100, share(stop[0])) + "%"; el("span", "of stop", stop[1], words); }
+  return box;
+}
+// How far something is. state: done, now, ahead, bad (went wrong), open (one may still do something). Returns `end`, a place in the last step.
+const STEP = {done: "已完成", now: "进行中", ahead: "还没到", bad: "未按时", open: "可以登记"};
+function steps(parent, list) {
+  const track = el("ol", "steps", null, parent);
+  for (const s of list) {
+    const li = el("li", s.state, null, track);
+    if (s.state === "now") li.setAttribute("aria-current", "step");
+    el("b", "", s.name, li);
+    el("span", "only", "，" + STEP[s.state], li);
+    if (s.at) el("small", "num", moment(s.at), li);
+    if (s.text) el("small", "num", s.text, li);
+  }
+  track.end = track.lastElementChild;
+  return track;
+}
+// Drawing a part anew must not take the keyboard away from whoever is in it.
+function redraw(root, draw) {
+  const at = pressed && document.activeElement === document.body ? pressed : document.activeElement, inside = at && at !== root && root.contains(at);
+  const box = inside && (at.closest("[id]") || root), folds = n => [...n.querySelectorAll("[aria-expanded]")];
+  const spot = inside && {id: at.id, tag: at.tagName, text: at.textContent, box: box.id, fold: folds(box).indexOf(at)};
+  draw();
+  if (!inside || root.contains(document.activeElement)) return;
+  const now = (spot.box && $(spot.box)) || root;
+  const next = (spot.id && $(spot.id)) || [...now.querySelectorAll(spot.tag)].find(n => n.textContent === spot.text) || (spot.fold >= 0 && folds(now)[spot.fold]);
+  if (next) next.focus({preventScroll: true});
+}
+function ghosts(root) {  // only while there is nothing at all to see
+  if (root.childElementCount) return;
+  const box = el("div", "panel ghosts", null, root);
+  box.setAttribute("role", "status");
+  el("span", "only", "正在读取……", box);
+  for (let i = 0; i < 4; i++) el("i", "", null, box);
+}
+// What was read before stays, with the reason above it and a way to try again.
+function failed(root, error, again) {
+  const old = root.querySelector(":scope>.failed"), before = [...root.children].some(n => n !== old && !n.classList.contains("ghosts"));
+  if (old && old.firstElementChild.textContent.startsWith(error.message)) return;
+  if (old) old.remove();
+  root.querySelectorAll(":scope>.ghosts").forEach(n => n.remove());
+  const box = el("div", "failed panel row spread");
+  box.setAttribute("role", "alert");
+  el("p", "", error.message + (before ? " 下面是之前读到的内容，可能已经变了。" : ""), box);
+  button(box, "再试一次", "plain", again);
+  root.prepend(box);
+}
+const recovered = root => root.querySelectorAll(":scope>.failed,:scope>.ghosts").forEach(n => n.remove());
 
 class Trouble extends Error {
   constructor(code, message) { super(message); this.code = code; }
@@ -126,7 +204,10 @@ function ether(wei) {  // test coins of the chain, which pay for transactions
   const n = Number(BigInt(wei)) / 1e18;
   return (n === 0 ? "0" : n < 1e-6 ? "不到 0.000001" : n.toFixed(6).replace(/\.?0+$/, "")) + " 测试 ETH";
 }
-const usd = units => units == null ? "未知" : money(units) + " mUSD";
+// The only place that names the coin on the pages. It is worthless and made on this computer, whatever it stands for.
+const COIN = "模拟 USDC";
+const usd = units => units == null ? "未知" : money(units) + " " + COIN;
+document.querySelectorAll(".coin").forEach(n => { n.textContent = COIN + "，没有真实价值，不是真的 USDC。"; });
 function units(text) {
   const clean = String(text).trim();
   if (!/^\d{1,18}(\.\d{1,6})?$/.test(clean)) return null;
@@ -151,6 +232,10 @@ function figure(value, kinds, more) {
   if (more) node.append(el("small", "dim", more));
   return node;
 }
+// The same in a table, quieter: what the marks mean stands once above it.
+const MARKS = {chain: ["链上", "本机测试链上的记录"], reckoned: ["估算", "按你填的字数算出"], measured: ["实测", "真实后端，本机计时"], simulated: ["模拟", "模拟后端或模拟机器"],
+  seller: ["自报", "卖家自己说的，未核实"], unknown: ["未知", "没有数据，不当作零"]};
+const mark = kind => el("span", "k " + kind, MARKS[kind][0]);
 // Counts on while the page is open, so that an old number does not look new.
 function since(unix, oldAfter) {
   if (unix == null) return pill(...KINDS.unknown);
@@ -167,6 +252,18 @@ function tell(node) {
 }
 if (typeof setInterval === "function") setInterval(() => document.querySelectorAll("[data-at]").forEach(tell), 1000);
 const wait = (free, within) => free == null ? null : free ? "无需等待" : within == null ? null : "最迟 " + span(within) + "后有空位";
+// Predictions and figures of the start and the pace. P50: half are better. P95: 95 of 100 are at least that good.
+const percentiles = (half, most, unit) => half == null ? null : "P50 " + unit(half) + (most == null ? "" : "，P95 " + unit(most));
+const flowUnit = n => n + " 字符/秒", secondsOf = n => (n < 10 ? Math.round(n * 10) / 10 : Math.round(n)) + " 秒";
+const firstChar = s => percentiles(s.first_ms_p50, s.first_ms_p95, quick), flowOf = s => percentiles(s.chars_per_s_p50, s.chars_per_s_p5, flowUnit);
+const WHY_WAIT = {loading: "正在装载模型", seats: "名额已满", "other model": "显卡正在跑别的模型"};
+function startLine(q) {
+  if (q.start_within_s == null) return null;
+  if (!q.start_within_s) return "可以马上开工";
+  return (q.start_typical_s == null ? "" : "通常 " + secondsOf(q.start_typical_s) + "，") + "最迟 " + secondsOf(q.start_within_s) + "后" + (WHY_WAIT[q.why] ? "（" + WHY_WAIT[q.why] + "）" : "");
+}
+const waitsLine = (p, simulated) => "预测 " + (percentiles(p.foreseen_p50, p.foreseen_p95, secondsOf) || "未知") + (simulated ? "；模拟计时 " : "；实测 ") + (percentiles(p.wait_p50, p.wait_p95, secondsOf) || "未知")
+  + (p.in_time_percent == null ? "" : "；" + p.in_time_percent + "% 不晚于预测上限");
 // Seats that several machines of one seller share. Without a majority the number is unknown, never zero.
 function seatLines(f, alone) {
   if (!f) return [];
@@ -174,5 +271,8 @@ function seatLines(f, alone) {
     ["可联系的机器", f.answering + " / " + f.machines + "，至少需要 " + f.needed + " 台" + (f.simulated ? "（模拟机器）" : "")],
     ...(alone ? [] : [["排队估时", wait(f.free, f.free_within_s) || "未知"], ["数据时间", moment(f.as_of) + (f.age_s == null ? "" : "，" + span(f.age_s) + "前")]])];
 }
+// Why a price that follows the market is missing, or is the seller's own number for the time being.
+const NO_MARKET = {"no orders": "近 24 小时没有可用的成交", "too few independent orders": "独立成交太少", "all within a short time": "成交集中在很短时间内",
+  "out of date": "行情已过期"};
 const brief = hex => hex.length > 14 ? hex.slice(0, 6) + "…" + hex.slice(-4) : hex;
 const LIMITS = "仅限本机模拟链和测试币。程序只核对签名、订单号、模型配置和结果摘要，不能证明卖家真的运行了该模型。卖家能看到你的问题，请勿填写隐私内容。";

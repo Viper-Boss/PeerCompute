@@ -1,5 +1,20 @@
 "use strict";
 const WAYS = {Funded: "待交付", Delivered: "待验收", Settled: "已验收", Rejected: "已拒收", Refunded: "已退款"};
+// The only figures that are meant to be passed on. What is too small is withheld, not shown as zero.
+function showWeeks(root, r) {
+  const box = el("div", "panel stack", null, root), top = el("div", "row spread", null, box);
+  el("h2", "", "每周汇总（可公开）", top);
+  if (!r.complete) { note(box, "测试链节点给出的事件不完整或前后矛盾，不生成汇总。上面的数字也可能不全。", "red"); return; }
+  top.append(pill("逐块核对完整", "green"));
+  const w = r.weeks, least = n => n == null ? "样本不足" : "≥ " + n;
+  el("p", "dim small", "只统计已结束的整周（UTC 周一起）。每周少于 " + w.needed.orders + " 单、" + w.needed.buyers + " 个买家或 " + w.needed.sellers + " 个卖家，或某一方占一半以上时不公布。单数按 5 向下取整，金额只保留两位有效数字。", box);
+  if (w.rows.length) table(box, [{name: "周"}, {name: "方式"}, {name: "成交单数", right: true}, {name: "成交量（" + COIN + "）", right: true}, {name: "维护费（" + COIN + "）", right: true}, {name: "拒收", right: true}, {name: "退款", right: true}, {name: "申诉", right: true}, {name: "更正", right: true}],
+    w.rows.slice(-16).reverse().map(x => [new Date(x.week * 1000).toISOString().slice(0, 10), x.side === "market" ? "市场" : "直连",
+      ...(x.withheld ? ["样本不足，不公布", "—", "—", "—", "—", "—", "—"] : [least(x.orders), money(x.volume), money(x.fees), least(x.rejected), least(x.refunded), least(x.appeals), least(x.corrected)])]));
+  else note(box, "还没有已结束的整周。");
+  pairs(box, [["重建摘要", brief(r.digest)], ["补读的区块", r.blocks_read_again + " 个"]]);
+  el("p", "dim small", "这里的门槛只管这张汇总。链上的地址、金额和时间本来就人人可查。", box);
+}
 async function loadFees() {
   const f = await api("fees"), root = $("fees");
   root.replaceChildren();
@@ -12,10 +27,11 @@ async function loadFees() {
     const tile = el("div", "panel tile", null, tiles);
     el("small", "dim", name, tile);
     el("div", "big num", money(value), tile);
-    el("small", "dim", "mUSD · " + hint, tile);
+    el("small", "dim", COIN + " · " + hint, tile);
   }
   if (f.books_agree) note(root, "✓ 账目相符。以上四项口径不同，不能相加。", "green");
   else note(root, "✗ 账目不符，请勿采信这些数字。" + (f.orders_that_do_not_add_up.length ? "有问题的订单：" + f.orders_that_do_not_add_up.map(brief).join("、") : ""), "red");
+  showWeeks(root, f.rebuild);
   const orders = el("div", "panel stack", null, root);
   el("h2", "", "逐单核对", orders);
   el("p", "dim small", "验收按全额收 1%，拒收按卖家得到的部分收 1%，退款和直连不收。按量订单只按实际用量收，锁定时的预计按最高支出算。不足 1 个最小单位的部分舍去。", orders);

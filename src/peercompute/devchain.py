@@ -91,7 +91,7 @@ def _complete(w3, old: Deployment | None, maintenance: str, deployer: str | None
     def keep(name: str, *made) -> str:
         return old and getattr(old, name) or create(*made)
 
-    token = keep("token", "MockUSD")
+    token = keep("token", "SimulatedUSDC")  # an earlier chain keeps its coin
     escrow = keep("escrow", "PeerComputeEscrow", token, MAX_ORDER)
     market = keep("market", "PeerComputeMarket", token, MAX_ORDER, maintenance)
     listings, nodes = keep("listings", "PeerComputeListings"), keep("nodes", "PeerComputeNodes")
@@ -110,11 +110,11 @@ def _complete(w3, old: Deployment | None, maintenance: str, deployer: str | None
 
 
 def faucet(rpc_url: str, deployment: Deployment, address: str, amount: int) -> None:
-    """Give `address` 1 test ETH for gas and `amount` base units of mUSD."""
+    """Give `address` 1 test ETH for gas and `amount` base units of its simulated coin."""
     w3 = connect(rpc_url)
     address = to_checksum_address(address)  # other programs may write it in small letters
     sender = w3.eth.accounts[0]
-    token = w3.eth.contract(deployment.token, abi=load_artifact("MockUSD")["abi"])
+    token = w3.eth.contract(deployment.token, abi=load_artifact("SimulatedUSDC")["abi"])
     for tx in (
         w3.eth.send_transaction({"from": sender, "to": address, "value": 10**18}),
         token.functions.mint(address, amount).transact({"from": sender}),

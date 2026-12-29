@@ -24,6 +24,7 @@ from .protocol import (
     Message,
     MeterCorrection,
     MeterStatement,
+    Independence,
     Objection,
     ProtocolError,
     Signature,
@@ -71,24 +72,34 @@ class SignedObjection(Message):
     signature: Signature
 
 
-class Evidence(Message):
-    """Version 2 adds corrections and objections. A file without them stays readable for earlier programs."""
+class SignedIndependence(Message):
+    independence: Independence
+    signature: Signature
 
-    version: Literal[1, 2] = 1
+
+class Evidence(Message):
+    """Version 2 adds corrections and objections, version 3 what reviewers say about linked customers.
+    A file without them stays readable for earlier programs."""
+
+    version: Literal[1, 2, 3] = 1
     hours: Annotated[tuple[SignedHour, ...], Field(max_length=5_000)]
     corrections: Annotated[tuple[SignedCorrection, ...], Field(max_length=5_000)] = ()
     objections: Annotated[tuple[SignedObjection, ...], Field(max_length=5_000)] = ()
+    independence: Annotated[tuple[SignedIndependence, ...], Field(max_length=5_000)] = ()
 
     @model_validator(mode="after")
     def _version(self):
         if self.version == 1 and (self.corrections or self.objections):
             raise ValueError("version 1 has only hours")
+        if self.version < 3 and self.independence:
+            raise ValueError("version 2 says nothing about customers")
         return self
 
     @model_serializer(mode="wrap")
     def _as_before(self, handler):
         data = handler(self)
-        return {k: data[k] for k in ("version", "hours")} if self.version == 1 else data
+        later = {1: ("corrections", "objections", "independence"), 2: ("independence",)}.get(self.version, ())
+        return {k: v for k, v in data.items() if k not in later}
 
     @classmethod
     def load(cls, path: Path) -> "Evidence":
@@ -123,7 +134,7 @@ def _problem(record: SignedHour, trust: Trust, now: int, board: str, known: dict
     if not said.hour + HOUR <= said.issuedAt <= max(now, time.time()) + CLOCKS_DIFFER:
         return "stated before the hour was over, or in the future"
     config = known.get((said.pool, said.config))
-    if config is None or said.workload != "0x" + config.profile or not config.start // HOUR * HOUR == said.hour:
+    if config is None or said.workload not in ["0x" + w for w in (config.profile, *config.workloads)] or not config.start // HOUR * HOUR == said.hour:
         return "does not fit what was declared at that time"
     return None
 
@@ -182,7 +193,8 @@ def check(files: list[Evidence], trust: Trust | None, configs: list[PoolConfig],
                 note["status"] = "taken back"
                 continue
         found = ReviewedHour(said.hour, config, said.ceilingMilli / 1000, frozenset(
-            Chunk(said.pool, o.node, config.version, o.key, o.at, o.tokens, o.cached) for o in record.outputs))
+            Chunk(said.pool, o.node, config.version, o.key, o.at, o.tokens, o.cached) for o in record.outputs),
+            "" if said.workload == "0x" + config.profile else said.workload[2:])
         if found in good:  # again, or another meter that says exactly the same
             ignored["repeated"] += 1
             note["status"] = "repeated"
@@ -195,13 +207,13 @@ def check(files: list[Evidence], trust: Trust | None, configs: list[PoolConfig],
     used = [hour for hour in good if not any(c.key in twice for c in hour.outputs)]
     if len(used) < len(good):
         ignored["claimed for two pools"] += len(good) - len(used)
-    places_of = Counter((hour.hour, hour.config) for hour in good)
+    places_of = Counter((hour.hour, hour.config, hour.workload) for hour in good)
     for note in trail:
         if (hour := note.pop("found", None)) is None:
             continue
         if any(c.key in twice for c in hour.outputs):
             note["status"] = "claimed for two pools"
-        elif places_of[hour.hour, hour.config] > 1:  # nobody can tell which one is right, so neither counts
+        elif places_of[hour.hour, hour.config, hour.workload] > 1:  # nobody can tell which one is right, so neither counts
             note["status"] = "contradicted"
     return used, {
         "environment": trust.environment if trust else None,
@@ -224,13 +236,17 @@ def correct(files: list[Evidence], reason: int, now: int, board: str, account, h
         raise ChainError("these files have no such statement of this meter")
     made = [MeterCorrection(meter=account.address, statement=digest(said, board), reason=reason,
                             environment=said.environment, issuedAt=max(now, said.issuedAt)) for said in own]
-    return Evidence(version=2, hours=hours, objections=tuple(o for f in files for o in f.objections), corrections=(
+    independence = tuple(i for f in files for i in f.independence)
+    return Evidence(version=3 if independence else 2, hours=hours, independence=independence, objections=tuple(o for f in files for o in f.objections), corrections=(
         *(c for f in files for c in f.corrections),
         *(SignedCorrection(correction=c, signature=sign(c, board, account)) for c in made)))
 
 
-def simulate(configs: list[PoolConfig], pool: str, times: float, hours: int, now: int, board: str, account) -> Evidence:
-    """TEST ONLY. `times` the conservative capacity in each of the last complete hours that can be measured."""
+def simulate(configs: list[PoolConfig], pool: str, times: float, hours: int, now: int, board: str, account,
+             ceilings: tuple[int, ...] = ()) -> Evidence:
+    """TEST ONLY. `times` the conservative capacity in each of the last complete hours that can be measured.
+    ceilings: of each model of the pool, in tokens per second; then there is one statement for each of them, and all
+    have the same part of the time."""
     pieces = defaultdict(list)
     for config in configs:
         if config.pool == pool and config.profile and config.cards:
@@ -240,15 +256,20 @@ def simulate(configs: list[PoolConfig], pool: str, times: float, hours: int, now
         raise ChainError("this pool was not declared, listed and complete for that many hours yet")
     found = []
     for config in sorted((c for h in chosen for c in pieces[h]), key=lambda c: c.start):
-        ceiling, nodes = 100, sorted(config.listings)
-        total = round(times * 1.25 * config.cards * (config.end - config.start) * ceiling)
-        outputs = tuple(
-            Generated(node=node, at=config.start, tokens=total // len(nodes) + (n < total % len(nodes)),
-                      key="0x" + hashlib.sha256(f"made up {config.version} {n}".encode()).hexdigest())
-            for n, node in enumerate(nodes))
-        said = MeterStatement(
-            meter=account.address, pool=pool, config="0x" + config.version, workload="0x" + config.profile,
-            hour=config.start // HOUR * HOUR, ceilingMilli=ceiling * 1000, outputs=outputs_digest(outputs),
-            environment=ENVIRONMENTS.index("test"), issuedAt=now)
-        found.append(SignedHour(statement=said, outputs=outputs, signature=sign(said, board, account)))
+        if ceilings and len(ceilings) != len(config.workloads):
+            raise ChainError(f"this pool has {len(config.workloads) or 1} model(s), so it needs as many ceilings")
+        models = tuple(zip(config.workloads, ceilings)) if ceilings else ((config.profile, 100),)
+        nodes = sorted(config.listings)
+        for workload, ceiling in models:
+            total = round(times * 1.25 * config.cards * (config.end - config.start) * ceiling / len(models))
+            about = config.version + (f" {workload}" if ceilings else "")
+            outputs = tuple(
+                Generated(node=node, at=config.start, tokens=total // len(nodes) + (n < total % len(nodes)),
+                          key="0x" + hashlib.sha256(f"made up {about} {n}".encode()).hexdigest())
+                for n, node in enumerate(nodes))
+            said = MeterStatement(
+                meter=account.address, pool=pool, config="0x" + config.version, workload="0x" + workload,
+                hour=config.start // HOUR * HOUR, ceilingMilli=ceiling * 1000, outputs=outputs_digest(outputs),
+                environment=ENVIRONMENTS.index("test"), issuedAt=now)
+            found.append(SignedHour(statement=said, outputs=outputs, signature=sign(said, board, account)))
     return Evidence(hours=tuple(found))

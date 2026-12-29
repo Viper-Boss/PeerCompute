@@ -6,13 +6,14 @@
 
 > **目前没有真实的第三方实现。** `interop/client.mjs` 由本项目作者按公开格式另写，不使用 `src/peercompute` 的任何代码。它说明公开格式足够完成交易，**不能说明已有别人实现或审查过**。全部实验只在本机测试链上进行。
 
-## 1. 三个文件
+## 1. 文件
 
 | 文件 | 内容 |
 | --- | --- |
 | [`interop/format.json`](../interop/format.json) | 公开格式：签名字段、哈希规则、合约调用、网络接口 |
 | [`interop/vectors.json`](../interop/vectors.json) | 虚构样例和预期值，不含真实订单、问题或密钥 |
 | [`interop/client.mjs`](../interop/client.mjs) | 最小买家客户端，只需 Node 22，不装任何包 |
+| [`interop/buyer.mjs`](../interop/buyer.mjs)、[`interop/seller.mjs`](../interop/seller.mjs) | 可续读的买家和按量卖家，见[双向按量成交](interop-by-use.zh-CN.md) |
 
 预期值全部由独立客户端算出，不来自被测的 Python 代码。独立客户端自己又先对照公开标准的样例：Keccak-256、EIP-712 的邮件示例和 EIP-155 的交易示例。
 
@@ -66,11 +67,11 @@ uv run python -m pytest tests/test_interop.py tests/test_two_markets.py
 uv run python scripts/interop_nodes.py
 ```
 
-它启动两个市场的卖家和一个直连卖家，由独立客户端完成固定价、按量、拒收和直连，再逐项尝试跨市场混用。[一次完整结果](results/interop.json)。
+它启动两个市场的卖家和一个直连卖家，由独立客户端完成固定价、按量、拒收和直连，再与 Python 程序互为买卖双方，各成交一次分段按量单，最后逐项尝试跨市场混用。[一次完整结果](results/interop.json)。
 
 ## 5. 限制
 
-- 独立客户端只有买家一侧，没有独立的卖家实现。
-- 它不支持浮动定价、议价、节点市场、断线续读和退款命令。
+- 独立的卖家只按量出售模拟文字，不卖固定价，也不运行模型。
+- 独立程序不支持浮动定价、议价和节点市场。断线续读和退款在 `buyer.mjs`，`client.mjs trade` 没有。
 - 它自写的密码学代码不防计时攻击，**只能配合测试密钥使用**。
 - 格式由代码导出后冻结在文件里，测试会检查两者一致。格式本身未经外部评审。

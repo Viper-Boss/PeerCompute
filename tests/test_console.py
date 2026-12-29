@@ -180,6 +180,14 @@ def test_moving_price(fair):
     assert desk.state()["status"]["price"]["price"] == "200000"
     desk.post("price", {"version": desk.state()["owner"]["version"], "pricing": {**wanted, "mode": "market", "anchor": None}})
     assert ProviderConfig.load(desk.path).pricing.anchor is None
+    follow = {**wanted, "mode": "market", "anchor": None}
+    desk.post("price", {"version": desk.state()["owner"]["version"], "pricing": {**follow, "guarded": True, "fallback": "150000"}})
+    kept = {k: v for k, v in follow.items() if k not in ("guarded", "fallback")}  # as a page that knows neither says it
+    desk.post("price", {"version": desk.state()["owner"]["version"], "pricing": {**kept, "floor": "120000"}})
+    assert desk.service.rule.model_dump()["fallback"] == 150000 and desk.entry().listing.pricing.floor == 120000
+    assert desk.state()["status"]["price"]["source"] == "fallback"
+    desk.post("price", {"version": desk.state()["owner"]["version"], "pricing": {**follow, "guarded": False, "fallback": None}})
+    assert desk.service.rule.rule == 1 and desk.service.preview()["price"] is None
 
 
 # -- idle -------------------------------------------------------------------------------------------

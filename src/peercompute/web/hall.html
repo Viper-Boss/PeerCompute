@@ -7,35 +7,44 @@
 <link rel="stylesheet" href="/static/ui.css">
 </head>
 <body>
-<header><div class="in"><h1>Peer<b>Compute</b> 交易大厅</h1><span class="tag">本机模拟 · 测试币</span><span id="who"></span></div></header>
-<nav><div class="in" role="tablist">
+<a class="skip" href="#main">跳到内容</a>
+<div class="strip"><div class="in"><b>仅本机测试链</b><span class="coin"></span></div></div>
+<header><div class="in"><h1>Peer<b>Compute</b> 交易大厅</h1>
+<nav role="tablist" aria-label="页面">
   <button type="button" role="tab" id="tab-market" aria-controls="market">找算力</button>
   <button type="button" role="tab" id="tab-orders" aria-controls="orders">我的订单</button>
   <button type="button" role="tab" id="tab-streams" aria-controls="streams">流式按量</button>
   <button type="button" role="tab" id="tab-fees" aria-controls="fees">维护费</button>
   <button type="button" role="tab" id="tab-checks" aria-controls="checks">模拟抽检</button>
-</div></nav>
-<main class="in">
-  <p class="note limits" id="limits"></p>
+</nav><span id="who"></span></div></header>
+<main class="in" id="main" tabindex="-1">
+  <p class="limits" id="limits"></p>
   <section id="market" role="tabpanel" aria-labelledby="tab-market" hidden>
-    <div class="panel stack">
-      <div class="fields">
-        <label>模型名称<input id="f-model" type="search" maxlength="80" placeholder="全部"></label>
-        <label>预算上限（mUSD／次）<input id="f-budget" inputmode="decimal" autocomplete="off" placeholder="例如 0.3"></label>
-        <label>排序<select id="f-sort"><option value="rank">综合推荐</option><option value="price">价格从低到高</option><option value="score">评分从高到低</option></select></label>
-        <label>最长等待（秒，付款到出结果）<input id="f-wait" inputmode="numeric" autocomplete="off" placeholder="不限"></label>
-        <label class="check"><input id="f-unmeasured" type="checkbox"><span>没有实测时延的也列出</span></label>
-      </div>
-      <div class="row spread"><span id="found" class="dim" role="status"></span><span id="again"></span></div>
-    </div>
-    <div id="segments"></div>
     <div id="switching"></div>
     <div id="quote"></div>
-    <div id="offers" class="offers"></div>
+    <div class="wish" id="wish">
+      <label>模型名称<input id="f-model" type="search" maxlength="80" placeholder="全部"></label>
+      <label class="extra">问题约（字符）<input id="f-asked" inputmode="numeric" autocomplete="off" value="200"></label>
+      <label class="extra">回答约（字符）<input id="f-answer" inputmode="numeric" autocomplete="off" value="800"></label>
+      <label class="extra">预算上限（每次）<input id="f-budget" inputmode="decimal" autocomplete="off" placeholder="例如 0.3"></label>
+      <label class="extra">最长等待（秒）<input id="f-wait" inputmode="numeric" autocomplete="off" placeholder="不限"></label>
+      <label>排序<select id="f-sort"><option value="rank">综合推荐</option><option value="price">单价从低到高</option><option value="total">预估总价从低到高</option><option value="free">空位从多到少</option><option value="first">首字从快到慢</option><option value="flow">吞吐从高到低</option><option value="queue">排队从短到长</option><option value="score">评分从高到低</option></select></label>
+    </div>
+    <div class="row switches">
+      <button type="button" class="link narrow" id="f-more" aria-expanded="false" aria-controls="wish">更多筛选</button>
+      <label class="check"><input id="f-verified" type="checkbox" checked><span>有效 World ID 优先</span></label>
+      <label class="check extra"><input id="f-use" type="checkbox"><span>只看可按量付款</span></label>
+      <label class="check extra"><input id="f-unmeasured" type="checkbox"><span>没有实测时延的也列出</span></label>
+      <span id="found" class="dim" role="status"></span><span id="again"></span>
+    </div>
+    <div class="legend" id="legend"></div>
+    <div id="offers"></div>
+    <div id="tray" hidden></div>
     <div id="excluded"></div>
+    <div id="segments"></div>
   </section>
   <section id="orders" role="tabpanel" aria-labelledby="tab-orders" hidden></section>
-  <section id="streams" role="tabpanel" aria-labelledby="tab-streams" hidden><div id="s-form"></div><div id="s-live"></div><div id="s-list"></div></section>
+  <section id="streams" role="tabpanel" aria-labelledby="tab-streams" hidden><div id="s-live"></div><div id="s-form"></div><div id="s-list"></div></section>
   <section id="fees" role="tabpanel" aria-labelledby="tab-fees" hidden></section>
   <section id="checks" role="tabpanel" aria-labelledby="tab-checks" hidden></section>
 </main>
@@ -44,6 +53,10 @@
 <script src="/static/fees.js"></script>
 <script src="/static/checks.js"></script>
 <script src="/static/stream.js"></script>
+<script src="/static/orders.js"></script>
+<script src="/static/market.js"></script>
+<script src="/static/case.js"></script>
 <script src="/static/hall.js"></script>
+<script src="/static/wallet.js"></script>
 </body>
 </html>

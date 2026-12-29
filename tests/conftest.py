@@ -86,8 +86,10 @@ def world(rpc, tmp_path):
     )
 
     def advance(seconds):
-        chain.w3.provider.make_request("evm_increaseTime", [seconds])
-        chain.w3.provider.make_request("evm_mine", [])
+        before = chain.block_time()
+        for call in (("evm_increaseTime", [seconds]), ("evm_mine", [])):
+            assert "error" not in chain.w3.provider.make_request(*call)
+        assert chain.block_time() >= before + seconds, "the clock of the chain did not move as far as it was told"
 
     def buy(prompt="hello", max_tokens=32):
         return w.buyer.fund(URL, w.buyer.request_offer(URL, PRICE), prompt, max_tokens)

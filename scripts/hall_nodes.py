@@ -42,7 +42,7 @@ class HallRun(MarketRun):
     def set_up(self) -> None:
         self.pages = []
         super().set_up()
-        self.hall = Page(self, "buyer", "market", "hall")
+        self.hall = Page(self, "buyer", "market", "hall", "--no-wallet")
         self.console = Page(self, "alice", "provider", "console", "--admin-port", self.ports["alice"][1])
 
     def quote(self, seller: str = "alice", budget: int = PRICE, instead_of: str | None = None, status: int = 200) -> dict:
@@ -98,7 +98,7 @@ class HallRun(MarketRun):
         self.until(self.model.entered.is_set, "inference")
         kill_tree(self.hall.process)
         self.model.release()
-        self.hall = Page(self, "buyer", "market", "hall")
+        self.hall = Page(self, "buyer", "market", "hall", "--no-wallet")
         view = self.hall("orders/" + order)
         check("the new program knows the order", view["state"] in ("Funded", "Delivered") and view["answer"] is None)
         self.hall(f"orders/{order}/fetch", {})
@@ -115,7 +115,7 @@ class HallRun(MarketRun):
         for again in (False, True):  # and the same after a restart of the page
             if again:
                 kill_tree(self.hall.process)
-                self.hall = Page(self, "buyer", "market", "hall")
+                self.hall = Page(self, "buyer", "market", "hall", "--no-wallet")
             check("not to be replaced yet", self.hall(f"orders/{order}/switch")["allowed"] is False)
             self.quote("bob", instead_of=order, status=409)
             draft = self.quote("bob")

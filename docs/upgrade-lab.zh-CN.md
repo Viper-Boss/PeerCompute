@@ -25,7 +25,9 @@
 | 必须按量 | 不卖按量 | 错误 `not_metered`，不付款 |
 | 必须按量，或两者都行 | 只会一种买家不认识的按量版本 | 错误 `other_version`，不付款 |
 | 必须按量，或两者都行 | 按量条款读不懂、单位不同，或属于别的市场 | 错误 `other_version`，不付款 |
-| 两者都行（默认） | 明确不卖按量 | 可用固定价，回复里的 `fixed_because` 写明原因 |
+| 两者都行（默认），没有写 `max_tokens` | 明确不卖按量 | 错误 `fixed_only`，不付款 |
+| 两者都行（默认），写了 `max_tokens` | 明确不卖按量 | 可用固定价，回复里的 `fixed_because` 写明原因 |
+| 没有写 `earlier_rule` | 只有旧的按量规则 | 错误 `other_rule`，不付款 |
 
 卖家在 `/v0/info` 的 `capabilities` 里列出会的功能和版本。旧卖家没有这一栏，买家从原有字段推断。查看某个卖家：
 
@@ -100,7 +102,10 @@ uv run peercompute upgrade rollback .peercompute/provider deployment-old.json --
 uv run peercompute upgrade restore .peercompute/provider --deployment deployment-new.json
 ```
 
-数据库完好时这个命令会拒绝执行。备份之后才付款的订单不在备份里，命令会列出它们。卖家无法交付这些订单，买家到期后可全额退款。
+数据库完好时这个命令会拒绝执行。恢复之后：
+
+- 备份里已付款、未交付的订单全部退回，不重新推理。备份之后可能已经做过，程序无法分辨。
+- 备份之后才付款的订单不在备份里，命令会列出它们。有这样的锁款时暂停接新单，由你决定退回还是等买家到期自取，见[故障恢复与对账](recovery.zh-CN.md)。
 
 ### 删除备份
 

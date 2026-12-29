@@ -48,7 +48,7 @@ class Desk:
         self.requests.close()
 
     def body(self, text="hello", **more):
-        ours = {"max_output_chars": 100, **more.pop("peercompute", {})}
+        ours = {"max_output_chars": 100, "earlier_rule": True, **more.pop("peercompute", {})}
         return {"model": "auto", "messages": [{"role": "user", "content": text}], "peercompute": {k: v for k, v in ours.items() if v is not None}, **more}
 
     def ask(self, key="k1", text="hello", **more):
@@ -253,6 +253,19 @@ def test_caller_may_insist_on_confirmed_steps(desk):
         assert (said.status_code, said.json()["error"]["code"]) == (409, "other_rule") and d.funded() == d.spent() == 0
 
 
+def test_a_weaker_rule_is_never_taken_without_a_word(desk):
+    """Neither the earlier rule nor a fixed price: nothing is paid until the caller accepts it by name."""
+    d = desk()
+    said = d.ask(peercompute={"earlier_rule": None})
+    if d.w.rule == "staged":
+        assert said.status_code == 200 and said.json()["peercompute"]["rule"] == "staged"
+        return
+    assert (said.status_code, said.json()["error"]["code"]) == (409, "other_rule") and d.funded() == d.spent() == 0
+    assert "earlier_rule" in said.json()["error"]["message"]
+    again = d.ask()  # the same request with that one word more
+    assert again.status_code == 200 and again.json()["peercompute"]["rule"] == "metered" and d.funded() == 1
+
+
 @pytest.mark.parametrize("more, status, code", [
     ({"peercompute": {"max_spend": 40_499}}, 402, "over_budget"),
     ({"peercompute": {"max_spend": MOST + 1}}, 402, "over_budget"),
@@ -299,7 +312,8 @@ def test_key_host_and_idempotency_key_are_required(desk):
 # -- a fixed price ----------------------------------------------------------------------------------
 def test_seller_with_only_a_fixed_price(desk, world):
     d = desk(world(metered=None))
-    assert d.ask("a").json()["error"]["code"] == "unit"
+    assert d.ask("a").json()["error"]["code"] == "fixed_only", "characters are no way to accept a price for tokens"
+    assert d.ask("a", peercompute={"billing": "fixed"}).json()["error"]["code"] == "unit" and d.funded() == 0
     said = d.ask("b", peercompute={"max_output_chars": None}, max_tokens=8).json()
     ours = said["peercompute"]
     assert ours == {"order": ours["order"], "billing": "fixed", "usage_counted_by": "seller",

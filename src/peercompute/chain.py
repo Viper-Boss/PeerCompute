@@ -5,19 +5,33 @@ import re
 import threading
 import time
 from dataclasses import asdict, dataclass, replace
+from functools import cached_property
 from importlib.resources import files
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from eth_utils import keccak
 from web3 import HTTPProvider, Web3
-from web3.exceptions import Web3Exception
+from web3.exceptions import BadFunctionCallOutput, ContractLogicError, Web3Exception
 
+from . import usdc
 from .protocol import CHAIN_ID, FEE_BPS, PRICED_UNITS, STATES, UNIT, Offer, Quote, SignedProgress
 
 
 class ChainError(RuntimeError):
     pass
+
+
+class NotSigned(ChainError):
+    """The account would not sign. This attempt certainly sent nothing."""
+
+
+class Undecided(Exception):
+    """Somebody has to be asked first. `wait` returns once they agreed, and raises NotSigned if they did not."""
+
+    def __init__(self, wait):
+        super().__init__("not decided yet")
+        self.wait = wait
 
 
 # Fields of a deployment file that came with each of its formats. A program refuses fields it does not know, so one of
@@ -120,6 +134,7 @@ def _error_names() -> dict[str, str]:
 _ERRORS = _error_names()
 
 
+ENDED = ("Settled", "Rejected", "Refunded")  # nothing is locked any more
 UNREACHABLE = (Web3Exception, OSError)  # their messages may quote the RPC url, which can contain an access key
 
 
@@ -140,7 +155,10 @@ def connect(rpc_url: str) -> Web3:
     except Exception as error:
         parts = urlsplit(rpc_url)
         host = f"{parts.hostname}:{parts.port}" if parts.port else parts.hostname
-        raise ChainError(f"cannot reach test chain at {host}") from None
+        # The number tells a refused connection from a system that has run out of something. The rest may quote the url.
+        number = re.search(r"\[(?:Errno|WinError) \d+\]", str(error))
+        why = type(error).__name__ + (" " + number[0] if number else "")
+        raise ChainError(f"cannot reach test chain at {host} ({why})") from None
     if actual != CHAIN_ID:
         raise ChainError(f"refusing chain id {actual}: only the local test chain {CHAIN_ID} is allowed")
     return w3
@@ -161,11 +179,15 @@ class Chain:
         self._send_lock = threading.Lock()
         self._rpc_url, self._others = rpc_url, {}
         self.escrow = self.w3.eth.contract(deployment.escrow, abi=load_artifact(self.artifact)["abi"])
-        self.token = self.w3.eth.contract(deployment.token, abi=load_artifact("MockUSD")["abi"])
-        if not self.w3.eth.get_code(deployment.escrow):
-            raise ChainError("no escrow contract at the configured address")
+        self.token = self.w3.eth.contract(deployment.token, abi=load_artifact("SimulatedUSDC")["abi"])
+        try:
+            usdc.check_escrow(self.w3, deployment.escrow, self.artifact)
+            self.asset = usdc.check_coin(self.w3, deployment.token)
+        except usdc.AssetError as error:
+            raise ChainError(str(error)) from None
         if self.escrow.functions.token().call() != deployment.token:
             raise ChainError("escrow uses a different token than configured")
+        self._first_block = self._origin()
 
     def market(self) -> "MarketChain":
         return self._other(MarketChain)
@@ -245,8 +267,8 @@ class Chain:
         """Cautious clock for "is there still time?": the later of this computer's and the chain's."""
         return max(int(time.time()), self.block_time())
 
-    def order(self, order_id: str) -> Order:
-        raw = self.escrow.functions.getOrder(order_id).call()
+    def order(self, order_id: str, block="latest") -> Order:
+        raw = self.escrow.functions.getOrder(order_id).call(block_identifier=block)
         # web3 may return a tuple or a named structure; positions are the same.
         buyer, seller, amount, deliver_by, window, review_by, state, output = tuple(raw)
         return Order(
@@ -254,24 +276,71 @@ class Chain:
             self.fee_bps,
         )
 
+    def _origin(self) -> bytes:
+        return bytes(self.w3.eth.get_block(0)["hash"])
+
+    def require_same_chain(self) -> None:
+        """That the address still leads to the chain that was checked at the start. Another test chain has the same number."""
+        if self.w3.eth.chain_id != CHAIN_ID or self._origin() != self._first_block:
+            raise ChainError("the chain behind this address was exchanged since the start; nothing was sent, start again")
+
     def balance(self, address: str) -> int:
         return self.token.functions.balanceOf(address).call()
+
+    # -- payments that failed, see contracts/src/Payouts.sol ------------------------------------------
+    @cached_property
+    def keeps_payments(self) -> bool:
+        """Contracts of earlier versions do not: there one payment that fails holds up the whole order until it works again."""
+        try:
+            return self.escrow.functions.PAYOUTS_VERSION().call() == 1
+        except (ContractLogicError, BadFunctionCallOutput):
+            return False
+
+    def owed(self, account: str | None = None) -> int:
+        """What this contract keeps for an account, by default for all of them, because a payment to it failed."""
+        if not self.keeps_payments:
+            return 0
+        there = self.escrow.functions
+        return (there.owed(account) if account else there.totalOwed()).call()
+
+    def collecting(self, account: str):
+        """The call that has it sent to its owner. Anybody may send it."""
+        return self.escrow.functions["withdraw"](account)
+
+    def collect(self, account: str | None = None) -> str:
+        return self._send(self.collecting(account or self.account.address))
+
+    def settlement_contracts(self) -> list["Chain"]:
+        """Every contract of this deployment that can hold the money of an order."""
+        return [*self.contracts(), *self.by_use()]
+
+    def unsigned(self, call, spare_gas: int = 0) -> dict:
+        """The whole transaction, with everything that a signature will cover."""
+        if self.account is None:
+            raise ChainError("no account configured")
+        tx = call.build_transaction(
+            {
+                "from": self.account.address,
+                "nonce": self.w3.eth.get_transaction_count(self.account.address, "pending"),
+                "chainId": CHAIN_ID,
+            }
+        )
+        return {"type": 2, **tx, "gas": tx["gas"] + spare_gas}
 
     def _send(self, call, spare_gas: int = 0) -> str:
         if self.account is None:
             raise ChainError("no account configured")
+        mined = None
         try:
-            with self._send_lock:
-                tx = call.build_transaction(
-                    {
-                        "from": self.account.address,
-                        "nonce": self.w3.eth.get_transaction_count(self.account.address, "pending"),
-                        "chainId": CHAIN_ID,
-                    }
-                )
-                tx["gas"] += spare_gas
-                sent = self.w3.eth.send_raw_transaction(self.account.sign_transaction(tx).raw_transaction)
-                mined = self.w3.eth.wait_for_transaction_receipt(sent, timeout=30)
+            while mined is None:
+                try:
+                    with self._send_lock:
+                        self.require_same_chain()
+                        tx = self.unsigned(call, spare_gas)
+                        sent = self.w3.eth.send_raw_transaction(self.account.sign_transaction(tx).raw_transaction)
+                        mined = self.w3.eth.wait_for_transaction_receipt(sent, timeout=30)
+                except Undecided as question:  # nobody else waits meanwhile, and it is written anew afterwards
+                    question.wait()
         except (Web3Exception, ValueError, OSError) as error:
             raise ChainError(explain(error)) from error
         if mined["status"] != 1:
@@ -284,6 +353,10 @@ class Chain:
     def allowance(self) -> int:
         """How much the escrow may still take from this account."""
         return self.token.functions.allowance(self.account.address, self.deployment.escrow).call()
+
+    def funding(self, offer: Offer):
+        """The call that pays an order, not sent."""
+        return self.escrow.functions.fund(tuple(offer.quote.model_dump().values()), offer.signature)
 
     def fund(self, quote: Quote, signature: str) -> str:
         return self._send(self.escrow.functions.fund(tuple(quote.model_dump().values()), signature))
@@ -317,6 +390,11 @@ class Chain:
             found |= {"0x" + bytes(e["transactionHash"]).hex() for e in event.get_logs(argument_filters={"orderId": order_id}, from_block=0)}
         used = [self.w3.eth.get_transaction_receipt(tx) for tx in found]
         return sum(r["gasUsed"] * r["effectiveGasPrice"] for r in used if r["from"] == self.account.address)
+
+    def paid_in(self, order_id: str) -> int | None:
+        """The block with the payment of an order, on the chain as it is now."""
+        logs = self.escrow.events.Funded.get_logs(argument_filters={"orderId": order_id}, from_block=0)
+        return logs[-1]["blockNumber"] if logs else None
 
     def find_fund_tx(self, order_id: str) -> str | None:
         """The payment of an order, in case this buyer stopped before writing it down."""
@@ -415,12 +493,15 @@ class NodeMarketChain(MarketChain):
         # assumes that, but the transaction may be mined in the next one.
         return self._send(self.nodes.functions.configure(keccak(text=name), keccak(text=pool), version, data), 10_000)
 
-    def fund_offer(self, offer: Offer) -> str:
+    def funding(self, offer: Offer):
         if offer.binding is None:
             raise ChainError("this market takes only orders for a node")
-        return self._send(self.escrow.functions.fundBound(
+        return self.escrow.functions.fundBound(
             tuple(offer.quote.model_dump().values()), offer.signature, offer.terms.hash(), offer.binding.node,
-            offer.binding.version))
+            offer.binding.version)
+
+    def fund_offer(self, offer: Offer) -> str:
+        return self._send(self.funding(offer))
 
     def attest(self, node: str, environment: int, expires_at: int) -> str:
         return self._send(self.attestations.functions.attest(node, environment, expires_at))
@@ -454,8 +535,8 @@ class MeteredChain(Chain):
     def max_amount(self) -> int:
         return self.escrow.functions.maxOrderAmount().call()
 
-    def order(self, order_id: str) -> MeteredOrder:
-        raw = tuple(self.escrow.functions.getOrder(order_id).call())
+    def order(self, order_id: str, block="latest") -> MeteredOrder:
+        raw = tuple(self.escrow.functions.getOrder(order_id).call(block_identifier=block))
         buyer, seller, amount, deliver_by, window, review_by, state, output = raw[:8]
         return self.order_type(buyer, seller, amount, deliver_by, window, review_by, STATES[state], "0x" + bytes(output).hex(),
                                self.fee_bps, *raw[12:])

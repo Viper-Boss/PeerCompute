@@ -3,7 +3,7 @@
 First everything that does not fit is left out: another model, above the budget, not able to start now, too slow.
 What was not measured is unknown. It is never taken for zero, so with a time limit it leaves an offer out unless the
 buyer allows it, and then such offers come after the measured ones. Only then the rest is put in order: a valid
-certification first, which is voluntary, then the score, then the price.
+certification first, which is voluntary, then the score, then the price. A buyer may do without that preference.
 """
 
 from collections.abc import Mapping, Sequence
@@ -21,6 +21,7 @@ class Wish:
     max_seconds: int | None = None  # from the payment to the answer
     allow_unmeasured: bool = False
     not_seller: str | None = None  # of the order that is to be replaced
+    prefer_certified: bool = True
 
 
 def latency(row: Mapping) -> dict | None:
@@ -78,7 +79,7 @@ def sources(row: Mapping, block: int | None) -> dict:
 
 
 def _key(row: Mapping, wish: Wish) -> tuple:
-    return (not row["verified"], wish.max_seconds is not None and latency(row) is None, -row["score"], row["price"],
+    return (wish.prefer_certified and not row["verified"], wish.max_seconds is not None and latency(row) is None, -row["score"], row["price"],
             row.get("stable") or row["node"])
 
 
@@ -98,7 +99,8 @@ def select(rows: Sequence[Mapping], wish: Wish, now: int, block: int | None = No
         else:
             chosen.append((_key(row, wish), view))
     for row in unpriced:
-        excluded.append({"node": row["node"], "checks": [], "time": None, "sources": None, "because": "budget", "unknown": True})
+        excluded.append({"node": row["node"], "checks": [], "time": None, "sources": None, "because": "budget", "unknown": True,
+                         "price_status": (row.get("pricing") or {}).get("status")})
     chosen.sort(key=lambda pair: pair[0])
     ranked = []
     for place, (key, view) in enumerate(chosen):

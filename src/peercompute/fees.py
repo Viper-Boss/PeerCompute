@@ -20,6 +20,10 @@ CHARGED = ("market", "metered", "staged")
 FIXED = ("market", "direct")
 
 
+class Incomplete(ChainError):
+    """Something is missing in what the node handed out, or it contradicts itself. Nothing is added up from that."""
+
+
 @dataclass(frozen=True)
 class Event:
     """Told apart by its block and its place in it, so reading it twice cannot count it twice."""
@@ -66,6 +70,9 @@ class FeeIndex:
             for name in names:
                 found += [(address, log) for log in contract.events[name].get_logs(**span)]
         token, box = self.chain.token.events.Transfer, self.chain.maintenance
+        for address, contract, way in self._contracts():  # fees whose payment failed, and what was collected of them later
+            for name in ("Owed", "Withdrawn") if way in CHARGED else ():
+                found += [(address, log) for log in contract.events[name].get_logs(argument_filters={"account": box}, **span)]
         for way in ({"to": box}, {"from": box}):
             found += [(self.chain.deployment.token, log) for log in token.get_logs(argument_filters=way, **span)]
         return [Event(log["blockNumber"], log["logIndex"], "0x" + bytes(log["blockHash"]).hex(),
@@ -94,21 +101,39 @@ class FeeIndex:
     def view(self, rows: int = 200) -> dict:
         """The whole account at one block. Reading it again gives the same, whenever this program was started."""
         with self._lock:
-            for _ in range(10):
-                try:
-                    head = self._sync()
-                    held = self.chain.balance(self.chain.maintenance)
-                    contracts = {a: self.chain.balance(a) for a, _, way in self._contracts() if way in CHARGED}
-                    at = self.chain.w3.eth.get_block(head)["timestamp"]
-                    if self.chain.height() == head and self._hash(head) == self._marks[-1][1]:
-                        break
-                except (ChainError, Web3Exception):
+            return self._view(rows)
+
+    def _view(self, rows: int) -> dict:
+        return self._steady(lambda head: self._books(head, rows))
+
+    def _books(self, head: int, rows: int) -> dict:
+        held = self.chain.balance(self.chain.maintenance)
+        contracts = {a: self.chain.balance(a) for a, _, way in self._contracts() if way in CHARGED}
+        return self._account(self._in_order(), held, contracts, rows) | {
+            "block": head, "block_hash": self._marks[-1][1], "timestamp": self.chain.w3.eth.get_block(head)["timestamp"],
+            "rollbacks_seen": self.rollbacks}
+
+    def _in_order(self) -> list[Event]:
+        return sorted(self._events.values(), key=lambda e: (e.block, e.index))
+
+    def _steady(self, look):
+        """What `look` finds at the newest block, with nothing happening in between."""
+        incomplete = 0
+        for _ in range(10):
+            head = None
+            try:
+                head = self._sync()
+                found = look(head)
+                if self.chain.height() == head and self._hash(head) == self._marks[-1][1]:
+                    return found
+            except Incomplete:  # perhaps only because the chain moved on in between, which is then no fault of the node
+                if head is not None and self.chain.height() != head:
                     continue
-            else:
-                raise ChainError("the market is too busy to compare its books with the balances; try again")
-            events = sorted(self._events.values(), key=lambda e: (e.block, e.index))
-            return self._account(events, held, contracts, rows) | {
-                "block": head, "block_hash": self._marks[-1][1], "timestamp": at, "rollbacks_seen": self.rollbacks}
+                if (incomplete := incomplete + 1) == 3:
+                    raise
+            except (ChainError, Web3Exception):
+                continue
+        raise ChainError("the market is too busy to compare its books with the balances; try again")
 
     # -- adding up ----------------------------------------------------------------------------------
     def _account(self, events: list[Event], held: int, contracts: dict[str, int], limit: int) -> dict:
@@ -120,17 +145,26 @@ class FeeIndex:
         by_tx: dict[tuple[str, str], list[Event]] = {}
         for e in income:
             by_tx.setdefault((e.block_hash, e.tx), []).append(e)
+        kept = 0  # fees booked for the maintenance address that a contract still keeps
         for e in events:
             if e.kind == "Transfer":
+                continue
+            if e.kind == "Withdrawn":
+                kept -= e.args["amount"]
+                used |= {t.key for t in by_tx.get((e.block_hash, e.tx), ()) if (t.args["from"], t.args["value"]) == (e.contract, e.args["amount"])}
                 continue
             key = (e.contract, "0x" + bytes(e.args["orderId"]).hex())
             if e.kind == "Funded":
                 orders[key] = {"amount": e.args["amount"], "state": "Funded", "block": e.block, "tx": e.tx, "fee": 0,
                                "gross": 0, "fee_events": 0, "paid": 0, "back": 0, "net": 0}
                 continue
-            order = orders[key]  # the contract accepts nothing for an order that was not paid
+            if (order := orders.get(key)) is None:  # the contract accepts nothing for an order that was not paid
+                raise Incomplete(f"the payment of order {key[1]} is missing among the events")
             if e.kind == "Delivered":
                 order["state"] = "Delivered"
+            elif e.kind == "Owed":
+                kept += e.args["amount"]
+                order["paid"] += e.args["amount"]
             elif e.kind == "Closed":
                 order |= {"state": STATES[e.args["state"]], "back": e.args["toBuyer"], "net": e.args["toSeller"],
                           "block": e.block, "tx": e.tx}
@@ -178,7 +212,7 @@ class FeeIndex:
         others = [e for e in income if e.key not in used]
         spent = [e for e in moved if e.args["from"] == box]
         inflow, outflow = sum(e.args["value"] for e in others), sum(e.args["value"] for e in spent)
-        balanced = booked + inflow - outflow == held
+        balanced = booked - kept + inflow - outflow == held
         rows.sort(key=lambda r: (-r["block"], r["order"]))
         return {
             "maintenance_address": box, "fee_percent": "1",
@@ -188,9 +222,9 @@ class FeeIndex:
             "other_income": {"total": str(inflow), "entries": [_moved(e) for e in others[::-1][:limit]]},
             "spending": {"total": str(outflow), "entries": [
                 {**_moved(e), "purpose": None, "purpose_status": "unverified"} for e in spent[::-1][:limit]]},
-            "balance": str(held), "balance_agrees": balanced,
+            "kept_after_failed_payments": str(kept), "balance": str(held), "balance_agrees": balanced,
             "orders_that_do_not_add_up": wrong,
-            "books_agree": balanced and not wrong and sum(contracts.values()) >= locked,
+            "books_agree": balanced and not wrong and sum(contracts.values()) >= locked + kept,
         }
 
 

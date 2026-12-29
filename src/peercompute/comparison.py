@@ -5,11 +5,11 @@ import time
 import unicodedata
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import replace
 from importlib.resources import files
 from math import isfinite
 
-from . import disputes, market, metering, nodes, worldid
+from . import counterparties, disputes, market, metering, nodes, worldid
 from .buyer import BuyerError
 from .compat import Incompatible
 from .evidence import HOUR, pool_report, trade_signals
@@ -21,6 +21,7 @@ from .insights import (
     market_order,
     snapshot,
     volume_bucket,
+    sample,
 )
 from .metered import Tariff
 
@@ -110,12 +111,48 @@ def streaming(info, now):
     data = info.get("streaming")
     if not isinstance(data, dict):
         return {}
-    first, pace, count, until = (data.get(k) for k in ("first_ms_p50", "chars_per_s_p50", "samples_at_least", "sampled_until"))
+    count, until = data.get("samples_at_least"), data.get("sampled_until")
     if type(count) is not int or not 20 <= count <= 10**6 or type(until) is not int or not now - 90_000 <= until <= now + 5:
         return {}
-    return {"first_ms_p50": first if type(first) is int and 0 <= first <= 10**7 else None,
-            "chars_per_s_p50": pace if type(pace) in (int, float) and isfinite(pace) and 0 < pace < 10**7 else None,
+    first, late = (n if type(n) is int and 0 <= n <= 10**7 else None for n in (data.get("first_ms_p50"), data.get("first_ms_p95")))
+
+    def paces(said):
+        half, slow = (n if type(n) in (int, float) and isfinite(n) and 0 < n < 10**7 else None
+                      for n in (said.get("chars_per_s_p50"), said.get("chars_per_s_p5")))
+        return {"chars_per_s_p50": half, "chars_per_s_p5": slow if None not in (half, slow) and slow <= half else None}
+
+    windows = data.get("windows") if isinstance(data.get("windows"), list) else []
+    return {"first_ms_p50": first, "first_ms_p95": late if None not in (first, late) and late >= first else None, **paces(data),
+            "windows": [{"from": w["from"], **paces(w)} for w in windows[:5] if isinstance(w, dict) and type(w.get("from")) is int],
             "samples_at_least": count, "sampled_until": until}
+
+
+WHY_WAIT = ("now", "loading", "seats", "other model", "unknown")
+
+
+def queue(info, now):
+    """What a seller foretells about the start of one more order and what it measured before, or {}. Shape only."""
+    data = info.get("queue")
+
+    def seconds(where, name):
+        n = where.get(name)
+        return n if type(n) in (int, float) and isfinite(n) and 0 <= n <= 86400 else None
+
+    if not isinstance(data, dict) or type(data.get("observed_at")) is not int or not -2 <= now - data["observed_at"] <= 15:
+        return {}
+    usual, latest = seconds(data, "start_typical_s"), seconds(data, "start_within_s")
+    result = {"start_typical_s": usual if None not in (usual, latest) and usual <= latest else None, "start_within_s": latest,
+              "why": data["why"] if data.get("why") in WHY_WAIT else "unknown", "simulated": data.get("simulated") is True,
+              "observed_at": data["observed_at"], "past": None}
+    past = data.get("past")
+    if isinstance(past, dict):
+        count, until = past.get("samples_at_least"), past.get("sampled_until")
+        kept = past.get("in_time_percent")
+        if type(count) is int and 20 <= count <= 10**6 and type(until) is int and now - 90_000 <= until <= now + 5:
+            result["past"] = {**{k: seconds(past, k) for k in ("foreseen_p50", "foreseen_p95", "wait_p50", "wait_p95")},
+                              "in_time_percent": kept if type(kept) is int and 0 <= kept <= 100 else None,
+                              "samples_at_least": count, "sampled_until": until}
+    return result
 
 
 def schedule(info, now):
@@ -155,9 +192,11 @@ class History:
     Orders paid by use count if they were confirmed in steps; those of the earlier rule never did. A rejection of such
     an order is left out once the buyer took it back or `reviewers`, whom this reader trusts, contradict it. However
     many entries there are about an order, it counts once at most.
+
+    Orders of customers who are linked to the seller are marked, and then do not raise its score.
     """
 
-    def __init__(self, chain, block, reviewers=()):
+    def __init__(self, chain, block, reviewers=(), evidence=()):
         self.trades, self.events = defaultdict(list), defaultdict(list)
         self.without_node, self.time = {}, None
         for contract in chain.markets():
@@ -182,10 +221,12 @@ class History:
             self.without_node = {**self.without_node, **{
                 seller: self.without_node.get(seller, []) + [t for t in found if t.key not in with_node]
                 for seller, found in trades.items() if seller not in known}}
+        self.links = counterparties.Links(chain, block, self.time, self.trades, evidence, reviewers)
 
     def of(self, entry):
         """What a listing is judged by. A seller cannot hide a node's history by listing without the node."""
-        return self.trades[entry.node or entry.seller], self.events[entry.node or entry.seller]
+        owner, linked = entry.node or entry.seller, self.links.counted(entry.seller)
+        return [replace(t, linked=True) if t.buyer in linked else t for t in self.trades[owner]], self.events[owner]
 
     def countable(self, entry):
         """Orders whose volume may be shown: those of a node, or those without one. As these never overlap,
@@ -326,9 +367,12 @@ def _row(
         "identity_expires_at": None,
         "signals": [],
         "score": credit["score"],
+        "score_rule": credit["rule"],
         "raw": credit["raw"],
+        "range": [round(n * credit["risk"]["factor"], 1) for n in credit["range"]],
         "performance": credit["performance"],
         "sparse": credit["sparse"],
+        "sample": sample(trades),  # roughly, as the explanation of the score says it
         "missing": credit["missing"],
         "risk": credit["risk"],
         "parts": [round(100 * p, 1) for p in credit["parts"]],
@@ -356,7 +400,7 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, eviden
     """
     block = chain.height()
     anchor = chain.w3.eth.get_block(block)
-    history = History(chain, block, trust.reviewers if trust else ())
+    history = History(chain, block, trust.reviewers if trust else (), evidence)
     now = history.time
     bound = chain.node_market() if chain.deployment.node_market else None
     capacity = Capacity(bound, block, now, files=evidence, trust=trust, reviewed=reviewed)
@@ -416,11 +460,12 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, eviden
             rows[-1]["relay"] = passed_on
         if pace := streaming(info, clock):
             rows[-1]["streaming"] = pace
+        if waits := queue(info, clock):
+            rows[-1]["queue"] = waits
         if shared := seats(info, clock):
             rows[-1]["fleet"] = shared
         if info and (tariff := _by_use(info, chain.deployment)):
-            rows[-1]["metered"] = {k: str(v) if k.endswith("price") else v for k, v in asdict(tariff).items()
-                                   if k != "escrow" and v is not None}
+            rows[-1]["metered"] = tariff.public()
         rows[-1]["pricing"] = market.price_view(e)
         rows[-1]["evidence"] = capacity.view(e.node, rows[-1]["raw"])
         if capacity.flagged[e.seller] - set(capacity.lately.get(e.node, ())):
@@ -455,7 +500,7 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, eviden
         "scope": "node, or seller without one",
         "evidence": capacity.account,
         "without_a_price": sum(e.price is None for e in board),
-        "unpriced": [{"node": e.ref, "model": _label(e.listing.terms.model)} for e in board if e.price is None],
+        "unpriced": [{"node": e.ref, "model": _label(e.listing.terms.model), "pricing": market.price_view(e)} for e in board if e.price is None],
         "rows": sorted(ranked, key=lambda r: r["state"] not in ("available", "unchecked")),
     }
 
@@ -555,7 +600,7 @@ def exact(report):
     for row in report["rows"]:
         clean = {**row, "price": str(row["price"]), "fee": str(row["fee"])}
         if "pricing" in row:
-            clean["pricing"] = {k: str(v) if k in ("now", "base", "floor", "cap") and v is not None else v
+            clean["pricing"] = {k: str(v) if k in market.PRICES and v is not None else v
                                 for k, v in row["pricing"].items()}
         if row["weekly"]:
             clean["weekly"] = {**row["weekly"], "volume": str(row["weekly"]["volume"])}

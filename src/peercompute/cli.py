@@ -14,10 +14,11 @@ from typing import Annotated
 import httpx
 import typer
 import uvicorn
+from eth_utils import is_address, to_checksum_address
 from requests import RequestException
 from web3.exceptions import Web3Exception
 
-from . import adaptive, comparison, compat, devchain, disputes, failover, idle, metering, negotiation, nodes, sampling, selection, upgrade, webui, worldid
+from . import adaptive, comparison, compat, counterparties, devchain, disputes, failover, idle, metering, negotiation, nodes, reconcile, recovery, sampling, selection, settlement, upgrade, usdc, webui, worldid
 from . import review as reviewing
 from . import market as trading
 from .advice import advise, as_text, deadline_view, deadlines, moment, passed
@@ -44,9 +45,11 @@ from .owner import Owner
 from .procs import interrupt_on_termination
 from .protocol import NOT_PROOF, Objection, ProtocolError, new_salt, salted_digest, sign
 from .provider import BodyLimit, ProviderService, admin_app, public_app
+from .rebuild import VISIBLE, Rebuild, look_for, private_texts
 from .relay import Relay
 from .relaynode import cli as relay_cli
 from .store import NewerFormat, Store
+from .wallet import WalletAccount
 from .tape import Tape
 
 LIMITS = (
@@ -127,7 +130,19 @@ def dev_extend(out: Path, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
 def dev_faucet(address: str, amount: int = 5_000_000, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
     """Give an address worthless test money (base units, 6 decimals)."""
     devchain.faucet(rpc, Deployment.load(deployment), address, amount)
-    typer.echo(f"sent {amount} base units of mUSD and 1 test ETH to {address}")
+    typer.echo(f"sent {amount} base units of the simulated USDC and 1 test ETH to {address}")
+
+
+@dev.command("coin")
+def dev_coin(rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
+    """Check the coin and the contracts of the deployment file against the code this program knows. Only reads."""
+    known = Deployment.load(deployment)
+    chain = Chain(rpc, known)
+    pinned = {"escrow": known.escrow, **{c.needed[0]: c.deployment.escrow for c in chain.markets()},
+              **{c.field: c.deployment.escrow for c in chain.by_use()}}  # each of them was checked when it was opened
+    show({"coin": chain.asset.view(), "settlement_contracts": pinned, "real_usdc": "not usable in this version",
+          "public_test_networks": {"enabled": False, "source": usdc.SOURCE, "coins": {
+              name: {"chain_id": a.chain_id, "address": a.address} for name, a in usdc.TESTNETS.items()}}})
 
 
 @dev.command("idle-signals")
@@ -341,6 +356,50 @@ def provider_resume(admin_port: AdminPort = 8701, home: Home = SELLER_HOME):
     _admin("POST", "/resume", admin_port, home)
 
 
+def _compare(side, rpc: str, deployment: Path, home: Path, settled: bool) -> None:
+    """Prints the comparison. Exit code 1 if anything is unknown, so that a script need not read the words."""
+    address = existing_address(home)
+    try:
+        chain = Chain(rpc, Deployment.load(deployment), address and load_or_create_key(home))
+    except (ChainError, *UNREACHABLE) as error:
+        typer.echo(f"error: {_unreadable(error)}\nnothing can be told about payments now; no order is taken for unpaid", err=True)
+        chain = None
+    found = side(home, chain, address)
+    if not settled:
+        found["orders"] = [entry for entry in found["orders"] if entry["found"] != "settled"]
+    typer.echo(_plain_json(found))
+    if found["counts"]["unknown"]:
+        raise typer.Exit(1)
+
+
+Everything = Annotated[bool, typer.Option("--all", help="Name the orders that are settled, too.")]
+
+
+@provider.command("reconcile")
+def provider_reconcile(
+    settle: Annotated[bool, typer.Option("--settle", help="Give back what was paid for orders missing here.")] = False,
+    accept: Annotated[bool, typer.Option("--accept", help="Take new orders although some stay unknown.")] = False,
+    restored: Annotated[bool, typer.Option("--restored", help="Before `provider run`: this folder was put back from a backup.")] = False,
+    everything: Everything = False, admin_port: Annotated[int, typer.Option("--admin-port")] = 8701,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = SELLER_HOME,
+):
+    """Compare every order in this folder with the test chain. Only reads, unless one of the first three is given.
+
+    --settle and --accept are for a running provider. Exit code 1 if anything is unknown."""
+    if settle + accept + restored > 1:
+        raise typer.BadParameter("one of --settle, --accept and --restored at a time")
+    if restored:
+        if not (home / upgrade.DATABASE).exists():
+            raise upgrade.UpgradeError(f"{home} holds no orders of a seller")
+        with upgrade.alone(home):
+            recovery.say_restored(home)
+        typer.echo("noted; the next `provider run` runs nothing that was paid before it, but gives it back")
+        return
+    if settle or accept:
+        return _admin("POST", f"/recovery/{'settle' if settle else 'accept'}", admin_port, home)
+    _compare(reconcile.seller, rpc, deployment, home, everything)
+
+
 # -- buyer ------------------------------------------------------------------------------------------
 def _buyer(rpc: str, deployment: Path, home: Path, key: str = "create", order_id: str | None = None) -> BuyerService:
     """`key`: "create" one if there is none, "require" the one that made the order, or do "without".
@@ -482,7 +541,7 @@ def _deliver(service: BuyerService, purchase, wait: float, *, resume: bool = Fal
 @buyer.command("buy")
 def buyer_buy(
     url: str,
-    max_spend: Annotated[int, typer.Option(help="Spending limit in base units of mUSD.")],
+    max_spend: Annotated[int, typer.Option(help="Spending limit in base units of the simulated USDC.")],
     prompt: Annotated[str, typer.Option(help="Prompt text. Visible in shell history; prefer --prompt-file.")] = "",
     prompt_file: Annotated[Path | None, typer.Option(help="Read the prompt from a file.")] = None,
     max_tokens: int = 256,
@@ -515,7 +574,7 @@ def _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wai
           "max_output_tokens_requested": max_tokens, **costs})
     typer.echo(LIMITS + " The provider can read your prompt.")
     if not yes:
-        typer.confirm(f"Lock {offer.quote.amount} base units of test mUSD?", abort=True)
+        typer.confirm(f"Lock {offer.quote.amount} base units of the simulated USDC?", abort=True)
     agreed = time.monotonic()
     recheck = (lambda: trading.recheck(service, entry, offer, priced)) if entry else None
     guard = (lambda new: failover.guard(service.chain, service.home, text, offer.quote.seller, new, instead_of)) if entry else None
@@ -564,6 +623,24 @@ def _close(action: str):
 buyer.command("confirm", help="Accept the delivery and pay the seller.")(_close("confirm"))
 buyer.command("reject", help="Refuse the delivery: half back to you, half to the seller.")(_close("reject"))
 buyer.command("refund", help="Take the money back after a missed delivery deadline.")(_close("refund"))
+
+
+@buyer.command("reconcile")
+def buyer_reconcile(
+    settle: Annotated[bool, typer.Option("--settle", help="Take back what is paid and overdue, also for orders missing here.")] = False,
+    accept: Annotated[bool, typer.Option("--accept", help="You have read the report: buy again although paid orders are missing here.")] = False,
+    everything: Everything = False, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME,
+):
+    """Compare every order in this folder with the test chain. Only reads, unless --settle or --accept is given.
+
+    Never confirms, rejects or pays anything. Exit code 1 if anything is unknown."""
+    if settle and accept:
+        raise typer.BadParameter("--settle or --accept, one at a time")
+    if settle or accept:
+        chain = _buyer(rpc, deployment, home, "require").chain
+        show(reconcile.accept_buyer(home, chain) if accept else {"taken_back": reconcile.settle_buyer(chain, chain.account.address)})
+        return
+    _compare(reconcile.buyer, rpc, deployment, home, everything)
 
 
 @buyer.command("orders")
@@ -1039,6 +1116,8 @@ def meter_simulate(
     times: Annotated[float, typer.Option(min=0, max=100, help="Output as a multiple of the conservative capacity.")],
     out: Annotated[Path, typer.Option(help="New file for the statements.")],
     hours: Annotated[int, typer.Option(min=1, max=24, help="For how many of the last complete hours.")] = 3,
+    ceiling: Annotated[list[int] | None, typer.Option(min=1, max=10**6, help="Tokens per second of one model of the pool;"
+                                                      " once for each, for hardware with several models.")] = None,
     rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = METER_HOME,
 ):
     """TEST ONLY: make up what a meter would have found for the pool of a node. Nothing is measured."""
@@ -1048,7 +1127,7 @@ def meter_simulate(
     if versions is None:
         raise BuyerError("no such node")
     made = metering.simulate(trading.pool_configs(chain, block), versions[-1].pool, times, hours, chain.block_time(),
-                             chain.deployment.nodes, load_or_create_key(home))
+                             chain.deployment.nodes, load_or_create_key(home), tuple(ceiling or ()))
     with out.open("x", encoding="utf-8", newline="\n") as file:
         file.write(made.model_dump_json())
     typer.echo(metering.SIMULATED)
@@ -1106,7 +1185,7 @@ def market_list(
     files, chain = _evidence(evidence, verifiers), _market(rpc, deployment)
     entries, replaced = trading.read_board(chain)
     checked, block = _checked(chain, verifiers), chain.height()
-    valid, record = _valid(checked), comparison.History(chain, block, _reviewers(verifiers))
+    valid, record = _valid(checked), comparison.History(chain, block, _reviewers(verifiers), files)
     bound = chain.node_market() if chain.deployment.node_market else None
     capacity = comparison.Capacity(bound, block, record.time, files=files,
                                    trust=worldid.Trust.load(verifiers) if verifiers else None)
@@ -1127,6 +1206,7 @@ def market_list(
         "not_taking_orders": [{"listing": e.ref, "now": state} for e, state in zip(found, now, strict=True)
                               if state not in (None, "available")],
         "without_a_price": [e.ref for e in entries if e.state == "active" and e.price is None],
+        "why_no_price": {e.ref: trading.price_view(e)["status"] for e in entries if e.state == "active" and e.price is None},
         "ignored": {**ignored, "replaced_revisions": replaced},
         "evidence": capacity.account,
         "ordering": ORDERING,
@@ -1194,10 +1274,28 @@ def market_object(
                          text=salted_digest(salt, text), issuedAt=now)
         write_private(home / "objections" / f"{said.text}.json", json.dumps({"about": what, "salt": salt, "text": text}))
         made.append(metering.SignedObjection(objection=said, signature=sign(said, chain.deployment.market, account)))
+    independence = tuple(i for f in files for i in f.independence)
     _write_new(out, metering.Evidence(
-        version=2, hours=tuple(h for f in files for h in f.hours), corrections=tuple(c for f in files for c in f.corrections),
+        version=3 if independence else 2, independence=independence, hours=tuple(h for f in files for h in f.hours), corrections=tuple(c for f in files for c in f.corrections),
         objections=(*(o for f in files for o in f.objections), *made)))
     typer.echo(f"{len(made)} objections. Your text and its salt stay in {home / 'objections'}")
+
+
+@market.command("independent")
+def market_independent(
+    seller: str, customer: str, out: Annotated[Path, typer.Option(help="New file for buyers who trust you as a reviewer.")],
+    evidence: Annotated[Path | None, typer.Option(help="Take over everything from this file.")] = None,
+    take_back: Annotated[bool, typer.Option("--take-back", help="Say that they are not independent after all.")] = False,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = Path(".peercompute/reviewer"),
+):
+    """As a reviewer: a customer is independent of a seller although the chain shows business the other way round.
+
+    Its orders then raise the score again, for readers who trust your address. The link and all statements stay visible."""
+    if not all(is_address(a) for a in (seller, customer)):
+        raise typer.BadParameter("name two addresses")
+    _write_new(out, counterparties.state(_market(rpc, deployment), load_or_create_key(home), to_checksum_address(seller),
+                                         to_checksum_address(customer), not take_back, evidence and metering.Evidence.load(evidence)))
+    typer.echo("signed; nothing was removed")
 
 
 def _trust_view(entry, checked: dict, record: comparison.History, known: dict,
@@ -1230,7 +1328,7 @@ def _asker(chain: MarketChain, home: Path = BUYER_HOME) -> BuyerService:
 @market.command("compare")
 def market_compare(
     model: str = "",
-    max_price: Annotated[int | None, typer.Option(min=0, help="Base units of test mUSD.")] = None,
+    max_price: Annotated[int | None, typer.Option(min=0, help="Base units of the simulated USDC.")] = None,
     probe: Annotated[bool, typer.Option("--probe", help="Ask listed local providers for current load.")] = False,
     demo: Annotated[bool, typer.Option("--demo", help="Use only synthetic examples without a chain.")] = False,
     html: Annotated[Path | None, typer.Option(help="Save a new, offline .html file.")] = None,
@@ -1306,7 +1404,7 @@ def market_preview(listing: str, rpc: Rpc = RPC, deployment: Deployed = DEPLOYME
 def market_negotiate(
     listing: Annotated[str, typer.Argument(help="SELLER/NAME as shown by `market list`.")],
     revision: Annotated[int, typer.Option(help="The revision you looked at.")],
-    max_spend: Annotated[int, typer.Option(help="Never bid more than this. The seller learns your bids, not this limit.")],
+    max_spend: Annotated[int, typer.Option(help="Never bid more than this. The seller learns your bids; the last one may reach this limit.")],
     start: Annotated[int | None, typer.Option(min=1, help="First bid; without it, 90% of the price of the hour.")] = None,
     rounds: Annotated[int, typer.Option(min=1, max=negotiation.ROUNDS)] = negotiation.ROUNDS,
     rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME,
@@ -1331,7 +1429,7 @@ def market_negotiate(
 def market_buy(
     listing: Annotated[str, typer.Argument(help="SELLER/NAME as shown by `market list`.")],
     revision: Annotated[int, typer.Option(help="The revision you looked at. Any later change is refused.")],
-    max_spend: Annotated[int, typer.Option(help="Spending limit in base units of mUSD, fee included.")],
+    max_spend: Annotated[int, typer.Option(help="Spending limit in base units of the simulated USDC, fee included.")],
     prompt: Annotated[str, typer.Option(help="Prompt text. Visible in shell history; prefer --prompt-file.")] = "",
     prompt_file: Annotated[Path | None, typer.Option(help="Read the prompt from a file.")] = None,
     max_tokens: int = 256,
@@ -1449,10 +1547,17 @@ def market_hall(
     port: PagePort = 8811, verifiers: Verifiers = None, evidence: EvidenceFiles = None,
     simulate_segments: Annotated[bool, typer.Option("--simulate-segments", help=(
         "SIMULATED: listings are passed on between two network segments inside this program, which the page can cut apart."))] = False,
+    simulated_wallet: Annotated[bool, typer.Option("--wallet/--no-wallet", help=(
+        "SIMULATED: a program of its own holds the test key and asks before every payment. Without it this program signs by itself."))] = True,
     rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME,
 ):
     """Open the buyer's trading hall (in Chinese) in a browser on this computer: compare, pay, accept or reject."""
-    files, chain = _evidence(evidence, verifiers), _market(rpc, deployment, home, key=True)
+    files, held = _evidence(evidence, verifiers), None
+    if simulated_wallet:
+        held = WalletAccount.open(home, rpc, deployment)
+        chain = Chain(rpc, Deployment.load(deployment), held).market()
+    else:
+        chain = _market(rpc, deployment, home, key=True)
     relay = Relay(home, [c for c in (chain.deployment.market, chain.deployment.node_market) if c]) if simulate_segments else None
     hall = Hall(chain, home, trust=worldid.Trust.load(verifiers) if verifiers else None, evidence=files, relay=relay,
                 client=httpx.Client(timeout=30, follow_redirects=False, trust_env=False))
@@ -1460,11 +1565,13 @@ def market_hall(
         _open_page(hall_app(hall), port, "买家交易大厅（仅本机）")
     finally:
         hall.close()
+        if held:
+            held.close()
 
 
 @market.command("api")
 def market_api(
-    max_spend: Annotated[int, typer.Option(min=1, help="Most that one request may cost, in base units of mUSD.")],
+    max_spend: Annotated[int, typer.Option(min=1, help="Most that one request may cost, in base units of the simulated USDC.")],
     budget: Annotated[int, typer.Option(min=1, help="Most that all requests of this folder may cost together, earlier ones included.")],
     port: PagePort = 8813, verifiers: Verifiers = None, evidence: EvidenceFiles = None,
     rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME,
@@ -1516,6 +1623,27 @@ def market_fees(rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
         raise typer.Exit(1)
 
 
+@market.command("rebuild")
+def market_rebuild(
+    details: Annotated[Path | None, typer.Option(help="Also write every order and every entry of a dispute to this file. Not for passing on.")] = None,
+    private: Annotated[list[Path] | None, typer.Option(
+        help="Folder of a buyer or seller: search the whole chain for the questions, answers and statements kept there. Repeatable.")] = None,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT,
+):
+    """Orders, disputes, volume and fees, rebuilt from the chain alone and checked block by block. Only reads. The weekly
+    figures leave out what is too small to share. Exit code 1 if events are missing or a private text was found."""
+    chain = _market(rpc, deployment)
+    found = Rebuild(chain).result()
+    said = {k: v for k, v in found.items() if k not in ("orders", "entries")} | {"visible_on_the_chain_anyway": VISIBLE}
+    if details:
+        write_private(details, _plain_json(found))
+    if private:
+        said["private_texts"] = look_for(chain, [t for home in private for t in private_texts(home)])
+    typer.echo(_plain_json(said))
+    if private and said["private_texts"]["found"]:
+        raise typer.Exit(1)
+
+
 @market.command("ledger")
 def market_ledger(
     order: Annotated[str | None, typer.Option(help="Only this order.")] = None,
@@ -1527,6 +1655,29 @@ def market_ledger(
     typer.echo(_plain_json(view))
     if not view["books_agree"]:
         raise typer.Exit(1)
+
+
+@market.command("settlement")
+def market_settlement(rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
+    """Every order in every contract against the simulated coins that really moved. Only reads. Exit code 1 if something
+    does not add up."""
+    view = settlement.check(_market(rpc, deployment))
+    typer.echo(_plain_json(view))
+    if not view["agrees"]:
+        raise typer.Exit(1)
+
+
+@market.command("collect")
+def market_collect(
+    account: Annotated[str | None, typer.Option(help="For this address instead of your own. The money always goes to its owner.")] = None,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME,
+):
+    """Have payments sent that failed when an order ended, for example because the coin was paused. Costs only gas."""
+    from web3 import Web3
+
+    if account and not Web3.is_address(account):
+        raise BuyerError("that is no address")
+    show({"collected": settlement.collect(_market(rpc, deployment, home, key=True), account and Web3.to_checksum_address(account))})
 
 
 # -- appeals ----------------------------------------------------------------------------------------

@@ -165,21 +165,25 @@ contract MarketTest {
         _assert(3_200, 1_683, 17, 4_900);
     }
 
-    /// If any of the payments fails, the order stays as it was and can be settled later.
-    function testPaymentThatFailsLeavesTheOrderOpen() public {
-        bytes32 id = _delivered(1_001);
-        address[3] memory parties = [MAINTENANCE, seller, BUYER];
+    /// A payment that fails is kept for its owner. The others get theirs, and the order is over.
+    function testPaymentThatFailsIsKeptForItsOwner() public {
+        address[3] memory parties = [BUYER, seller, MAINTENANCE];
+        uint256[3] memory due = [uint256(501), 495, 5];
         for (uint256 i; i < 3; i++) {
+            bytes32 id = _delivered(1_001);
+            uint256[3] memory had;
+            for (uint256 k; k < 3; k++) had[k] = usd.balanceOf(parties[k]);
             usd.refuse(parties[i]);
-            vm.prank(BUYER);
-            vm.expectRevert();
-            market.reject(id);
-            _assert(0, 0, 0, 1_001);
-            require(market.getOrder(id).state == Escrow.State.Delivered, "still open");
+            _reject(id);
+            require(market.getOrder(id).state == Escrow.State.Rejected, "over");
+            for (uint256 k; k < 3; k++) {
+                require(usd.balanceOf(parties[k]) - had[k] == (k == i ? 0 : due[k]), "paid");
+                require(market.owed(parties[k]) == (k == i ? due[k] : 0), "kept");
+            }
+            usd.refuse(address(0));
+            require(market.withdraw(parties[i]) == due[i] && usd.balanceOf(parties[i]) == had[i] + due[i], "collected");
         }
-        usd.refuse(address(0));
-        _confirm(id);
-        _assert(0, 991, 10, 1_001);
+        require(market.totalOwed() == 0 && usd.balanceOf(address(market)) == 0, "nothing left");
     }
 
     function testMaintenanceAddressIsRequired() public {

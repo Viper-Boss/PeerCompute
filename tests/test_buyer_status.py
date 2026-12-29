@@ -5,6 +5,7 @@
 
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -195,7 +196,7 @@ def test_chain_unreachable(world, ask):
     before = everything(world, purchase.order_id)
     view = ask(purchase.order_id, rpc="http://someone:pass-word@127.0.0.1:9/access-key-77")
     assert not view["verified"] and view["state"] is None and view["amount"] == PRICE
-    assert "cannot be verified: cannot reach test chain at 127.0.0.1:9" == view["meaning"]
+    assert re.fullmatch(r"cannot be verified: cannot reach test chain at 127\.0\.0\.1:9 \(ConnectionError \[(Errno|WinError) \d+\]\)", view["meaning"])
     assert view["next_steps"] == [] and view["deadlines"] == {}
     assert "do not assume that it was paid, delivered or refunded" in view["notes"]
     assert not any(secret in json.dumps(view) for secret in ("pass-word", "access-key-77", "someone"))

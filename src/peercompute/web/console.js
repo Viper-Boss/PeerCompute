@@ -8,16 +8,22 @@ const REASONS = {"no fresh signal": "没有新的电脑状态信号", "owner is 
   "the owner has not allowed it, or changed the configuration since": "你还没有授权，或授权后改过设置"};
 const METERED = {quoted: ["已报价，未付款", ""], running: ["正在回答", "green"], done: ["已写完，待结算", "green"], failed: ["处理失败，退款中", "red"],
   cancelled: ["已取消", ""], expired: ["已过期，未付款", ""], refunded: ["已全额退款", ""], closed: ["已结清", ""]};
-let version = null, shown = null, timer = null, working = false;
+let version = null, shown = null, known = null, held = null, timer = null, working = false;
 
 async function refresh(forms) {
   clearTimeout(timer);
   try {
+    ghosts($("live"));
     const {status, owner} = await api("state");
+    recovered($("live"));
     $("who").textContent = "余额 " + usd(status.balance) + " · 卖家地址 " + brief(status.seller);
     showLive(status, owner);
     working = [status.metered, status.staged].some(k => k && k.orders.some(x => x.state === "running"));
     showListings(owner);
+    const rejected = owner.income && owner.income.earned.rejected;
+    const open = rejected === null ? null : owner.income.waiting.orders + "/" + owner.income.working.orders;
+    // A new rejection can be answered at once. The other orders wait while one of them is being read.
+    if (rejected !== null && (rejected !== known || open !== held && !shownCase)) { known = rejected; held = open; loadCases(); }
     if (forms || shown === null) {
       version = shown = owner.version;
       showPrice(owner);
@@ -26,23 +32,35 @@ async function refresh(forms) {
       shown = owner.version;
       toast("设置在别处改过。保存前请先刷新页面。", true);
     }
+  } catch (error) {
+    failed($("live"), error, () => refresh());
   } finally {
-    timer = setTimeout(() => refresh().catch(e => toast(e.message, true)), working ? 1200 : 4000);
+    timer = setTimeout(() => refresh(), working ? 1200 : 4000);
   }
 }
 const send = (path, body) => api(path, body || {});
 
 let liveText = "";
 function showLive(s, o) {
-  const text = JSON.stringify([s.paused, s.quotes, s.capacity, s.fleet && {...s.fleet, as_of: Math.floor(s.fleet.as_of / 20)}, s.idle && [s.idle.open, s.idle.reasons], s.price.price, s.speed, s.announced && s.announced.listings.map(x => ({...x, at: Math.floor(x.at / 10), valid_for_s: 0})), s.metered, s.staged, o.orders.map(x => ({...x, until: null}))]);
+  const text = JSON.stringify([s.paused, s.quotes, s.recovery, s.capacity, s.fleet && {...s.fleet, as_of: Math.floor(s.fleet.as_of / 20)}, s.idle && [s.idle.open, s.idle.reasons], s.price.price, s.price.source, s.price.status, s.speed, s.queue, s.announced && s.announced.listings.map(x => ({...x, at: Math.floor(x.at / 10), valid_for_s: 0})), s.metered, s.staged, o.income && {...o.income, block: 0, as_of: 0}, o.idle, o.orders.map(x => ({...x, until: null}))]);
   if (text === liveText) return;
   liveText = text;
+  redraw($("live"), () => showState(s, o));
+  redraw($("income"), () => showIncome(s, o));
+}
+function idleLine(s, i) {
+  if (!i) return "只能手动接单";
+  if (!i.enabled) return "关闭，手动接单";
+  if (!i.allowed) return "开启，还没有授权";
+  return s.idle && s.idle.open ? "条件满足，正在自动接单" : "已授权，条件还不满足";
+}
+function showState(s, o) {
   const root = $("live"), c = s.capacity;
   root.replaceChildren();
   const box = el("div", "panel stack", null, root), top = el("div", "row spread", null, box), left = el("div", "row", null, top);
   el("h2", "", "接单状态", left);
   const alone = s.quotes.open && s.fleet && !s.fleet.confirmed, open = s.quotes.open && !alone;
-  left.append(pill(open ? "正在接单" : alone ? "断网，暂不接新单" : {paused: "已暂停", resuming: "正在恢复", full: "订单已满"}[s.quotes.reason] || "未接单", open ? "green" : "amber"));
+  left.append(pill(open ? "正在接单" : alone ? "断网，暂不接新单" : {paused: "已暂停", resuming: "正在恢复", checking: "对账中，暂不接新单", full: "订单已满"}[s.quotes.reason] || "未接单", open ? "green" : "amber"));
   const buttons = el("div", "row", null, top);
   if (s.quotes.open || s.idle) button(buttons, "暂停接单", "danger", async () => {
     if (!await ask({title: "暂停接单", lines: [["在途订单", o.orders.filter(x => x.state !== "quoted").length + " 单"]], yes: "确认暂停", danger: true,
@@ -53,28 +71,40 @@ function showLive(s, o) {
     const said = await send("resume");
     await refresh(); toast(said.paused ? "已允许恢复。闲时条件满足后会自动开放。" : "已恢复接单。");
   });
+  const kept = s.recovery ? Object.values(s.recovery.waiting) : [], missing = kept.filter(why => why === "not_here").length;
+  if (s.recovery && !s.recovery.checked) note(box, "还没有和测试链核对完本机记录，核对后才接新单。旧单不受影响。", "amber");
+  else if (kept.length) {
+    note(box, (missing ? "链上有 " + missing + " 笔已付款的订单在本机没有记录，可能恢复了旧备份。" : "有 " + kept.length + " 笔已付款的订单在当前测试链上查不到。") + "处理前不接新单，旧单照常结算。", "amber");
+    if (missing) button(el("div", "row", null, box), "全额退回并继续", "do", async () => {
+      if (!await ask({title: "退回没有记录的订单", lines: [["订单", missing + " 笔"]], yes: "确认退回", warn: "款项全部退给买家，回答不会重做。", agree: "没有别的程序正在用同一把密钥处理这些订单。"})) return;
+      await send("recover"); await refresh(); toast("已退回。");
+    });
+  }
   if (s.idle && !s.idle.open) note(box, "闲时出售暂未开放：" + s.idle.reasons.map(r => REASONS[r] || "条件不满足").join("、") + "。", "amber");
-  const tiles = el("div", "tiles", null, box);
-  for (const [name, value, hint] of [
+  tiles(box, [
     ["推理名额", c.inference.used + " / " + c.inference.limit, "运行中 / 上限"],
     ["已预留", String(c.inference.reserved), "为即将付款的买家保留"],
     ["空闲名额", String(c.inference.free), open ? "现在可以开工" : "暂未接单"],
-    ["当前售价", s.price.price ? money(s.price.price) : "暂无", "mUSD／次"]]) {
-    const t = el("div", "panel tile", null, tiles);
-    el("small", "dim", name, t); el("div", "big num", value, t); el("small", "dim", hint, t);
-  }
+    ["当前售价", s.price.price ? money(s.price.price) : "暂无", s.price.price ? COIN + "／次" + (s.price.source === "fallback" ? "，备用价：" + (NO_MARKET[s.price.status] || "行情不可用") : "") : NO_MARKET[s.price.status] || COIN + "／次"]]);
+  const seats = c.inference, orders = c.open_orders;
+  gauge(box, {label: "负载 " + (seats.limit ? Math.round((seats.used + seats.reserved) * 100 / seats.limit) : 0) + "%", max: seats.limit,
+    parts: [[Math.min(seats.used, seats.limit), "teal", "推理 " + seats.used], [seats.reserved, "amber", "预留 " + seats.reserved]], rest: "空闲 " + seats.free});
+  const more = el("a", "", "调整", null), idle = el("span", "", idleLine(s, o.idle) + " · ");
+  more.href = "#idle";
+  idle.append(more);
+  pairs(box, [["未结订单", orders.used + " / 最多 " + orders.limit + " 单"], ["闲时出售", idle]]);
   if (s.announced) {
-    const a = s.announced, p = s.speed, made = timed(p.simulated), count = p.answers ? (p.simulated ? "模拟后端，" : "") + "近一天 " + p.answers + " 次的中位数" : null;
+    const a = s.announced, p = s.speed, made = timed(p.simulated), count = p.answers ? (p.simulated ? "模拟后端，" : "") + "近一天 " + p.answers + " 次" + (p.answers < 20 ? "，满 20 次才有 P95" : "") : null;
     el("h3", "", "买家看到的挂牌声明", box);
     if (!a.offered) note(box, a.why === "direct" ? "直连不经过市场，没有挂牌。" : "没有开启 publish_load，所以不公开空位。买家仍可直接询问和下单。");
     else if (!a.listings.length) note(box, "现在没有有效挂牌。");
     else table(box, [{name: "挂牌"}, {name: "来源"}, {name: "更新时间"}, {name: "空位", right: true}, {name: "排队估时", right: true}], a.listings.map(x => [x.name,
       x.withdrawn ? "已撤下，正在告知买家" : "测试链第 " + x.revision + " 版，本机签名", since(x.at), x.withdrawn ? "—" : x.confirmed ? x.free + " / " + x.seats : pill("无法确认", "amber"),
       x.withdrawn ? "—" : wait(x.free, x.free_within_s) || "未知"]));
-    pairs(box, [["首字延迟", figure(p.first_ms_p50 == null ? null : quick(p.first_ms_p50), made, count)],
-      ["吞吐量", figure(p.chars_per_s_p50 == null ? null : p.chars_per_s_p50 + " 字符/秒", made, count)],
+    pairs(box, [["首字延迟", figure(firstChar(p), made, count)], ["吞吐量", figure(flowOf(p), made, count)],
       ["是否告诉买家", p.published ? "是，按整点汇总" : "否，满 20 次并过整点后才公开"]]);
   }
+  if (s.queue) showQueue(box, s.queue);
   if (s.fleet) {
     const f = s.fleet, whole = f.answering === f.machines, bar = el("div", "row spread", null, box);
     el("h3", "", "跨机容量", bar);
@@ -86,10 +116,32 @@ function showLive(s, o) {
     pairs(box, seatLines(f));
     if (!f.confirmed) note(box, "联系不到超过半数的机器，不能确认空位，所以拒接新单。已占好位的订单照常完成。", "amber");
   }
+}
+// Three figures that are never added up: what arrived, what waits for the buyer, and what is still being worked on.
+function showIncome(s, o) {
+  const root = $("income"), i = o.income;
+  root.replaceChildren();
+  const box = el("div", "panel stack", null, root), top = el("div", "row spread", null, box);
+  el("h2", "", "收益与待结算", top);
+  el("span", "small dim", i ? "按测试链记录统计，截至 " + moment(i.as_of) : "", top);
+  if (!i) note(box, "暂时读不到测试链上的收益记录。订单不受影响，会自动重试。", "amber").setAttribute("role", "status");
+  else {
+    tiles(box, [
+      ["已到账（净得）", money(i.earned.net), COIN + "，已扣维护费 " + money(i.earned.fee)],
+      ["近 24 小时到账", money(i.earned.last_day), COIN],
+      ["待结算", money(i.waiting.net), COIN + "，" + i.waiting.orders + " 单等买家决定" + (i.waiting.claim_from ? "；最早 " + moment(i.waiting.claim_from) + " 后可自行收款" : "")],
+      ["处理中，最多可得", money(i.working.at_most), COIN + "，" + i.working.orders + " 单"]]);
+    const e = i.earned, line = el("p", "small dim", "已验收 " + e.orders + " 单 · 被拒收 " + e.rejected + " 单 · 已退款 " + e.refunded + " 单。待结算和处理中都不是收入：买家仍可能拒收，没交付会全额退款。", box);
+    if (BigInt(e.kept)) {
+      note(box, "有 " + usd(e.kept) + " 没能转给你（可能当时币被暂停，或账户被冻结），没有算进已到账。款项由合约替你留着，只能转到你的地址。", "amber");
+      button(el("div", "row", null, box), "领取待领款项", "do", async () => { await send("collect", {}); toast("已领取。"); await refresh(); }).id = "collect";
+    }
+    if (e.rejected) { const go = el("a", "", "去看拒收与申诉", null); go.href = "#cases"; line.append(" ", go); }
+  }
   if (s.staged) {
     el("h3", "", "按量订单", box);
     const m = s.staged.offered;
-    note(box, m ? "每千字符 输入 " + money(m.input_price) + "，输出 " + money(m.output_price) + " mUSD。买家边收边确认，未确认的内容最多 " + m.step + " 字符；等 " + m.patience + " 秒没有确认就停止写。" : "已停止按量接单，未结订单继续处理。");
+    note(box, m ? "每千字符 输入 " + money(m.input_price) + "，输出 " + money(m.output_price) + " " + COIN + "。买家边收边确认，未确认的内容最多 " + m.step + " 字符；等 " + m.patience + " 秒没有确认就停止写。" : "已停止按量接单，未结订单继续处理。");
     if (s.staged.orders.length) table(box, [{name: "订单"}, {name: "状态"}, {name: "买家"}, {name: "输出 / 上限", right: true}, {name: "买家已确认", right: true}, {name: "已保住", right: true}, {name: "争议最多少收", right: true}, {name: "字符/秒", right: true}, {name: "已用 / 最高", right: true}],
       s.staged.orders.map(x => [brief(x.order), pill(...(METERED[x.state] || ["未知", ""])), x.buyer + "…", x.output_units + " / " + x.max_output, x.confirmed_units, money(x.secured), money(x.at_risk),
         x.chars_per_s ?? "—", money(x.charge) + " / " + money(x.cap)]));
@@ -97,7 +149,7 @@ function showLive(s, o) {
   if (s.metered && (!s.staged || s.metered.orders.length)) {
     el("h3", "", s.staged ? "按量订单（旧规则）" : "按量订单", box);
     const m = s.metered.offered;
-    note(box, m ? "每千字符 输入 " + money(m.input_price) + "，输出 " + money(m.output_price) + " mUSD。以字符计数，不超过买家锁定的最高支出。" + (s.staged ? "只用于不能分段确认的旧版买家，拒收时最多少收一半。" : "") : "已停止按量接单，未结订单继续处理。");
+    note(box, m ? "每千字符 输入 " + money(m.input_price) + "，输出 " + money(m.output_price) + " " + COIN + "。以字符计数，不超过买家锁定的最高支出。" + (s.staged ? "只用于不能分段确认的旧版买家，拒收时最多少收一半。" : "") : "已停止按量接单，未结订单继续处理。");
     if (s.metered.orders.length) table(box, [{name: "订单"}, {name: "状态"}, {name: "买家"}, {name: "输出 / 上限", right: true}, {name: "首字延迟", right: true}, {name: "字符/秒", right: true}, {name: "已用 / 最高", right: true}, {name: "维护费", right: true}],
       s.metered.orders.map(x => [brief(x.order), pill(...(METERED[x.state] || ["未知", ""])), x.buyer + "…", x.output_units + " / " + x.max_output,
         quick(x.first_ms), x.chars_per_s ?? "—", money(x.charge) + " / " + money(x.cap), money(x.fee)]));
@@ -105,7 +157,18 @@ function showLive(s, o) {
   el("h3", "", s.metered || s.staged ? "固定价在途订单" : "在途订单", box);
   if (o.orders.length) table(box, [{name: "订单"}, {name: "状态"}, {name: "买家"}, {name: "金额", right: true}, {name: "维护费", right: true}, {name: "预计净得", right: true}, {name: "截止时间"}],
     o.orders.map(x => [brief(x.order), pill(...(ORDER[x.state] || ["未知", ""])), x.buyer + "…", money(x.amount), money(x.fee), money(x.net), x.until ? moment(x.until) : "—"]));
-  else note(box, "没有在途订单。");
+  else el("p", "empty", o.listings && !o.listings.some(l => l.state === "active") ? "没有在途订单。现在没有有效挂牌，买家看不到你。" : "没有在途订单。有买家付款后会出现在这里。", box);
+}
+
+function showQueue(box, q) {
+  const c = q.card, p = q.past, made = timed(q.simulated);
+  el("h3", "", c ? "一张显卡，多个模型" : "开工预测", box);
+  if (c) table(box, [{name: "模型"}, {name: "状态"}, {name: "显存", right: true}, {name: "运行中", right: true}, {name: "已预留", right: true}], c.models.map(m => [
+    m.name + (m.own ? "（本程序）" : ""), pill(m.loading_s ? "装载中，还需 " + m.loading_s + " 秒" : m.running ? "运行中" : "已装载", m.loading_s ? "amber" : "green"),
+    m.gb + " GB", m.running, m.reserved]));
+  pairs(box, [...(c ? [["可用显存", figure(c.usable_gb + " / " + c.memory_gb + " GB", ["simulated"])], ["共用名额", String(c.seats)]] : []),
+    ["现在来一单", figure(startLine(q.now), ["simulated"].slice(q.simulated ? 0 : 1), "预测，不是排位")],
+    ["近一天等待", p ? figure(waitsLine(p, q.simulated), made, p.answers + " 次" + (p.answers < 20 ? "，满 20 次才有 P95" : "") + (c ? "，其中 " + p.switches_percent + "% 等过装载" : "")) : figure(null, [], "本次启动后还没有订单")]]);
 }
 
 function field(parent, name, value, hint) {
@@ -136,27 +199,30 @@ function showPrice(o) {
   const grid = el("div", "fields", null, box);
   let read;
   if (!p) {
-    const price = field(grid, "固定价（mUSD／次）", money(o.price));
+    const price = field(grid, "固定价（" + COIN + "／次）", money(o.price));
     read = () => { const n = coins(price, "价格"); return [{price: n, pricing: null}, [["新价格", usd(n)], ["原价格", usd(o.price)]]]; };
   } else {
     const label = el("label", "", "基准", grid), mode = el("select", "", null, label);
-    for (const [value, text] of [["market", "跟随市场成交"], ["anchor", "我的锚价"]]) { const x = el("option", "", text, mode); x.value = value; }
-    mode.value = p.mode;
-    const anchor = field(grid, "锚价（mUSD）", p.anchor && money(p.anchor), "仅锚价模式需要");
-    const floor = field(grid, "底价（mUSD）", money(p.floor)), cap = field(grid, "封顶（mUSD）", money(p.cap));
+    for (const [value, text] of [["guarded", "跟随市价，加强保护（推荐）"], ["market", "跟随市价，原规则"], ["anchor", "我的价格，上下浮动"]]) { const x = el("option", "", text, mode); x.value = value; }
+    mode.value = p.guarded ? "guarded" : p.mode;
+    const anchor = field(grid, "锚价（" + COIN + "）", p.anchor && money(p.anchor), "仅“我的价格”方式需要");
+    const spare = field(grid, "备用价（" + COIN + "，可不填）", p.fallback && money(p.fallback), "仅加强保护方式可用。行情不足时按此价卖，不填则暂停");
+    const floor = field(grid, "底价（" + COIN + "）", money(p.floor)), cap = field(grid, "封顶（" + COIN + "）", money(p.cap));
     const up = field(grid, "最多上浮（%）", p.up_bps / 100), down = field(grid, "最多下浮（%）", p.down_bps / 100);
     const cut = field(grid, "自动让价上限（%）", p.negotiate_bps / 100);
-    const sync = () => { anchor.disabled = mode.value !== "anchor"; };
+    const sync = () => { anchor.disabled = mode.value !== "anchor"; spare.disabled = mode.value !== "guarded"; };
     mode.addEventListener("change", sync);
     sync();
     read = () => {
-      const said = {mode: mode.value, anchor: mode.value === "anchor" ? coins(anchor, "锚价") : null, floor: coins(floor, "底价"), cap: coins(cap, "封顶"),
+      const strict = mode.value === "guarded", said = {mode: mode.value === "anchor" ? "anchor" : "market", guarded: strict,
+        fallback: strict && spare.value.trim() ? coins(spare, "备用价") : null, anchor: mode.value === "anchor" ? coins(anchor, "锚价") : null, floor: coins(floor, "底价"), cap: coins(cap, "封顶"),
         up_bps: percent(up, "上浮"), down_bps: percent(down, "下浮"), negotiate_bps: percent(cut, "让价")};
       if (BigInt(said.floor) > BigInt(said.cap)) throw new Error("底价不能高于封顶。");
-      return [{price: null, pricing: said}, [["锚价", said.anchor && usd(said.anchor)], ["底价", usd(said.floor)], ["封顶", usd(said.cap)],
+      if (said.fallback && (BigInt(said.fallback) < BigInt(said.floor) || BigInt(said.fallback) > BigInt(said.cap))) throw new Error("备用价须在底价和封顶之间。");
+      return [{price: null, pricing: said}, [["方式", mode.selectedOptions[0].textContent], ["锚价", said.anchor && usd(said.anchor)], ["备用价", !strict ? null : said.fallback ? usd(said.fallback) : "不设，行情不足时暂停接单"], ["底价", usd(said.floor)], ["封顶", usd(said.cap)],
         ["浮动", "+" + up.value + "% ／ −" + down.value + "%"], ["自动让价", cut.value + "%"]]];
     };
-    el("p", "dim small", "自动让价上限不会公开。底价、封顶和浮动幅度会写进挂牌。", box);
+    el("p", "dim small", "自动让价上限不会公开。底价、封顶、备用价和浮动幅度会写进挂牌。成交过的订单不受改价影响。", box);
   }
   button(box, "核对并保存价格", "do", async () => {
     const [body, lines] = read();
@@ -223,30 +289,4 @@ function showListings(o) {
   const row = el("div", "row", null, box), name = field(row, "新挂牌名称（小写字母、数字、连字符）", "", "例如 chat");
   button(row, "挂牌 24 小时", "do", () => { if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(name.value)) throw new Error("名称格式不对。"); return renew(name.value); });
 }
-async function loadCases() {
-  const found = await api("cases"), root = $("cases");
-  root.replaceChildren();
-  const box = el("div", "panel stack", null, root), top = el("div", "row spread", null, box);
-  el("h2", "", "被拒收的订单与申诉（演练）", top);
-  button(top, "刷新", "plain", loadCases);
-  if (!found.orders) { note(box, "这条测试链没有争议登记合约，不能登记申诉。"); return; }
-  note(box, "申诉只公开订单号和摘要，正文留在本机。它不会改变已分配的款项。单方面申诉不影响评分；按量订单的拒收被买家更正，或被评分方信任的复核方否定后，不再计入评分。");
-  if (!found.orders.length) { note(box, "没有被拒收的订单。"); return; }
-  const enter = async (o, entry, words) => {
-    const said = await ask({...words, lines: [["订单号", brief(o.order)], ["金额", usd(o.amount)], ["款项", "不变"]]});
-    if (!said) return;
-    const done = await send("appeal", {order: o.order, entry, text: said.text, with_answer: said.extra, agreed: true});
-    await loadCases();
-    toast(done.already ? "之前已经登记过，没有重复登记。" : "已登记。正文只保存在本机。");
-  };
-  table(box, [{name: "订单"}, {name: "金额", right: true}, {name: "状态"}, {name: "登记"}, {name: "操作"}], found.orders.map(o => {
-    const row = el("span", "row"), has = kind => o.entries.some(e => e.entry === kind);
-    if (o.status === "no appeal") button(row, "申诉", "plain", () => enter(o, "appeal", {title: "对拒收提出申诉", write: "申诉理由（只留在本机）", yes: "登记申诉", agree: "公开这次申诉的摘要。",
-      extra: "把交付的结果一起存进本机文件，便于以后交给复核方", warn: "每单只能申诉一次。申诉不会退回款项，也不判定谁有错。"}));
-    else if (has("appeal") && !has("appeal-withdrawal")) button(row, "撤回申诉", "danger", () => enter(o, "appeal-withdrawal", {title: "撤回申诉", write: "撤回原因（只留在本机）", yes: "确认撤回", danger: true,
-      agree: "撤回后不能再次申诉。"}));
-    return [brief(o.order) + (o.by_use ? " · 按量，已确认 " + o.by_use.confirmed + " / 上报 " + o.by_use.reported + " 字符" : ""), money(o.amount), pill(...STATUS[o.status]), o.entries.map(e => ENTRIES[e.entry]).join("、") || "—", row];
-  }));
-  if (found.total > found.orders.length) el("p", "dim small", "只显示最近 " + found.orders.length + " 单，共 " + found.total + " 单。", box);
-}
-refresh(true).then(loadCases).catch(e => toast(e.message, true));
+refresh(true).then(() => { if (known === null) return loadCases(); });

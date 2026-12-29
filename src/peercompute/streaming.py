@@ -65,6 +65,7 @@ MARGIN = 10  # seconds kept free for the delivery transaction
 START_TIME = 30  # seconds the slot is kept after the last moment to pay
 UNPAID_LIMIT, UNPAID_WINDOW = 3, 600
 READERS = 4  # connections that read one answer at the same time
+LAST_MOMENT = 2  # seconds for a last confirmation that is on its way while the buyer says stop
 ASK_AGAIN = 1  # seconds after which a missing confirmation is asked for again
 BEAT = 5  # seconds without news after which the reader hears that nothing is lost
 
@@ -85,6 +86,7 @@ class Live:
     def __init__(self, input_units: int):
         self.input_units, self.text, self.over, self.stop = input_units, "", False, threading.Event()
         self.began, self.first, self.last = time.monotonic(), None, None
+        self.enough: float | None = None  # until when a last confirmation is waited for once the buyer wants no more
         self.waited = 0.0  # seconds for the buyer, which are not the model's
         # Characters the buyer has confirmed, and up to where a confirmation is needed now.
         self.confirmed, self.wanted, self.salt, self.news = 0, 0, "", threading.Condition()
@@ -111,6 +113,8 @@ class Streams:
         self.service, self.chain, self.rules, self.store = service, chain, rules, service.store
         self.escrow = chain.deployment.escrow
         self.live: dict[str, Live] = {}
+        self.ending: dict[str, Live] = {}  # written to the end, but not delivered: the last confirmation may still come
+        self.missing: set[str] = set()  # work was done for them, but the chain does not show their payment any more
         self._readers: dict[str, int] = {}
         self._threads: list[threading.Thread] = []
         self._lock = service.by_use_lock
@@ -277,7 +281,7 @@ class Streams:
         if ticket is None:
             raise service._busy("all slots are in use; retry before the delivery deadline")
         live = Live(units(sent.prompt))
-        live.salt = sent.prompt_salt
+        live.salt, live.waited = sent.prompt_salt, service._slots.switched(ticket)  # loading is not the model's time either
         began = False
         try:
             with self._lock:  # `stop` gives back the seat of an order that was not started
@@ -297,6 +301,7 @@ class Streams:
                 service._slots.release(ticket)
         if not began:
             return self._standing(self._row(order_id), named)
+        self.store.count_run()
         thread = threading.Thread(target=self._write, args=(order_id, offer, sent, named, ticket, live), daemon=True)
         self._threads = [t for t in self._threads if t.is_alive()] + [thread]
         thread.start()
@@ -314,13 +319,19 @@ class Streams:
         return {"state": row["state"]}
 
     def _check_funding(self, order_id: str, offer: MeteredOffer) -> None:
+        self.service._require_checked()
         order = self.chain.order(order_id)
         if order.state != "Funded" or order.amount != offer.cap:
             raise self._refused(402, "not_funded", f"order is {order.state} on chain, not Funded")
         self.store._run(f"UPDATE {self.table} SET deliver_by=? WHERE id=?", order.deliver_by, order_id)
-        if order.deliver_by - self.chain.now() < self.service.config.offer.inference_timeout + MARGIN:
+        if order.deliver_by - self.chain.now() < self._time_needed(offer):
             self._give_back(order_id, "quoted")
             raise self._refused(409, "too_late", "not enough time left; the order is being refunded")
+        self.service.require_depth(self.chain, order_id)
+
+    def _time_needed(self, offer: MeteredOffer) -> int:
+        """Seconds before the delivery deadline at which an order must have started."""
+        return self.service.config.offer.inference_timeout + self.service._slots.loading() + MARGIN
 
     def _write(self, order_id: str, offer: MeteredOffer, sent: SignedStream, named: str, ticket, live: Live) -> None:
         """In its own thread, whoever listens. It ends the same way with or without a reader."""
@@ -328,7 +339,7 @@ class Streams:
         try:
             try:
                 finish, stop_at = 0, live.began + service.config.offer.inference_timeout
-                until = time.monotonic() + self._time_for_waiting(order_id, offer)
+                written_by = time.monotonic() + self._time_until_written(order_id, offer)
                 source = service.backend.stream(sent.prompt, min(most, offer.terms.max_output_tokens),
                                                 request.temperatureMilli / 1000, request.seed)
                 for piece in source:
@@ -346,7 +357,7 @@ class Streams:
                         elif units(live.text) >= most:
                             finish = 1
                         else:
-                            finish = self._wait(live, offer, until)
+                            finish = self._wait(order_id, live, offer, written_by)
                     if finish:
                         break
                 if hasattr(source, "close"):
@@ -389,10 +400,10 @@ class Streams:
         """How long the answer may be for now."""
         return offer.quote.maxOutput
 
-    def _time_for_waiting(self, order_id: str, offer: MeteredOffer) -> float:
+    def _time_until_written(self, order_id: str, offer: MeteredOffer) -> float:
         return 0
 
-    def _wait(self, live: Live, offer: MeteredOffer, until: float) -> int:
+    def _wait(self, order_id: str, live: Live, offer: MeteredOffer, written_by: float) -> int:
         """Until more may be written: 0, or how the answer ends (an index of FINISH)."""
         raise AssertionError("never needed")
 
@@ -407,9 +418,10 @@ class Streams:
         for thread in self._threads:
             thread.join(timeout)
 
-    def _commit(self, order_id: str) -> None:
+    def _commit(self, order_id: str, again: bool = False) -> None:
+        """again: the chain has just shown the order as not delivered, so that an earlier transaction no longer counts."""
         end = StreamEnd.model_validate_json(self._row(order_id)["ended"])
-        if end.deliver_tx is not None:
+        if end.deliver_tx is not None and not again:
             return
         receipt = end.receipt
         try:
@@ -433,7 +445,8 @@ class Streams:
         with self._lock:
             if self._move(order_id, "quoted", "cancelled"):
                 self._free(order_id)
-            elif live := self.live.get(order_id):
+            elif live := self.live.get(order_id) or self.ending.get(order_id):
+                live.enough = time.monotonic() + LAST_MOMENT
                 live.stop.set()
                 with live.news:
                     live.news.notify_all()
@@ -509,13 +522,21 @@ class Streams:
 
     # -- for the owner --------------------------------------------------------------------------------
     def speeds(self, since: int, until: int) -> list[tuple[int | None, float | None]]:
-        """Milliseconds to the first character and characters per second, of the answers written in that time."""
-        found = []
+        """Milliseconds to the first character and characters per second, of the answers written in that time by the
+        model that is sold now."""
+        found, now = [], self.offer_type.model_construct(terms=self.service.config.terms, binding=self.service.binding)
+        terms = now.terms_hash()
         for row in self._rows(f"SELECT ended, first_ms, seconds FROM {self.table} WHERE ended IS NOT NULL AND made_at>=? AND made_at<?", since, until):
-            made = json.loads(row["ended"])["receipt"]["outputUnits"]
-            if made:
-                found.append((row["first_ms"], made / row["seconds"] if row["seconds"] else None))
+            said = json.loads(row["ended"])["receipt"]
+            if said["outputUnits"] and said["termsHash"] == terms:
+                found.append((row["first_ms"], self._pace(row, said["outputUnits"])))
         return found
+
+    @staticmethod
+    def _pace(row, made: int) -> float | None:
+        """Without the time before the first character: waiting for a slot or for loading is no slow writing."""
+        writing = (row["seconds"] or 0) - (row["first_ms"] or 0) / 1000
+        return made / writing if writing > 0.001 else None
 
     def status(self) -> dict:
         """No question and no answer. Buyers appear by the start of their address only."""
@@ -525,13 +546,14 @@ class Streams:
             end = json.loads(row["ended"])["receipt"] if row["ended"] else None
             made = units(live.text) if live else end["outputUnits"] if end else 0
             used = row["input_units"] or 0
-            speed = live.speed() if live else round(made / row["seconds"], 1) if row["seconds"] else None
+            speed = live.speed() if live else (pace := self._pace(row, made)) and round(pace, 1)
             cost = charge(offer.quote, used, made)
             found.append({
                 "order": row["id"], "state": row["state"], "buyer": row["buyer"][:8], "input_units": used, "output_units": made,
                 "max_output": offer.quote.maxOutput, "charge": str(cost), "cap": str(offer.cap),
                 "fee": str(fee_on(cost, self.chain.fee_bps)), "first_ms": live.first_ms() if live else row["first_ms"],
-                "chars_per_s": speed, "finish": FINISH[end["finish"]] if end else None, **self._more(row, offer, used)})
+                "chars_per_s": speed, "finish": FINISH[end["finish"]] if end else None,
+                "payment_missing": row["id"] in self.missing, **self._more(row, offer, used)})
         return {"offered": self.announce(), "rule": self.name, "orders": found, "simulated": self.service.config.terms.backend == "simulated"}
 
     def _more(self, row, offer: MeteredOffer, used: int) -> dict:
@@ -551,6 +573,7 @@ class Streams:
     def _settle(self, row, now: int) -> None:
         order_id, state = row["id"], row["state"]
         order = self.chain.order(order_id)
+        self._note_missing(order_id, state in ("done", "failed") and order.state == "None")
         if state in ("quoted", "cancelled"):
             if order.state == "None":
                 if now > row["pay_by"] and self._move(order_id, state, "expired"):
@@ -563,7 +586,7 @@ class Streams:
             self._refund(order_id, order)
         elif state == "done":
             if order.state == "Funded" and now <= order.deliver_by:
-                self._commit(order_id)
+                self._commit(order_id, again=True)
             elif order.state in ("Funded", "Refunded"):
                 self._give_back(order_id, "done")
             elif order.state == "Delivered" and now <= order.review_by:
@@ -575,6 +598,12 @@ class Streams:
                 ttl = self.service.config.offer.result_ttl
                 keep = max(order.review_by, order.review_by - order.review_window + ttl)
                 self.store._run(f"UPDATE {self.table} SET state='closed', erase_after=? WHERE id=? AND state='done'", keep, order_id)
+
+    def _note_missing(self, order_id: str, missing: bool) -> None:
+        """It may come back, and is then delivered or given back as if nothing had happened. Until then it is named."""
+        if missing and order_id not in self.missing:
+            log.warning("the chain does not show the payment any more order=%s", order_id)
+        (self.missing.add if missing else self.missing.discard)(order_id)
 
     def _give_back(self, order_id: str, state: str) -> None:
         if self._move(order_id, state, "failed"):
@@ -602,10 +631,6 @@ class StagedStreams(Streams):
 
     table, name, offer_type, _quote_type = "staged", "staged", StagedOffer, StagedQuote
 
-    def __init__(self, service, chain, rules: MeteredConfig | None):
-        self.ending: dict[str, Live] = {}  # written to the end, but not delivered: the last confirmation may still come
-        super().__init__(service, chain, rules)
-
     @classmethod
     def prepare(cls, store: Store) -> bool:
         found = super().prepare(store)
@@ -617,9 +642,10 @@ class StagedStreams(Streams):
         return self.rules
 
     def _patience(self) -> int:
-        """What the owner wants, as far as the time until the delivery allows it."""
+        """What the owner wants, as far as the time until the delivery allows it: a third of what the model and the
+        delivery leave over. One is for the buyer to start, one for a confirmation, and one for the last word."""
         offer = self.service.config.offer
-        return max(1, min(self.rules.confirm_wait, offer.delivery_window - offer.inference_timeout - MARGIN - 5))
+        return max(1, min(self.rules.confirm_wait, (offer.delivery_window - offer.inference_timeout - MARGIN) // 3))
 
     def announce(self) -> dict | None:
         said = super().announce()
@@ -633,22 +659,37 @@ class StagedStreams(Streams):
     def _allowed(self, live: Live, offer: StagedOffer) -> int:
         return live.confirmed + offer.quote.step
 
-    def _time_for_waiting(self, order_id: str, offer: StagedOffer) -> float:
+    def _time_needed(self, offer: StagedOffer) -> int:
+        return super()._time_needed(offer) + 2 * offer.quote.patience
+
+    def _time_until_written(self, order_id: str, offer: StagedOffer) -> float:
         """Seconds from now on after which there is only time left for the last confirmation and the delivery."""
         deadline = self._row(order_id)["deliver_by"]
         return deadline - self.chain.now() - MARGIN - offer.quote.patience
 
-    def _wait(self, live: Live, offer: StagedOffer, until: float) -> int:
+    def _wait(self, order_id: str, live: Live, offer: StagedOffer, written_by: float) -> int:
+        """Planned backwards from the delivery deadline: whatever the model may still need of its time is kept free.
+        So a buyer who is slow with every confirmation gets a shorter answer, but never one that is not delivered."""
         began = time.monotonic()
-        until = min(until, began + offer.quote.patience)
+        model = self.service.config.offer.inference_timeout - (began - live.began - live.waited)
+        until = min(written_by - model, began + offer.quote.patience)
         with live.news:
             live.wanted = units(live.text)
             while not live.stop.is_set() and live.confirmed + offer.quote.step <= live.wanted and time.monotonic() < until:
                 live.news.wait(max(0.0, min(1.0, until - time.monotonic())))
-            live.waited += time.monotonic() - began
-            if live.stop.is_set():
-                return 2
-            return 0 if live.confirmed + offer.quote.step > live.wanted else 3
+            stopped, confirmed = live.stop.is_set(), live.confirmed + offer.quote.step > live.wanted
+        # Not one step more for a payment that the chain has taken back.
+        finish = 2 if stopped else 0 if confirmed and self._still_paid(order_id) else 3
+        live.waited += time.monotonic() - began
+        return finish
+
+    def _still_paid(self, order_id: str) -> bool:
+        try:
+            missing = self.chain.order(order_id).state == "None"
+        except (ChainError, *UNREACHABLE):
+            return True  # unknown for a moment; the plan for the delivery holds all the same
+        self._note_missing(order_id, missing)
+        return not missing
 
     def _written(self, order_id: str, live: Live, finish: int) -> None:
         if finish != 3:  # whoever did not answer just now is not waited for once more
@@ -661,7 +702,8 @@ class StagedStreams(Streams):
             return
         until = time.monotonic() + offer.quote.patience
         with live.news:
-            while live.confirmed < live.wanted and time.monotonic() < until:
+            # A buyer who says stop after the end will hardly confirm it. One that stopped before may well do.
+            while live.confirmed < live.wanted and time.monotonic() < (min(until, live.enough) if live.enough else until):
                 live.news.wait(max(0.0, min(1.0, until - time.monotonic())))
         self.ending.pop(order_id, None)
 
@@ -698,9 +740,9 @@ class StagedStreams(Streams):
         return (rows[0]["output"], json.loads(rows[0]["ended"])["output_salt"]) if rows and rows[0]["output"] is not None else None
 
     # -- delivering -----------------------------------------------------------------------------------
-    def _commit(self, order_id: str) -> None:
+    def _commit(self, order_id: str, again: bool = False) -> None:
         if order_id not in self.ending:  # the sweeper must not be faster than the last confirmation
-            super()._commit(order_id)
+            super()._commit(order_id, again)
 
     def _deliver(self, order_id: str, receipt: UsageReceipt) -> str:
         kept = self._row(order_id)["progress"]

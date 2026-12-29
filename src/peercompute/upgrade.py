@@ -22,11 +22,12 @@ from .buyer import recorded_orders, stored_purchase
 from .chain import FORMATS, Chain, ChainError, Deployment
 from .local import file_lock, hold_lock, read_private, write_private
 from .metered import StagedStream, Stream
+from .recovery import RESTORED, say_restored
 
 JOURNAL, BACKUPS, DATABASE = "upgrade.json", "backups", "orders.sqlite"
 # Never copied: keys and tokens, which do not change and should exist once only; and the memory of the machines of a
-# fleet, because an old copy of it could promise a seat a second time.
-LEFT_OUT = {"test-key", "admin-token", "api-key", "fleet", BACKUPS, JOURNAL}
+# fleet, because an old copy of it could promise a seat a second time. The count of runs is what an old copy is known by.
+LEFT_OUT = {"test-key", "admin-token", "api-key", "fleet", "orders.runs", RESTORED, BACKUPS, JOURNAL}
 DIFFERENT = "the orders are not the same as before; `upgrade restore` brings back the backup"
 FINAL = ("Settled", "Rejected", "Refunded")
 BY_USE = {"streams": Stream, "staged": StagedStream}  # a table of the seller, a folder of the buyer
@@ -456,6 +457,7 @@ def restore(home: Path, chain: Chain) -> dict:
         shutil.copyfile(made / "home" / DATABASE, temporary)
         if os.name != "nt":
             temporary.chmod(0o600)
+        say_restored(home)  # first: the seller must not run again what this database has forgotten
         os.replace(temporary, path)
         known = {order_id for order_id, *_ in _orders(home)}
         paid = {k for c in [*chain.contracts(), *chain.by_use()]

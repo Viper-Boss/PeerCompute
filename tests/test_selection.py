@@ -76,3 +76,10 @@ def test_sources_are_named():
     assert found["identity"] == {"from": "verifier", "mode": "mock"} and found["load"]["from"] == "seller"
     assert found["time"]["samples_at_least"] == 20 and found["capacity"] == {"from": None, "simulated": None, "hours": 0}
     assert sources(row("a"), 7)["time"] is None and sources(row("a"), 7)["load"]["from"] is None
+
+
+def test_a_certification_comes_first_only_if_the_buyer_likes():
+    rows = [row("a", 100, 60), row("b", 90, 40, verified=True), row("c", 80, 60)]
+    assert picked(rows)[0] == ["b", "c", "a"]
+    chosen, _, found = picked(rows, prefer_certified=False)
+    assert chosen == ["c", "a", "b"] and [v["ahead_because"] for v in found["chosen"]] == ["price", "score", None]
