@@ -4,8 +4,10 @@ A declaration is the seller's own claim. It is bound to orders so that it can be
 has been verified. Orders made before nodes existed can only be attributed to a seller; no node is guessed.
 """
 
+import json
 import os
-from contextlib import suppress
+import time
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal
@@ -15,7 +17,7 @@ from pydantic import Field, ValidationError
 
 from .chain import ChainError, NodeMarketChain
 from .config import ProviderConfig
-from .local import LockedError, file_lock, hold_lock
+from .local import LockedError, file_lock, hold_lock, read_private, write_private
 from .protocol import Binding, Message, _canonical
 
 Text = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,59}$")]
@@ -118,44 +120,100 @@ def current_binding(chain: NodeMarketChain, config: ProviderConfig) -> Binding:
     return Binding(node=node, version=current.version)
 
 
+UNREADABLE = (LockedError, OSError, ValueError, KeyError, TypeError, AttributeError)
+
+
 class Pool:
     """What hardware can do at a time, shared by every provider on this computer that uses the same folder.
 
     One lock file for each inference. The system frees them if a program dies. Whoever looks or takes holds
     the guard, so that looking never makes the pool seem full to somebody else.
+
+    Slots kept for buyers who are about to pay stand in `state.json` with the time at which they end, so they
+    outlive a restart and nobody has to clean up. It also says until when each inference can last at most.
     """
 
-    def __init__(self, folder: Path, limit: int):
-        self.folder, self.limit = folder, limit
+    def __init__(self, folder: Path, limit: int, clock=lambda: time.time()):
+        self.folder, self.limit, self._clock = folder, limit, clock
 
-    def _free(self) -> list[int]:
+    def _read(self) -> tuple[dict[str, int], dict[str, int]]:
+        try:
+            state = json.loads(read_private(self.folder / "state.json"))
+        except FileNotFoundError:
+            return {}, {}
+        holds, runs = state["holds"], state["runs"]
+        if any(type(at) is not int for at in (*holds.values(), *runs.values())):
+            raise ValueError("damaged")
+        return {key: at for key, at in holds.items() if at > self._clock()}, runs
+
+    def _write(self, holds: dict, runs: dict) -> None:
+        write_private(self.folder / "state.json", json.dumps({"holds": holds, "runs": runs}))
+
+    @contextmanager
+    def _look(self):
+        """Free slots (locked meanwhile), reservations, ends of runs. Handles left in the list are closed after."""
+        with file_lock(self.folder / "guard", wait=5):
+            free = self._free()
+            try:
+                yield (free, *self._read())
+            finally:
+                for _, handle in free:
+                    os.close(handle)
+
+    def _free(self) -> list[tuple[int, int]]:
         """Locks all free slots."""
         held = []
         for number in range(self.limit):
             with suppress(LockedError):
-                held.append(hold_lock(self.folder / f"slot-{number}"))
+                held.append((number, hold_lock(self.folder / f"slot-{number}")))
         return held
 
-    def used(self) -> int:
-        """If nobody can tell, the pool counts as full."""
+    def state(self) -> tuple[int, int, int | None]:
+        """Running, reserved, and when the next slot becomes free at the latest, as far as known.
+        If nobody can tell, the pool counts as full."""
         try:
-            with file_lock(self.folder / "guard", wait=5):
-                held = self._free()
-                for handle in held:
-                    os.close(handle)
-        except (LockedError, OSError):
-            return self.limit
-        return self.limit - len(held)
+            with self._look() as (free, holds, runs):
+                numbers = {number for number, _ in free}
+                ends = [at for number, at in runs.items() if int(number) not in numbers] + list(holds.values())
+                return self.limit - len(free), len(holds), min(ends, default=None)
+        except UNREADABLE:
+            return self.limit, 0, None
 
-    def acquire(self) -> int | None:
+    def used(self) -> int:
+        return self.state()[0]
+
+    def reserve(self, key: str, until: int) -> bool:
+        """Keep one slot for `key`. Repeating it changes nothing."""
         try:
-            with file_lock(self.folder / "guard", wait=5):
-                held = self._free()
-                for handle in held[1:]:
-                    os.close(handle)
-        except (LockedError, OSError):
+            with self._look() as (free, holds, runs):
+                if key in holds:
+                    return True
+                if len(free) <= len(holds):
+                    return False
+                self._write({**holds, key: until}, runs)
+                return True
+        except UNREADABLE:
+            return False
+
+    def cancel(self, key: str) -> None:
+        with suppress(*UNREADABLE), self._look() as (_, holds, runs):
+            if holds.pop(key, None):
+                self._write(holds, runs)
+
+    def acquire(self, key: str | None = None, until: int | None = None) -> int | None:
+        """A slot to compute in now, using up the reservation of `key` if there is one."""
+        try:
+            with self._look() as (free, holds, runs):
+                holds.pop(key, None)
+                if len(free) <= len(holds):
+                    return None
+                number, handle = free[0]
+                runs = {n: at for n, at in runs.items() if int(n) != number} | ({str(number): until} if until else {})
+                self._write(holds, runs)
+                free.pop(0)
+                return handle
+        except UNREADABLE:
             return None
-        return held[0] if held else None
 
     def release(self, handle: int) -> None:
         os.close(handle)

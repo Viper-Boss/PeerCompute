@@ -261,7 +261,7 @@ function status(r, now) {
   if (!Number.isFinite(r.expires_at)) return "unknown";
   const fresh = time => Number.isFinite(time) && time >= now - 15 && time <= now + 2;
   if (!fresh(r.observed_at) || (r.load.reported_at != null && !fresh(r.load.reported_at))) return "stale";
-  if (r.state === "queue" || (r.load.slots && r.load.running >= r.load.slots)) return "busy";
+  if (r.state === "queue" || (r.load.slots && r.load.running + (r.load.reserved || 0) >= r.load.slots)) return "busy";
   return r.state;
 }
 function describe(r, now) {
@@ -330,6 +330,7 @@ function overview({r,state,id,flagged}) {
   if (r.signals?.includes("concentrated")) signals.push("客户集中");
   if (r.signals?.includes("reciprocal")) signals.push("存在双向交易");
   if (r.signals?.includes("other_pool")) box(root, "note amber", "该卖家的另一个资源池被独立计量核出超量。无法确认此挂牌是否使用同一硬件，因此未降分。");
+  if (r.signals?.includes("contradictory_pool")) box(root, "note amber", "同一资源池的节点申报了不同的硬件，无法核算产能，因此计量对它无效。建议向卖家核实。");
   if (signals.length) box(root, "note amber", signals.join("，") + "。建议对照履约历史核实，不能据此认定欺诈。");
   if (id === "expired" || id === "unknown") {
     box(root, "note amber", "该身份已失去优先排序资格。此处保留快照时评分，请重新核验后比较。");
@@ -340,7 +341,7 @@ function overview({r,state,id,flagged}) {
   }
   if (!demo) {
     const notice = state === "available"
-      ? "探测时可开工，尚未预留。付款前请复核挂牌版本、费用、有效期与空闲容量。"
+      ? "探测时可开工，尚未预留。你确认购买后、付款前，程序会先预留名额并复核挂牌。"
       : states[state] + "，无法确认立即开工。请重新探测，付款前复核挂牌版本、费用与容量。";
     box(root, "note" + (state === "available" ? "" : " amber"), notice);
     el("small", "hint", "挂牌有效期至 " + timeLabel(r.expires_at), root);
@@ -375,12 +376,15 @@ function timing({r,state,load,wait,finish,late}) {
   }
   tile("运行 / 并发上限", load.slots ? load.running + " / " + load.slots : "未知");
   if (load.pool) tile("共用资源池", load.pool.running + " / " + load.pool.slots);
+  if (!demo) tile("已为买家预留", load.slots ? (load.reserved || 0) + " 个名额" : "未知");
   tile(demo ? "前方等待" : "排队状态", demo ? (load.queued ?? "未知") + " 单" : "不提供排队");
-  tile(demo ? "预计开工" : "预计重试", !demo && state === "available" ? "无需重试" : wait);
-  tile("预计完成", finish);
+  tile(demo ? "预计开工" : "预计重试（估计）", !demo && state === "available" ? "无需重试" : wait);
+  tile("预计完成（估计）", finish);
   if (late) box(panel, "note red", demo ? "偏慢情况下预计超过 30 秒，请留出余量。" : "预计有超时风险，请核对交付窗口。");
   if (!demo && state === "busy") {
-    box(panel, "note amber", "槽位已满，当前请求未排队。重试时间仅为估算，无法保证届时有空位。");
+    box(panel, "note amber", "槽位已满，当前请求未排队，也未为你预留。" +
+      (load.free_within_s ? "最迟约 " + load.free_within_s + " 秒后有一个名额到期或释放，但可能被别人抢先。" : "") +
+      "重试时间仅为估算，无法保证届时有空位。");
   }
   if (!demo && load.reference_tokens && load.sample_state === "estimated") {
     el("small", "", "按 " + load.reference_tokens + " 个输出 token 估算", panel);
@@ -390,9 +394,15 @@ function timing({r,state,load,wait,finish,late}) {
     el("small", "", "暂无有效负载数据。", panel);
     return;
   }
+  el("strong", "small", demo ? "模拟历史" : "卖家自报的实测值", panel);
+  line(panel, "实际等待名额 P50", fmt(load.wait_seconds_p50," s"));
+  line(panel, "端到端 P50（含等待与上链）", fmt(load.end_to_end_seconds_p50," s"));
   line(panel, "单请求中位速度", fmt(load.request_output_tokens_per_s_p50," token/s"));
   line(panel, "整机完成吞吐", fmt(load.completed_output_tokens_per_s," token/s"));
-  line(panel, "后端耗时 P50 / P95", fmt(load.backend_seconds_p50," s") + " / " + fmt(load.backend_seconds_p95," s"));
+  line(panel, "推理耗时 P50 / P95", fmt(load.backend_seconds_p50," s") + " / " + fmt(load.backend_seconds_p95," s"));
+  line(panel, "首 token 延迟", "未知，无流式数据");
+  line(panel, "样本量", load.samples_at_least ? "至少 " + load.samples_at_least + " 次，取自完整的一分钟" : load.slots ? "不足 20 次，不公布" : "未知");
+  if (load.sampled_until) line(panel, "数据截至", timeLabel(load.sampled_until));
   if (!demo && load.sample_state === "descriptive") {
     el("small", "", "仅展示历史速度，同工况样本不足以估算完成时间。", panel);
   } else if (!demo && load.request_output_tokens_per_s_p50 == null) {
@@ -427,6 +437,25 @@ function hardware(r) {
   line(panel, "产能证据", {complete:"24 小时均已独立核验", partial:"仅部分小时经独立核验", unverified:"仅有卖家自报"}[r.risk.status] || "未知，无独立计量");
   el("small", "hint", "硬件由卖家填写，未经验证。同一资源池的挂牌共用容量，不能相加。", panel);
 }
+const reasons = {
+  "no meter is trusted":"未指定信任的计量方", "meter not trusted":"计量方不在信任名单", "other environment":"测试与真实环境不符",
+  "bad signature":"签名无效", "content changed":"内容被改动", "not one of the last 24 complete hours":"不在最近 24 个完整小时内",
+  "stated before the hour was over, or in the future":"出具时间不合理",
+  "does not fit what was declared at that time":"与当时的链上配置不符", repeated:"重复", "claimed for two pools":"同一产出出现在两个资源池"
+};
+function measured(r) {
+  const e = r.evidence;
+  if (!e) return;
+  const panel = section("独立计量与分数变化" + (e.simulated ? " · 模拟数据" : ""));
+  if (e.simulated) box(panel, "note amber", "这些计量是编造的，只用于本地演练，不代表真实测量。");
+  line(panel, "完整核验的小时", e.complete_hours ? e.complete_hours + " / 24" : "无，产能未知");
+  line(panel, "分数变化", fmt(e.score_before) + " × " + e.factor + " → " + fmt(e.score_after));
+  if (e.earlier_pool) box(panel, "note red", "依据来自该节点最近 24 小时内使用过的另一个资源池。更换资源池不会清除记录。");
+  for (const h of e.above_capacity) line(panel, timeLabel(h.hour) + " 起一小时", "保守产能的 " + fmt(h.ratio) + " 倍");
+  el("small", "hint", "24 小时内有 3 个小时达到 2 倍，分数乘 0.35；达到 1.5 倍，乘 0.60。卖家自报不影响分数。这是风险提示，不认定欺诈。", panel);
+  const ignored = Object.entries(data.evidence?.ignored || {});
+  if (ignored.length) el("small", "hint", "全部证据中未采用：" + ignored.map(([why,n]) => (reasons[why] || "其他原因") + " " + n + " 条").join("，"), panel);
+}
 function fees(r) {
   const panel = section("正常结算 · 1% 维护费");
   line(panel, "买家总价", money(r.price) + " mUSD");
@@ -443,6 +472,7 @@ function display(item) {
   overview(item);
   timing(item);
   hardware(item.r);
+  measured(item.r);
   scores(item.r);
   fees(item.r);
   historyPanel(item.r);

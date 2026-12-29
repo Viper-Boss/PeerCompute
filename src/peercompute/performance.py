@@ -3,12 +3,14 @@
 from collections import deque
 from math import ceil
 from threading import Lock
-from time import monotonic
+from time import monotonic, time
 
 
 class Performance:
-    def __init__(self, clock=monotonic, capacity=8192):
-        self._clock = clock
+    def __init__(self, clock=monotonic, capacity=8192, wall=time):
+        self._clock, self._wall = clock, wall
+        self._ends = deque(maxlen=capacity)  # answers that went out: waiting and whole time
+        self._last = None
         self._lock = Lock()
         self._recent = deque(maxlen=capacity)
         self._lost = None
@@ -19,13 +21,22 @@ class Performance:
             if len(self._recent) == self._recent.maxlen:
                 self._lost = self._recent[0][0]
             self._recent.append((self._clock(), elapsed, tokens))
+            self._last = int(self._wall())
+
+    def answered(self, waited, total):
+        """From the first request for a paid order: until it got a slot, and until its answer was on the chain."""
+        with self._lock:
+            self._ends.append((self._clock(), waited, total))
 
     def summary(self):
         with self._lock:
             now = self._clock()
             while self._recent and self._recent[0][0] <= now - 60:
                 self._recent.popleft()
-            rows = list(self._recent)
+            while self._ends and self._ends[0][0] <= now - 60:
+                self._ends.popleft()
+            rows, ends, last = list(self._recent), list(self._ends), self._last
+            cut = len(ends) == self._ends.maxlen
             partial = self._lost is not None and self._lost > now - 60
         seconds = min(60, now - self._start)
         durations = sorted(dt for _, dt, _ in rows)
@@ -33,6 +44,10 @@ class Performance:
 
         def percentile(samples, p):
             return round(samples[ceil(p * len(samples)) - 1], 6) if samples and not partial else None
+
+        def answered(position, p):
+            values = sorted(row[position] for row in ends)
+            return round(values[ceil(p * len(values)) - 1], 6) if values and not cut else None
 
         def rate(count):
             return round(count / seconds, 6) if seconds > 0 and not partial else None
@@ -47,6 +62,13 @@ class Performance:
             "backend_seconds_p95": percentile(durations, 0.95),
             "request_output_tokens_per_s_p50": percentile(speeds, 0.5),
             "request_output_tokens_per_s_p95": percentile(speeds, 0.95),
+            "wait_seconds_p50": answered(1, 0.5),
+            "wait_seconds_p95": answered(1, 0.95),
+            "end_to_end_seconds_p50": answered(2, 0.5),
+            "end_to_end_seconds_p95": answered(2, 0.95),
+            "answered_count": len(ends),
+            "updated_at": last,
+            "basis": "measured",
             "ttft_ms": None,
             "decode_tokens_per_s": None,
             "source": "local backend completions, reported usage, non-streaming",

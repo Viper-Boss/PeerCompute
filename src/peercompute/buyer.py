@@ -4,6 +4,7 @@ import json
 import re
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -16,14 +17,19 @@ from .chain import UNREACHABLE, Chain, ChainError, Order
 from .local import file_lock, read_private, write_private
 from .protocol import (
     CHAIN_ID,
+    NOWHERE,
     PROTOCOL,
     Delivery,
     InferenceRequest,
     Offer,
     ProtocolError,
+    Reservation,
     ResultFetch,
     SignedFetch,
     SignedInference,
+    SignedReservation,
+    SignedSlotRequest,
+    SlotRequest,
     digest,
     new_salt,
     require_signer,
@@ -33,6 +39,8 @@ from .protocol import (
 from .verify import ConsistencyVerifier, Verdict, Verifier
 
 MAX_RESPONSE = 4_000_000
+# What must be left of a reservation when a transaction is sent: time to be mined and to send the request.
+RESERVATION_MARGIN, LONGEST_RESERVATION = 10, 300
 RETRY = {"running", "busy", "chain_unavailable", "rate_limited"}
 
 
@@ -41,9 +49,9 @@ class BuyerError(RuntimeError):
 
 
 class ProviderRefused(BuyerError):
-    def __init__(self, code: str, message: str):
-        super().__init__(f"{code}: {message}")
-        self.code = code
+    def __init__(self, code: str, message: str, retry_after: int | None = None):
+        super().__init__(f"{code}: {message}" + (f"; try again in {retry_after} s" if retry_after else ""))
+        self.code, self.retry_after = code, retry_after
 
 
 class UnusableRecord(BuyerError):
@@ -62,6 +70,8 @@ class Purchase:
     # Whether `delivery` passed every check, the one against the chain included, when it was received.
     # None in records of earlier versions, which kept a first delivery whether it had passed or not.
     delivery_ok: bool | None = None
+    # How long the seller said "busy" to this program after the payment. Not stored.
+    busy_seconds: float = 0.0
 
     @property
     def order_id(self) -> str:
@@ -174,7 +184,9 @@ class BuyerService:
             raise BuyerError("provider sent something that is not JSON") from error
         if response.status_code != 200 or not isinstance(parsed, dict):
             detail = parsed if isinstance(parsed, dict) else {}
-            raise ProviderRefused(str(detail.get("error", response.status_code)), str(detail.get("message", "")))
+            later = detail.get("retry_after_s")
+            raise ProviderRefused(str(detail.get("error", response.status_code)), str(detail.get("message", "")),
+                                  later if type(later) is int and 0 < later <= 86400 else None)
         return parsed
 
     def info(self, url: str, timeout: float = 30) -> dict:
@@ -221,11 +233,14 @@ class BuyerService:
                 raise ProtocolError("the node has another configuration by now")
 
     def fund(self, url: str, offer: Offer, prompt: str, max_tokens: int, temperature_milli: int = 0, seed: int = 0,
-             *, before_payment: Callable[[], None] | None = None) -> Purchase:
+             *, before_payment: Callable[[], None] | None = None, reserve: bool = False) -> Purchase:
         """Spends test money. Call only after the user agreed to this exact offer.
 
         Repeating a call with the same offer and request resumes it and never pays twice. A different request
         for the same offer is refused, and the recorded order stays as it is.
+
+        With `reserve`, the seller must keep a slot for this order before anything is authorised or paid. It is
+        given back if it does not come to a payment.
         """
         if not 0 < len(prompt) <= offer.terms.max_prompt_chars:
             raise BuyerError(f"prompt must have 1 to {offer.terms.max_prompt_chars} characters")
@@ -245,36 +260,78 @@ class BuyerService:
                 same = (purchase.sent.prompt, old.maxTokens, old.temperatureMilli, old.seed)
                 if same != (prompt, max_tokens, temperature_milli, seed) or purchase.offer != offer:
                     raise BuyerError(f"order {order_id} already has a different request; it was left unchanged")
-            if before_payment is None:
-                self._pay(purchase)
-            else:
-                self._pay(purchase, before_payment)
+            self._pay(purchase, before_payment, reserve)
         return purchase
 
-    def _pay(self, purchase: Purchase, before_payment: Callable[[], None] | None = None) -> None:
+    def _slot_request(self, order_id: str, release: bool) -> dict:
+        request = SlotRequest(orderId=order_id, release=int(release), issuedAt=int(time.time()))
+        return SignedSlotRequest(request=request, signature=sign(request, self.escrow, self.chain.account)).model_dump()
+
+    def reserve(self, url: str, offer: Offer) -> Reservation:
+        """Have a slot kept for this quote. Repeating it gets the same reservation. Nothing is paid."""
+        order_id = digest(offer.quote, self.escrow)
+        raw = self._call("POST", f"{check_url(url)}/v0/reservations", self._slot_request(order_id, False))
+        try:
+            signed = SignedReservation.model_validate(raw)
+        except ValidationError as error:
+            raise ProtocolError("malformed reservation") from error
+        got, bound = signed.reservation, offer.binding
+        require_signer(got, self.escrow, signed.signature, offer.quote.seller)
+        node = self.chain.node(bound.node) if bound else None
+        if (got.orderId, got.buyer, got.node, got.version, got.pool) != (
+            order_id, self.address, *((bound.node, bound.version, node and node.pool) if bound else (NOWHERE, 0, NOWHERE))
+        ):
+            raise ProtocolError("the reservation is for something else")
+        left = got.expiresAt - time.time()
+        if not RESERVATION_MARGIN <= left <= LONGEST_RESERVATION + 5:
+            raise BuyerError("the reservation is over or about to end; get a new quote" if left < RESERVATION_MARGIN
+                             else "the reservation lasts too long; are both clocks right?")
+        return got
+
+    def release(self, url: str, order_id: str) -> None:
+        """Give a reserved slot back. It would end by itself soon, too."""
+        self._call("POST", f"{check_url(url)}/v0/reservations", self._slot_request(order_id, True), timeout=5)
+
+    def _pay(self, purchase: Purchase, before_payment: Callable[[], None] | None = None, reserve: bool = False) -> None:
         if purchase.fund_tx is not None:
             return
-        quote = purchase.offer.quote
         if self.chain.order(purchase.order_id).state == "None":
             # Should this fail or its answer get lost, the contract still accepts one payment per quote.
-            if self.chain.block_time() > quote.expiresAt:
+            if self.chain.block_time() > purchase.offer.quote.expiresAt:
                 raise ChainError("InvalidQuote: the quote has expired; nothing was authorised or paid")
-            # An earlier attempt may have got as far as the authorisation. Only this buyer can make the escrow
-            # use it, and only for the amount of a quote.
-            if before_payment:
-                before_payment()
-            if self.chain.allowance() < quote.amount:
-                self.chain.approve(quote.amount)
-                if before_payment:
-                    try:
-                        before_payment()
-                    except (BuyerError, ProtocolError, ChainError, ConnectionError, *UNREACHABLE) as error:
-                        raise BuyerError("token approval succeeded, but the last check failed; "
-                                         "the allowance can remain, no order was funded") from error
+            try:
+                self._prepare(purchase, before_payment, reserve)
+            except BaseException:  # also if the user stops it: nothing was paid, so nobody should wait for this slot
+                if reserve:
+                    with suppress(BuyerError, ConnectionError):
+                        self.release(purchase.url, purchase.order_id)
+                        # The slot is given back and this quote gets no other. Nothing is left to resume.
+                        (self.orders / f"{purchase.order_id}.json").unlink(missing_ok=True)
+                raise
+            # From here on the payment may have happened, whatever is heard of it. The slot is kept.
             purchase.fund_tx = self.chain.fund_offer(purchase.offer)
         else:
             purchase.fund_tx = self.chain.find_fund_tx(purchase.order_id)
         self._write(purchase)
+
+    def _prepare(self, purchase: Purchase, before_payment: Callable[[], None] | None, reserve: bool) -> None:
+        """Everything up to the payment. The last check always comes after the last authorisation."""
+        def check():
+            if reserve:
+                self.reserve(purchase.url, purchase.offer)
+            if before_payment:
+                before_payment()
+
+        check()
+        # An earlier attempt may have got as far as the authorisation. Only this buyer can make the escrow
+        # use it, and only for the amount of a quote.
+        if self.chain.allowance() < purchase.offer.quote.amount:
+            self.chain.approve(purchase.offer.quote.amount)
+            try:
+                check()
+            except (BuyerError, ProtocolError, ChainError, ConnectionError, *UNREACHABLE) as error:
+                raise BuyerError(f"token approval succeeded, but the last check failed: {error}; "
+                                 "the allowance can remain, no order was funded") from error
 
     def _sign_request(self, order_id: str, prompt: str, max_tokens: int, temperature_milli: int, seed: int):
         salt = new_salt()
@@ -299,16 +356,16 @@ class BuyerService:
         that it still can be. After anything unclear (a timeout, a limit, trouble with the chain) the seller is
         asked for the result first, because the order may have started. "busy" is clear: it was not.
         """
-        stop, unstarted = time.monotonic() + wait, False
+        stop, unstarted, refused_at = time.monotonic() + wait, False, None
         while True:
             try:
                 if unstarted:
                     path, body = "/v0/inference", purchase.sent.model_dump()
                 else:
-                    fetch = ResultFetch(orderId=purchase.order_id, issuedAt=self.chain.now())
-                    signature = sign(fetch, self.escrow, self.chain.account)
-                    path, body = "/v0/result", SignedFetch(fetch=fetch, signature=signature).model_dump()
+                    path, body = "/v0/result", self._fetch(purchase.order_id)
                 asked, unstarted = unstarted, False
+                if asked and refused_at is not None:  # still waiting for a slot until this request got one
+                    purchase.busy_seconds = time.monotonic() - refused_at
                 raw = self._call("POST", purchase.url + path, body, timeout=max(1, stop - time.monotonic()))
                 break
             except ProviderRefused as error:
@@ -321,6 +378,8 @@ class BuyerService:
                 if error.code not in RETRY or time.monotonic() + 1 > stop:
                     raise
                 unstarted = asked and error.code == "busy"
+                if unstarted and refused_at is None:
+                    refused_at = time.monotonic()
             except ConnectionError:
                 if time.monotonic() + 1 > stop:
                     raise
@@ -334,6 +393,20 @@ class BuyerService:
         purchase.delivery, purchase.delivery_ok = delivery, verdict.ok
         self._record(purchase, keep_old=not verdict.ok)
         return verdict
+
+    def _fetch(self, order_id: str) -> dict:
+        fetch = ResultFetch(orderId=order_id, issuedAt=self.chain.now())
+        return SignedFetch(fetch=fetch, signature=sign(fetch, self.escrow, self.chain.account)).model_dump()
+
+    def seller_times(self, purchase: Purchase) -> dict | None:
+        """What the seller says it measured for this order. None if it does not say or says nonsense."""
+        try:
+            raw = self._call("POST", purchase.url + "/v0/timing", self._fetch(purchase.order_id), timeout=5)
+        except (BuyerError, ConnectionError, ChainError, *UNREACHABLE):
+            return None
+        times = {name: raw.get(name) for name in ("waited_s", "inference_s", "end_to_end_s")}
+        good = all(type(t) in (int, float) and 0 <= t < 1e6 for t in times.values())
+        return times if good and max(times["waited_s"], times["inference_s"]) <= times["end_to_end_s"] + 0.01 else None
 
     def _require_startable(self, purchase: Purchase) -> None:
         """The seller says that the order has not begun. Is it still this order, paid and in time?"""

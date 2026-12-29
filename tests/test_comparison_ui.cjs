@@ -150,6 +150,15 @@ function report(...rows) {return {rows,timestamp:now,block:21,demo:false};}
   busy.advance(16);
   assert.match(busy.detail.all,/数据过期/);
   assert.doesNotMatch(busy.detail.all,/24–41 秒|14 token\/s|32 token\/s/);
+  const held = show(report(row("Held", {state:"busy",load:{slots:1,running:0,reserved:1,queued:0,reported_at:now,
+    free_within_s:39,sample_state:"descriptive",samples_at_least:20,sampled_until:now-5,wait_seconds_p50:0,
+    backend_seconds_p50:1.5,backend_seconds_p95:2,end_to_end_seconds_p50:2.5}})));
+  for (const term of ["槽位满载","1 个名额","也未为你预留","39 秒","至少 20 次","数据截至","首 token 延迟 未知","卖家自报的实测值",
+      "实际等待名额 P50 0 s","端到端","2.5 s","预计重试（估计） 未知"]) {
+    assert.ok(held.detail.all.replace(/\s+/g," ").includes(term),term);
+  }
+  const claimed = show(report(row("Claimed", {load:{slots:1,running:0,reserved:1,reported_at:now}})));
+  assert.doesNotMatch(claimed.list.all,/可开工/);
   const weak=show(report(row("Low coverage", {state:"busy",load:{
     slots:1,running:1,queued:0,reported_at:now,sample_state:"descriptive",
     retry_after_s:2,slow_retry_after_s:9,estimated_finish_s:24,slow_finish_s:41,deadline_risk:true
@@ -189,6 +198,19 @@ function report(...rows) {return {rows,timestamp:now,block:21,demo:false};}
     assert.match(ui.count.textContent,/请输入/);
   }
   assert.match(show(report()).list.all,/没有有效挂牌/);
+}
+{
+  const risky=row("Risky",{score:27.7,risk:{status:"partial",factor:.35,warning:true,band:"severe",hours:null},evidence:{
+    status:"partial",simulated:true,complete_hours:3,above_capacity:[{hour:now-now%3600-3600,ratio:2.3}],earlier_pool:true,
+    score_before:79,factor:.35,score_after:27.7}});
+  const ui=show({...report(risky),evidence:{ignored:{repeated:2,"<b>odd":1}}});
+  for (const term of ["模拟数据","编造","3 / 24","79 × 0.35 → 27.7","2.3 倍","不会清除记录","重复 2 条","其他原因 1 条","不认定欺诈"]) {
+    assert.ok(ui.detail.all.includes(term),term);
+  }
+  const none=show(report(row("None",{evidence:{status:"unknown",simulated:null,complete_hours:0,above_capacity:[],
+    earlier_pool:false,score_before:79,factor:1,score_after:79}})));
+  assert.match(none.detail.all,/产能未知/);
+  assert.doesNotMatch(none.detail.all,/编造/);
 }
 console.log("PASS: identity priority, fraud flags, TTL, queues, privacy, exact money, text-only seller fields and filters.");
 

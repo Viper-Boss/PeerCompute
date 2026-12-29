@@ -97,11 +97,12 @@ def _band(peak):
     return "above" if peak > 1 else "within"
 
 
-def pool_report(pool: str, now: int, *, configs=(), chunks=(), reviewed=()) -> dict:
+def pool_report(pool: str, now: int, *, configs=(), chunks=(), reviewed=(), details=False) -> dict:
     """Compute risk for a single shared pool. Rebuild from corrected inputs on each call.
 
     The chunks argument contains untrusted reports. These can only show that claims exist.
     Only reviewed can supply independently checked outputs, coverage and benchmarks.
+    With details, also the ratio of each complete hour, which is what the factor is based on.
     """
     if not pool or not _uint(now):
         raise ValueError("invalid snapshot")
@@ -196,7 +197,9 @@ def pool_report(pool: str, now: int, *, configs=(), chunks=(), reviewed=()) -> d
             type(c) is Chunk and c.pool == pool and _uint(c.at) and first <= c.at < stop for c in chunks
         )
         status = "unverified" if checked or reported else "unknown"
+    more = {"hours": [{"hour": h, "ratio": round(r, 2)} for h, r in risk["by_hour"]]} if details else {}
     return {
+        **more,
         "status": status,
         "risk": {"factor": risk["factor"], "warning": risk["warning"], "band": _band(risk["peak"])},
     }

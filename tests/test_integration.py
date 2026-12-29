@@ -235,12 +235,12 @@ def test_work_of_one_node_makes_the_other_busy(sharing):
     states = lambda: {r["node"].split("/")[1]: r for r in comparison.compare(sharing.chain, sharing.node_buyer)["rows"]}  # noqa: E731
     before = states()
     assert {r["state"] for r in before.values()} == {"available"}
-    assert before["one"]["load"]["pool"] == {"slots": 1, "running": 0}
+    assert before["one"]["load"]["pool"] == {"slots": 1, "running": 0, "reserved": 0}
     assert {r["hardware"]["pool_listings"] for r in before.values()} == {2}
     ticket = sharing.one.service._slots.acquire(32, "work")
     during = states()
     assert {r["state"] for r in during.values()} == {"busy"}
-    assert during["two"]["load"]["running"] == 0 and during["two"]["load"]["pool"] == {"slots": 1, "running": 1}
+    assert during["two"]["load"]["running"] == 0 and during["two"]["load"]["pool"] == {"slots": 1, "running": 1, "reserved": 0}
     assert "retry_after_s" not in during["two"]["load"], "nobody knows when the other node is done"
     sharing.one.service._slots.release(ticket)
     assert {r["state"] for r in states().values()} == {"available"}
@@ -250,7 +250,7 @@ def test_work_of_one_node_makes_the_other_busy(sharing):
 def test_impossible_pool_reports_are_dropped(bad):
     load = {"slots": 1, "running": 0, "queued": 0, "observed_at": 100}
     good = {"slots": 2, "running": 1, "buyer": "never show"}
-    assert comparison.workload({"load": {**load, "pool": good}, "can_start": True}, 100, 1)["pool"] == {"slots": 2, "running": 1}
+    assert comparison.workload({"load": {**load, "pool": good}, "can_start": True}, 100, 1)["pool"] == {"slots": 2, "running": 1, "reserved": 0}
     assert comparison.workload({"load": {**load, "pool": bad}, "can_start": True}, 100, 1) == {}
 
 
@@ -278,8 +278,8 @@ def buy_after(place, change, monkeypatch, *, late=False):
     return done
 
 
-@pytest.mark.parametrize("late", [False, True])
-@pytest.mark.parametrize("change", ["configuration", "other node busy", "withdrawn"])
+@pytest.mark.parametrize("change, late", [
+    ("configuration", False), ("configuration", True), ("other node busy", False), ("withdrawn", False), ("withdrawn", True)])
 def test_nothing_is_paid_after_a_change(sharing, monkeypatch, change, late):
     def configuration():
         config = sharing.two.config
@@ -292,6 +292,12 @@ def test_nothing_is_paid_after_a_change(sharing, monkeypatch, change, late):
     assert ("allowance can remain" in str(done.exception)) is late
     assert sharing.chain.balance(sharing.address) == START and sharing.two.backend.calls == 0
     assert sharing.chain.w3.eth.get_transaction_count(sharing.address) == late
+
+
+def test_reserved_slot_cannot_be_taken_after_the_authorisation(sharing, monkeypatch):
+    taken = []
+    done = buy_after(sharing, lambda: taken.append(sharing.one.service._slots.acquire(32, "work")), monkeypatch, late=True)
+    assert taken == [None] and done.exit_code == 0 and sharing.two.backend.calls == 1, done.output
 
 
 def test_unchanged_node_is_bought(sharing, monkeypatch):

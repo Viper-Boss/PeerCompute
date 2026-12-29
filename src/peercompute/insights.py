@@ -289,7 +289,7 @@ def assess(segments, now):
             raise ValueError("invalid segment")
         if stop - 86400 <= s.start < stop:
             hours[s.start // 3600 * 3600].add(s)
-    ratios = []
+    ratios, found = [], []
     for h, parts in sorted(hours.items()):
         cursor = h
         capacity = 0
@@ -303,6 +303,7 @@ def assess(segments, now):
         else:
             if cursor == h + 3600:
                 ratios.append(actual / (1.25 * capacity))
+                found.append((h, ratios[-1]))
     severe = sum(r >= 2 for r in ratios)
     elevated = sum(r >= 1.5 for r in ratios)
     factor = 0.35 if severe >= 3 else 0.60 if elevated >= 3 else 1.0
@@ -314,6 +315,7 @@ def assess(segments, now):
         "peak": max(ratios, default=None),
         "incomplete": 24 - len(ratios),
         "warning": any(r > 1 for r in ratios),
+        "by_hour": found,
     }
 
 

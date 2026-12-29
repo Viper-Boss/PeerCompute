@@ -1,4 +1,4 @@
-"""Per-provider slot accounting and opt-in, coarse load estimates.
+"""Per-provider slot accounting, short reservations and opt-in, coarse load estimates.
 
 Tickets are opaque, process-local handles. No buyer, order or prompt is needed.
 Released work contributes only to a fixed, completed one-minute bucket.
@@ -25,6 +25,7 @@ class _Run:
     lease: object = None
     ended: bool = False
     sample: tuple[float, int, bool] | None = None
+    waited: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,7 @@ class _Sample:
     tokens: int
     held: float
     full: bool
+    waited: float = 0.0
 
 
 def _tokens(n):
@@ -44,22 +46,29 @@ def _seconds(n):
     return type(n) in (float, int) and 0 < n <= 86400 and isfinite(n)
 
 
+def _at_least(count):
+    """How many samples, but only roughly: exact numbers of every minute would add up to a seller's sales."""
+    return max(n for n in (MIN_SAMPLES, 50, 100, 200, 500, 1000, 2000, 5000) if n <= count)
+
+
 def _percentile(values, p):
     return sorted(values)[ceil(len(values) * p / 100) - 1]
 
 
 class LoadReport:
-    """Admit at most limit concurrent requests, never queue or reserve one.
+    """Admit at most limit concurrent requests. Never queue one; a slot can be kept for a short time.
 
     Use a new instance for different hardware, model, or concurrency settings.
     The profile should identify the model and terms of the running service.
     """
 
-    def __init__(self, limit: int, *, clock=monotonic, wall=time, pool=None):
+    def __init__(self, limit: int, *, clock=monotonic, wall=time, pool=None, timeout=None):
         if type(limit) is not int or not 1 <= limit <= 64:
             raise ValueError("expected 1 to 64 slots")
         self.limit = limit
         self.pool = pool  # hardware shared with other providers, see nodes.Pool
+        self._timeout = timeout  # after which this provider gives up on a run
+        self._holds: dict[str, int] = {}  # order -> end of its reservation
         self._lock = Lock()
         self._clock, self._wall = clock, wall
         self._active: dict[object, _Run] = {}
@@ -68,14 +77,68 @@ class LoadReport:
         self._minute = 0
         self._current: list[_Sample] = []
         self._published: tuple[_Sample, ...] = ()
+        self._published_at = None
 
     @property
     def used(self):
         with self._lock:
             return len(self._active)
 
+    @property
+    def reserved(self):
+        with self._lock:
+            return self._reserved()
+
+    def _reserved(self):
+        """Called under the mutex. How many reservations keep a slot right now."""
+        now = self._wall()
+        for key in [k for k, until in self._holds.items() if until <= now]:
+            del self._holds[key]
+        return len(self._holds)
+
+    def can_start(self) -> bool:
+        with self._lock:
+            if len(self._active) + self._reserved() >= self.limit:
+                return False
+        return self.pool_free()
+
     def pool_free(self) -> bool:
-        return self.pool is None or self.pool.used() < self.pool.limit
+        if self.pool is None:
+            return True
+        running, reserved, _ = self.pool.state()
+        return running + reserved < self.pool.limit
+
+    def reserve(self, key: str, until: int) -> bool:
+        """Keep a slot for one order until then, here and in the shared pool. Repeating it changes nothing."""
+        with self._lock:
+            if self._reserved() and key in self._holds:
+                return True
+            if len(self._active) + len(self._holds) >= self.limit:
+                return False
+            if self.pool and not self.pool.reserve(key, until):
+                return False
+            self._holds[key] = until
+            return True
+
+    def cancel(self, key: str) -> None:
+        with self._lock:
+            if self._holds.pop(key, None) and self.pool:
+                self.pool.cancel(key)
+
+    def next_free(self) -> int | None:
+        """Seconds until a slot is free at the latest, unless somebody else takes it. None if unknown."""
+        with self._lock:
+            return self._next_free()
+
+    def _next_free(self):
+        now, ends = self._wall(), []
+        if len(self._active) + self._reserved() >= self.limit:
+            ends = list(self._holds.values())
+            if self._timeout:
+                ends += [now + self._timeout - (self._clock() - run.started) for run in self._active.values()]
+        elif self.pool:
+            ends = [at for at in self.pool.state()[2:] if at is not None]
+        return max(1, ceil(min(ends) - now)) if ends else None
 
     def _advance(self):
         """Called under the mutex, before changing any slot's state."""
@@ -84,6 +147,7 @@ class LoadReport:
         if minute != self._minute:
             complete = minute == self._minute + 1 and len(self._current) <= MAX_SAMPLES
             self._published = tuple(self._current) if complete else ()
+            self._published_at = int(self._wall() - (now - self._origin) % WINDOW)
             self._minute, self._current = minute, []
         if len(self._active) == self.limit:
             profile = next(iter(self._active.values())).profile
@@ -92,21 +156,26 @@ class LoadReport:
         self._last = now
         return now
 
-    def acquire(self, maximum=None, profile=None):
-        """Return a unique ticket or None if busy. A no-argument hold is unmeasured."""
+    def acquire(self, maximum=None, profile=None, key=None, waited=0.0):
+        """Return a unique ticket or None if busy. A no-argument hold is unmeasured.
+
+        Slots kept for others count as taken. The one kept for `key` is used up by success only.
+        """
         if (maximum is not None or profile is not None) and (
             not _tokens(maximum) or type(profile) is not str or not 1 <= len(profile) <= 256
         ):
             raise ValueError("expected a positive token bound and a model profile")
         with self._lock:
-            if len(self._active) == self.limit:
+            if len(self._active) + self._reserved() - (key in self._holds) >= self.limit:
                 return None
-            lease = self.pool.acquire() if self.pool else None
+            end = int(self._wall() + self._timeout) + 1 if self._timeout else None
+            lease = self.pool.acquire(key, end) if self.pool else None
             if self.pool and lease is None:
                 return None
+            self._holds.pop(key, None)
             now = self._advance()
             ticket = object()
-            self._active[ticket] = _Run(now, self._full_seconds, maximum, profile, lease)
+            self._active[ticket] = _Run(now, self._full_seconds, maximum, profile, lease, waited=waited)
             return ticket
 
     def completed(self, ticket, elapsed, tokens):
@@ -146,7 +215,7 @@ class LoadReport:
             if run.sample and len(self._current) <= MAX_SAMPLES:
                 elapsed, tokens, full = run.sample
                 held = max(elapsed, now - run.started)
-                self._current.append(_Sample(run.profile, elapsed, tokens, held, full))
+                self._current.append(_Sample(run.profile, elapsed, tokens, held, full, run.waited))
             return True
 
     def report(self, *, profile, output_tokens, deadline, timeout, accepting):
@@ -155,19 +224,27 @@ class LoadReport:
             now = self._advance()
             observed_at = int(self._wall())
             active = [(r.profile, r.maximum, now - r.started, r.ended) for r in self._active.values()]
-            samples = self._published
-            shared = {"slots": self.pool.limit, "running": max(self.pool.used(), len(active))} if self.pool else None
-        busy = len(active) == self.limit or (shared is not None and shared["running"] >= shared["slots"])
+            samples, sampled_at = self._published, self._published_at
+            latest = self._next_free()
+            reserved, shared = self._reserved(), None
+            if self.pool:
+                running, kept, _ = self.pool.state()
+                shared = {"slots": self.pool.limit, "running": max(running, len(active)), "reserved": kept}
+        busy = len(active) + reserved >= self.limit or (
+            shared is not None and shared["running"] + shared["reserved"] >= shared["slots"])
         status = "closed" if not accepting else "busy" if busy else "available"
         result = {
             "admission": status,
             "running": len(active),
             "slots": self.limit,
+            "reserved": reserved,
             "queued": 0,
-            "policy": "retry only, no reservations",
+            "policy": "no queue; a slot is kept for a short time before payment",
             "source": "provider report",
             "observed_at": observed_at,
             "estimated_wait_s": None,
+            "free_within_s": latest if busy and accepting else None,  # a bound, not an estimate
+            "ttft_ms": None,
             "reference_tokens": output_tokens if _tokens(output_tokens) else None,
             "retry_after_s": None,
             "slow_retry_after_s": None,
@@ -188,10 +265,15 @@ class LoadReport:
                 _percentile([s.tokens / s.backend for s in matched], 50), 1
             ),
             completed_output_tokens_per_s=round(sum(s.tokens for s in matched) / WINDOW, 1),
+            wait_seconds_p50=round(_percentile([s.waited for s in matched], 50), 3),
+            end_to_end_seconds_p50=round(_percentile([s.waited + s.held for s in matched], 50), 3),
+            samples_at_least=_at_least(len(matched)),
+            sampled_until=sampled_at,
             sample_state="descriptive",
         )
         # Nobody here knows what the others in a shared pool are doing, so there is no estimate for it.
-        if shared or not accepting or not _tokens(output_tokens) or not _seconds(timeout) or not _seconds(deadline):
+        # Whether a reservation will be used is not known either.
+        if shared or reserved or not accepting or not _tokens(output_tokens) or not _seconds(timeout) or not _seconds(deadline):
             return result
         # Use similar output sizes at sustained full occupancy. Slot time includes post-processing.
         comparable = [s for s in matched if s.full and output_tokens <= 2 * s.tokens <= 4 * output_tokens]

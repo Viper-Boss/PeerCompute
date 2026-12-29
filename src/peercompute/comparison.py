@@ -8,9 +8,9 @@ from concurrent.futures import ThreadPoolExecutor
 from importlib.resources import files
 from math import isfinite
 
-from . import market, worldid
+from . import market, metering, nodes, worldid
 from .buyer import BuyerError
-from .evidence import pool_report, trade_signals
+from .evidence import HOUR, pool_report, trade_signals
 from .insights import (
     Segment,
     Trade,
@@ -20,7 +20,6 @@ from .insights import (
     snapshot,
     volume_bucket,
 )
-from .nodes import read_nodes
 
 
 def workload(info, now, capacity):
@@ -29,27 +28,32 @@ def workload(info, now, capacity):
     if not isinstance(data, dict):
         return {}
     when = data.get("observed_at")
-    slots, used = data.get("slots"), data.get("running")
+    slots, used, kept = data.get("slots"), data.get("running"), data.get("reserved", 0)
     if (
         type(when) is not int
         or not -2 <= now - when <= 15
         or type(slots) is not int
         or slots != capacity
         or type(used) is not int
-        or not 0 <= used <= slots
+        or type(kept) is not int
+        or not 0 <= used <= used + kept <= slots
         or type(data.get("queued")) is not int
         or data["queued"] != 0
-        or (info.get("can_start") is True and used == slots)
+        or (info.get("can_start") is True and used + kept == slots)
     ):
         return {}
-    result = {"slots": slots, "running": used, "queued": 0, "reported_at": when}
+    result = {"slots": slots, "running": used, "reserved": kept, "queued": 0, "reported_at": when}
     if "pool" in data:
         shared = data["pool"] if isinstance(data["pool"], dict) else {}
-        limit, busy = shared.get("slots"), shared.get("running")
-        if (type(limit) is not int or type(busy) is not int or not used <= busy <= limit <= 64
-                or (info.get("can_start") is True and busy == limit)):
+        limit, busy, held = shared.get("slots"), shared.get("running"), shared.get("reserved", 0)
+        if (any(type(n) is not int for n in (limit, busy, held))
+                or not (used <= busy <= busy + held <= limit <= 64 and kept <= held)
+                or (info.get("can_start") is True and busy + held == limit)):
             return {}
-        result["pool"] = {"slots": limit, "running": busy}
+        result["pool"] = {"slots": limit, "running": busy, "reserved": held}
+    bound = data.get("free_within_s")
+    if type(bound) is int and 0 < bound <= 86400 and info.get("can_start") is not True:
+        result["free_within_s"] = bound
     sample = data.get("sample_state")
     if sample in ("insufficient", "descriptive", "estimated"):
         result["sample_state"] = sample
@@ -70,11 +74,43 @@ def workload(info, now, capacity):
         "backend_seconds_p95",
         "request_output_tokens_per_s_p50",
         "completed_output_tokens_per_s",
+        "wait_seconds_p50",
+        "end_to_end_seconds_p50",
     ):
         v = data.get(key)
-        if type(v) in (int, float) and 0 < v < 1e9 and isfinite(v):
+        if type(v) in (int, float) and (0 < v or key == "wait_seconds_p50" and v == 0) and v < 1e9 and isfinite(v):
             result[key] = v
+    count, until = data.get("samples_at_least"), data.get("sampled_until")
+    if type(count) is int and 20 <= count <= 10_000 and type(until) is int and now - 125 <= until <= now + 2:
+        result.update(samples_at_least=count, sampled_until=until)
     return result
+
+
+def schedule(info, now):
+    """For somebody about to buy: what is known about the start and the end of an order, and how it is known."""
+    raw = info.get("load") if isinstance(info.get("load"), dict) else {}
+    load = workload(info, now, raw.get("slots"))
+    can_reserve = isinstance(info.get("reservations"), dict)
+    start = {True: "a slot is free now", False: "no slot is free now"}.get(info.get("can_start"), "unknown")
+    if load:
+        busy = load["running"] + load["reserved"] >= load["slots"]
+        start = "no slot is free now" if busy or start.startswith("no") else "a slot is free now"
+    estimated = load.get("sample_state") == "estimated"
+    return {
+        "start": start,
+        "reserved_for_you": "not yet; after you agree and before anything is paid" if can_reserve
+                            else "no: this seller runs an earlier version",
+        "slots": {k: load[k] for k in ("slots", "running", "reserved")} if load else None,
+        "free_within_s": load.get("free_within_s"),
+        "estimate": {"retry_after_s": load.get("retry_after_s"), "finish_s": load.get("estimated_finish_s"),
+                     "slow_finish_s": load.get("slow_finish_s")} if estimated else None,
+        "measured_by_seller": {
+            **{k: load.get(k) for k in ("wait_seconds_p50", "backend_seconds_p50", "end_to_end_seconds_p50",
+                                        "request_output_tokens_per_s_p50", "samples_at_least", "sampled_until")},
+        } if "samples_at_least" in load else None,
+        "ttft_ms": None,
+        "reported_at": load.get("reported_at"),
+    }
 
 
 class History:
@@ -115,6 +151,69 @@ class History:
         enough = len(done) >= 20 and len({t.buyer for t in done}) >= 10
         return {"refunded": counts["Refunded"], "rejected": counts["Rejected"],
                 **({"settled": len(done) if enough else None} if settled else {})}
+
+
+UNMEASURED = {"status": "unknown", "risk": {"factor": 1.0, "warning": False, "band": None}, "hours": []}
+
+
+class Capacity:
+    """Independent measurements, by node. Rebuilt from the chain and the evidence each time; nothing is stored.
+
+    A node answers for every pool it was in during the last day, so neither another configuration nor another
+    pool, let alone another name, leaves a measurement behind.
+    """
+
+    def __init__(self, chain, block, now, *, files=(), trust=None, reviewed=()):
+        """chain: of the node market, or None without one."""
+        self.known = nodes.read_nodes(chain, block) if chain else {}
+        configs = market.pool_configs(chain, block) if chain else []
+        self.account = None
+        if files:
+            checked, self.account = metering.check(
+                files, trust, configs, now, chain.deployment.nodes if chain else "")
+            reviewed = [*reviewed, *checked]
+        self.pools, self.lately, self.flagged = {}, {}, defaultdict(set)
+        declared = defaultdict(set)
+        for versions in self.known.values():
+            declared[versions[-1].pool].add(versions[-1].hardware)
+        # Without one agreed declaration there is nothing to measure against; that must not go unnoticed.
+        self.contradictory = {pool for pool, kinds in declared.items() if len(kinds) > 1}
+        first = now // HOUR * HOUR - 24 * HOUR
+        for node, versions in self.known.items():
+            self.lately[node] = [v.pool for v in versions if v.until is None or v.until > first]
+            for pool in {v.pool for v in versions}:
+                if pool not in self.pools:
+                    self.pools[pool] = pool_report(pool, now, configs=configs, reviewed=reviewed, details=True)
+                if self.pools[pool]["risk"]["factor"] < 1:
+                    self.flagged[versions[0].seller].add(pool)
+
+    def of(self, node):
+        """Report and pool that decide for a node: the current pool, unless another one weighs more."""
+        if node is None:
+            return UNMEASURED, None
+        current = self.known[node][-1].pool
+        worst = min([current, *self.lately[node]], key=lambda p: (self.pools[p]["risk"]["factor"], p != current))
+        return self.pools[worst], worst
+
+    def factor(self, node):
+        return self.of(node)[0]["risk"]["factor"]
+
+    def view(self, node, raw):
+        """The grounds for a score, for people: which hours, how much, what that did."""
+        report, pool = self.of(node)
+        hours, factor = report["hours"], report["risk"]["factor"]
+        return {
+            "status": report["status"],
+            "simulated": self.account["simulated"] if self.account and hours else None,
+            "complete_hours": len(hours),
+            "above_capacity": [h for h in hours if h["ratio"] > 1],
+            "pool": pool,
+            "earlier_pool": bool(pool) and pool != self.known[node][-1].pool,
+            "score_before": raw,
+            "factor": factor,
+            "score_after": round(raw * factor, 1),
+            "rule": "3 hours of 24 at 2 times the conservative capacity: x 0.35; at 1.5 times: x 0.60",
+        }
 
 
 def _probe(service, entry):
@@ -185,22 +284,22 @@ def _row(
     }
 
 
-def compare(chain, service=None, *, model="", max_price=None, trust=None, reviewed=()):
+def compare(chain, service=None, *, model="", max_price=None, trust=None, evidence=(), reviewed=()):
     """Take one chain snapshot. Default mode never contacts listings or requests a quote.
 
-    trust: which verifiers of operators this buyer believes (worldid.Trust).
-    reviewed: evidence.ReviewedHour of an independent meter that the caller trusts. Nothing in this package
-    produces any, and what sellers say must never be passed here; without it, capacity remains unknown.
+    trust: which verifiers of operators, and which meters, this buyer believes (worldid.Trust).
+    evidence: metering.Evidence; only statements of trusted meters that fit the chain are used.
+    reviewed: evidence.ReviewedHour that the caller has checked otherwise. What sellers say must never be passed
+    here. Without either, capacity remains unknown.
     """
     block = chain.height()
     anchor = chain.w3.eth.get_block(block)
     history = History(chain, block)
     now = history.time
     bound = chain.node_market() if chain.deployment.node_market else None
-    known = read_nodes(bound, block) if bound else {}
+    capacity = Capacity(bound, block, now, files=evidence, trust=trust, reviewed=reviewed)
+    known = capacity.known
     checked = worldid.certifications(bound, trust, block) if bound else {}
-    configs = market.pool_configs(bound, block) if bound else []
-    pools = {}
     board = [e for e in market.read_board(chain, block=block)[0] if e.state == "active"]
     candidates = market.choose(board, model, max_price)
     # A listing may assert any URL allowed by the local test network. Never follow it unless requested.
@@ -212,12 +311,6 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, review
     clock = int(time.time())
     rows = []
     signals = {}
-    flagged = defaultdict(set)  # seller -> pools that an independent meter found above what was declared
-    for versions in known.values():
-        for pool in {v.pool for v in versions}:
-            pools.setdefault(pool, pool_report(pool, now, configs=configs, reviewed=reviewed))
-            if pools[pool]["risk"]["factor"] < 1:
-                flagged[versions[0].seller].add(pool)
     for e, (state, info, observed) in zip(candidates, probed, strict=True):
         data = workload(info, clock, e.listing.capacity)
         if state == "available" and (
@@ -242,8 +335,7 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, review
                 load=data,
                 verified=check is not None and check.status == "certified",
                 countable=history.countable(e),
-                pool=pools[current.pool] if current else {"status": "unknown", "risk": {
-                    "factor": 1.0, "warning": False, "band": None}},
+                pool=capacity.of(e.node)[0],
             )
         )
         if e.seller not in signals:
@@ -251,9 +343,12 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, review
             signals[e.seller] = [k for k in ("concentrated", "reciprocal") if signal[k] is True]
         rows[-1].update(expires_at=e.expires_at, observed_at=observed, signals=signals[e.seller],
                         stable=e.stable, scope="node" if e.node else "seller")
-        if flagged[e.seller] - {current.pool if current else None}:
+        rows[-1]["evidence"] = capacity.view(e.node, rows[-1]["raw"])
+        if capacity.flagged[e.seller] - set(capacity.lately.get(e.node, ())):
             # Nobody knows whether the same hardware is at work here, so this lowers no score.
             rows[-1]["signals"] = [*signals[e.seller], "other_pool"]
+        if current and current.pool in capacity.contradictory:
+            rows[-1]["signals"] = [*rows[-1]["signals"], "contradictory_pool"]
         if check:
             rows[-1].update(identity_mode="verified" if check.environment == "production" else "mock",
                             identity_status=check.status, identity_expires_at=check.expires_at)
@@ -279,6 +374,7 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, review
         "block": block,
         "timestamp": now,
         "scope": "node, or seller without one",
+        "evidence": capacity.account,
         "rows": sorted(ranked, key=lambda r: r["state"] not in ("available", "unchecked")),
     }
 
@@ -333,6 +429,11 @@ def demo():
             "queued": behind,
             "request_output_tokens_per_s_p50": speed,
             "completed_output_tokens_per_s": round(speed * running * 0.92, 1),
+            "reserved": 0,
+            "wait_seconds_p50": round(behind * 1.4, 1),
+            "end_to_end_seconds_p50": round(behind * 1.4 + 512 / speed + 1.1, 2),
+            "samples_at_least": 20,
+            "sampled_until": now,
             "backend_seconds_p50": round(512 / speed + 0.6, 2),
             "backend_seconds_p95": round(512 / speed * 1.5 + 1, 2),
         }

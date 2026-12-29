@@ -185,7 +185,7 @@ def test_unpaid_order_is_reported_as_before(world, run, monkeypatch):
     """Recorded, but the payment never happened: that the chain does not know it is the right answer."""
     offer = world.buyer.request_offer(URL, PRICE)
     with monkeypatch.context() as patch:
-        patch.setattr(world.buyer, "_pay", lambda _: None)
+        patch.setattr(world.buyer, "_pay", lambda *_: None)
         purchase = world.buyer.fund(URL, offer, PROMPT, 32)
     done = run("orders")
     assert done.returncode == 0

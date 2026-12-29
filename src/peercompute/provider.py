@@ -19,6 +19,7 @@ from .performance import Performance
 from .protocol import (
     CHAIN_ID,
     NOT_PROOF,
+    NOWHERE,
     PROTOCOL,
     Address,
     Delivery,
@@ -26,8 +27,11 @@ from .protocol import (
     ProtocolError,
     Quote,
     Receipt,
+    Reservation,
     SignedFetch,
     SignedInference,
+    SignedReservation,
+    SignedSlotRequest,
     digest,
     new_salt,
     require_signer,
@@ -39,6 +43,8 @@ from .store import FINISHED, Store
 log = logging.getLogger("peercompute.provider")
 FETCH_MAX_AGE = 120
 CHAIN_MARGIN = 10  # seconds kept free for the delivery transaction
+# Against buyers who only occupy slots. Many funded addresses could still do it; that cannot be prevented here.
+UNPAID_LIMIT, UNPAID_WINDOW = 3, 600
 SLOTS_NOTE = (
     "slots held by this provider; a model server may keep working on a request that timed out here,"
     " so limit its own concurrency too"
@@ -52,9 +58,9 @@ WHY_NO_QUOTES = {
 
 
 class Refused(Exception):
-    def __init__(self, status: int, code: str, message: str):
+    def __init__(self, status: int, code: str, message: str, retry_after: int | None = None):
         super().__init__(message)
-        self.status, self.code, self.message = status, code, message
+        self.status, self.code, self.message, self.retry_after = status, code, message, retry_after
 
 
 def _why(error: Exception) -> str:
@@ -73,8 +79,17 @@ class ProviderService:
         self._pausing = threading.Lock()
         # "open", "paused" or, for a moment while resuming, "switching". A pause survives a restart.
         self._mode = "paused" if store.setting("paused") else "open"
-        self._slots = LoadReport(config.offer.max_concurrency, pool=nodes.pool(config))
+        self._pool_id = chain.node(self.binding.node).pool if self.binding else NOWHERE
+        self._reserving = threading.Lock()
+        self._slots = LoadReport(config.offer.max_concurrency, pool=nodes.pool(config),
+                                 timeout=config.offer.inference_timeout, wall=lambda: time.time())
+        for kept in store.held(int(time.time())):  # promised before a restart
+            if not self._slots.reserve(kept["order_id"], kept["until"]):
+                log.warning("cannot keep the slot reserved for order=%s", kept["order_id"])
         self.performance = Performance()
+        self._asked: dict[str, float] = {}
+        self._inference: dict[str, float] = {}
+        self._times: dict[str, dict] = {}
         self._payments_seen = -1  # last block whose payments are in the journal; starts over with each run
 
     def _require_own_contract(self) -> None:
@@ -144,12 +159,10 @@ class ProviderService:
     def info(self) -> dict:
         offer = self.config.offer
         extra = {}
-        used = self._slots.used
         free = self.store.open_count() < offer.max_open_orders if (
             self.chain.fee_bps or self.config.server.publish_load) else None
         if self.config.server.publish_load:
             extra["load"] = self._load(self._mode == "open" and free)
-            used = extra["load"]["running"]
         return {
             **extra,
             "protocol": PROTOCOL,
@@ -163,10 +176,11 @@ class ProviderService:
             "delivery_window": offer.delivery_window,
             "review_window": offer.review_window,
             "notice": NOT_PROOF,
+            "reservations": {"seconds": offer.reservation_ttl},
             **({"node": self.binding.model_dump()} if self.binding else {}),
             # Space for another quote is different from a slot to run it.
             **({"has_free_place": free,
-                "can_start": self._mode == "open" and used < self._slots.limit and self._slots.pool_free()}
+                "can_start": self._mode == "open" and self._slots.can_start()}
                if self.chain.fee_bps else {}),
         }
 
@@ -210,10 +224,82 @@ class ProviderService:
         log.info("quoted order=%s", order_id)
         return offer
 
+    # -- reserving ----------------------------------------------------------------------------------
+    def reserve(self, sent: SignedSlotRequest) -> SignedReservation | None:
+        """Keep a slot for the buyer of a quote who is about to pay, or, with `release`, give it back.
+
+        Each quote gets one reservation. Asking again returns the same one; once it is over, a new quote is needed.
+        """
+        request, order_id = sent.request, sent.request.orderId
+        row = self._row(order_id)
+        offer = Offer.model_validate_json(row["offer"])
+        quote = offer.quote
+        self._require(request, sent.signature, quote.buyer)
+        if abs(time.time() - request.issuedAt) > FETCH_MAX_AGE:
+            raise Refused(401, "stale", "signed request is too old; are both clocks right?")
+        if request.release:
+            return self._release(order_id, quote.buyer)
+        if self.paused or offer.terms != self.config.terms or offer.binding != self.binding:
+            raise Refused(503, "paused", "provider is not accepting this order; nothing was reserved")
+        if self._mode == "switching":
+            raise Refused(503, "busy", "provider is just resuming; retry", 1)
+        if row["state"] != "quoted" or self.chain.order(order_id).state != "None":
+            raise Refused(409, "order_used", "this order is paid already and needs no reservation")
+        if self.chain.now() > quote.expiresAt:
+            raise Refused(409, "expired", "the quote has expired")
+        if self.chain.balance(quote.buyer) < quote.amount:
+            raise Refused(402, "insufficient_balance", "a slot is kept only for buyers who could pay")
+        with self._reserving:
+            now = int(time.time())
+            if known := self.store.reservation(order_id):
+                if known["until"] > now:
+                    return SignedReservation.model_validate_json(known["signed"])
+                raise Refused(409, "reservation_over", "the reservation of this quote is over; get a new quote")
+            self._limit_unpaid(quote.buyer, now)
+            until = now + self.config.offer.reservation_ttl
+            reservation = Reservation(
+                orderId=order_id, buyer=quote.buyer, pool=self._pool_id, expiresAt=until,
+                node=self.binding.node if self.binding else NOWHERE, version=self.binding.version if self.binding else 0,
+            )
+            signed = SignedReservation(
+                reservation=reservation, signature=sign(reservation, self.escrow, self.chain.account))
+            if not self._slots.reserve(order_id, until):
+                raise self._busy("no free slot; nothing was reserved")
+            try:
+                self.store.add_reservation(order_id, quote.buyer, now, until, signed.model_dump_json())
+            except BaseException:
+                self._slots.cancel(order_id)
+                raise
+        log.info("reserved order=%s for %s s", order_id, until - now)
+        return signed
+
+    def _release(self, order_id: str, buyer: str) -> None:
+        with self._reserving:
+            now = int(time.time())
+            if self.store.reservation(order_id) is None:  # so that a request still on its way comes too late
+                self.store.add_reservation(order_id, buyer, now, now, None)
+            self.store.end_reservation(order_id, now)
+            self._slots.cancel(order_id)
+
+    def _limit_unpaid(self, buyer: str, now: int) -> None:
+        """One unpaid reservation at a time for each buyer, and few that come to nothing."""
+        recent = [r for r in self.store.unpaid_reservations(buyer, now - UNPAID_WINDOW)
+                  if self.chain.order(r["order_id"]).state == "None"]
+        if current := [r for r in recent if r["until"] > now]:
+            raise Refused(429, "too_many_reservations", "you already have a reservation that is not paid",
+                          current[0]["until"] - now)
+        if len(recent) >= UNPAID_LIMIT:
+            raise Refused(429, "too_many_reservations", "too many reservations without a payment",
+                          recent[-UNPAID_LIMIT]["made_at"] + UNPAID_WINDOW - now)
+
+    def _busy(self, message: str) -> Refused:
+        return Refused(503, "busy", message, self._slots.next_free())
+
     def status(self) -> dict:
         """For the owner only."""
         offer, orders, slots, mode = self.config.offer, self.store.counts(), self._slots.used, self._mode
         used = sum(number for state, number in orders.items() if state not in FINISHED)
+        reserved = self._slots.reserved
         reason = {"paused": "paused", "switching": "resuming"}.get(mode)
         if reason is None and used >= offer.max_open_orders:
             reason = "full"
@@ -231,7 +317,8 @@ class ProviderService:
                 "inference": {
                     "limit": self._slots.limit,
                     "used": slots,
-                    "free": self._slots.limit - slots,
+                    "reserved": reserved,
+                    "free": max(0, self._slots.limit - slots - reserved),
                     "timeout_seconds": offer.inference_timeout,
                     "note": SLOTS_NOTE,
                 },
@@ -265,18 +352,53 @@ class ProviderService:
 
         self._check_funding(order_id, offer.quote)
         self._require_open(order_id, offer)
-        ticket = self._slots.acquire(request.maxTokens, offer.quote.termsHash)
+        asked = self._asked_first(order_id)
+        waited = time.monotonic() - asked
+        ticket = self._slots.acquire(request.maxTokens, offer.quote.termsHash, order_id, waited)
         if ticket is None:
-            raise Refused(503, "busy", "all slots are in use; retry before the delivery deadline")
+            raise self._busy("all slots are in use; retry before the delivery deadline")
         try:
             if self.store.start(order_id, request_digest):
-                return self._run(order_id, offer, sent, request_digest, ticket)
+                delivery = self._run(order_id, offer, sent, request_digest, ticket)
+                self._answered(order_id, waited, time.monotonic() - asked)
+                return delivery
         finally:
             self._slots.release(ticket)
         if self._row(order_id)["state"] == "quoted":  # a pause was stored after the check above
             self._require_open(order_id, offer)
             raise Refused(503, "busy", "provider is just pausing or resuming; retry")
         return self._existing(order_id)
+
+    # Times of the latest orders, by this program's clock and in its memory only.
+    def _asked_first(self, order_id: str) -> float:
+        with self._reserving:
+            while len(self._asked) >= 1000:
+                self._asked.pop(next(iter(self._asked)))
+            return self._asked.setdefault(order_id, time.monotonic())
+
+    def _answered(self, order_id: str, waited: float, total: float) -> None:
+        self.performance.answered(waited, total)
+        with self._reserving:
+            self._asked.pop(order_id, None)
+            while len(self._times) >= 1000:
+                self._times.pop(next(iter(self._times)))
+            self._times[order_id] = {
+                "waited_s": round(waited, 3), "inference_s": self._inference.pop(order_id, None),
+                "end_to_end_s": round(total, 3), "ttft_ms": None, "measured_at": int(time.time())}
+
+    def timing(self, sent: SignedFetch) -> dict:
+        """What this seller measured for one order, for its buyer only."""
+        order_id = sent.fetch.orderId
+        self._require_fetch(sent)
+        if (known := self._times.get(order_id)) is None:
+            raise Refused(404, "not_measured", "no times are kept for this order")
+        return known
+
+    def _require_fetch(self, sent: SignedFetch) -> None:
+        offer = Offer.model_validate_json(self._row(sent.fetch.orderId)["offer"])
+        self._require(sent.fetch, sent.signature, offer.quote.buyer)
+        if abs(self.chain.now() - sent.fetch.issuedAt) > FETCH_MAX_AGE:
+            raise Refused(401, "stale", "signed fetch is too old")
 
     def _require_open(self, order_id: str, offer: Offer) -> None:
         """Friendly early answer for a paid order. What actually prevents a start is `Store.start`."""
@@ -287,12 +409,8 @@ class ProviderService:
             raise Refused(503, "busy", "provider is just resuming; retry")
 
     def result(self, sent: SignedFetch) -> Delivery:
-        order_id = sent.fetch.orderId
-        offer = Offer.model_validate_json(self._row(order_id)["offer"])
-        self._require(sent.fetch, sent.signature, offer.quote.buyer)
-        if abs(self.chain.now() - sent.fetch.issuedAt) > FETCH_MAX_AGE:
-            raise Refused(401, "stale", "signed fetch is too old")
-        return self._existing(order_id)
+        self._require_fetch(sent)
+        return self._existing(sent.fetch.orderId)
 
     def _run(self, order_id: str, offer: Offer, sent: SignedInference, request_digest: str, ticket) -> Delivery:
         request = sent.request
@@ -326,6 +444,9 @@ class ProviderService:
             log.warning("inference failed order=%s error=%s", order_id, type(error).__name__)
             self._give_back(order_id, "running")
             raise Refused(502, "inference_failed", "inference failed; the order is being refunded") from None
+        if len(self._inference) >= 1000:  # answers that never got on the chain
+            self._inference.clear()
+        self._inference[order_id] = round(duration, 3)
         self.performance.completed(duration, made.completion_tokens)
         self._slots.completed(ticket, duration, made.completion_tokens)
         if not in_time:
@@ -377,6 +498,7 @@ class ProviderService:
     def _give_back(self, order_id: str, state: str) -> None:
         # Only refund what is still in the state we decided on; another request may have started it.
         if self.store.move(order_id, state, "failed"):
+            self._slots.cancel(order_id)
             self._try_refund(order_id)
 
     def _try_refund(self, order_id: str) -> None:
@@ -435,6 +557,7 @@ class ProviderService:
             except Exception as error:  # whatever it is, the other orders must not wait for this one
                 log.warning("sweep will retry order=%s error=%s", order_id, _why(error))
         self.store.erase_outputs(now, self.config.offer.result_ttl)
+        self.store.forget_reservations(int(time.time()) - 86400)
 
     def _notice_payments(self) -> None:
         """One query for all payments since the last sweep, so that no unexpired quote has to be asked about."""
@@ -535,7 +658,11 @@ def _new_app() -> FastAPI:
 
     @app.exception_handler(Refused)
     def refused(_, error: Refused):
-        return JSONResponse({"error": error.code, "message": error.message}, error.status)
+        body = {"error": error.code, "message": error.message}
+        if error.retry_after is None:
+            return JSONResponse(body, error.status)
+        return JSONResponse({**body, "retry_after_s": error.retry_after}, error.status,
+                            {"Retry-After": str(error.retry_after)})
 
     def chain_down(_, error: Exception):  # never shows the error, which may quote the RPC url
         return JSONResponse({"error": "chain_unavailable", "message": "test chain unavailable"}, 503)
@@ -566,6 +693,10 @@ def public_app(service: ProviderService) -> FastAPI:
     def quote(buyer: Address) -> Offer:
         return service.quote(buyer)
 
+    @app.post("/v0/reservations", dependencies=[limit])
+    def reserve(sent: SignedSlotRequest) -> SignedReservation | dict:
+        return service.reserve(sent) or {"released": True}
+
     @app.post("/v0/inference", dependencies=[limit])
     def inference(sent: SignedInference) -> Delivery:
         return service.infer(sent)
@@ -573,6 +704,10 @@ def public_app(service: ProviderService) -> FastAPI:
     @app.post("/v0/result", dependencies=[limit])
     def result(sent: SignedFetch) -> Delivery:
         return service.result(sent)
+
+    @app.post("/v0/timing", dependencies=[limit])
+    def timing(sent: SignedFetch) -> dict:
+        return service.timing(sent)
 
     return app
 

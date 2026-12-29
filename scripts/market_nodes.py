@@ -31,6 +31,7 @@ class MarketRun(Run):
     published = None
     scenarios = 9
     secret_count = 9  # four keys, three admin tokens, the prompt and the answer
+    buyers = ("buyer",)
 
     def set_up(self) -> None:
         operator = self.nodes["operator"]
@@ -283,11 +284,15 @@ def run(timeout: float, kind: type[MarketRun] = MarketRun) -> dict:
         finally:
             cleanup = nodes.stop_all()
             secrets = nodes.secrets()
-            logs = "".join(p.read_text(encoding="utf-8") for p in nodes.logs if "buyer" not in p.name)
+            leaked = False
+            for path in nodes.logs:
+                text, node = path.read_text(encoding="utf-8"), path.stem.split("-", 1)[1]
+                # The only thing a buyer's own output may show is the answer that this buyer paid for.
+                leaked |= any(s in text for s in secrets if not (s == ANSWER and node in nodes.buyers))
             public = nodes.published
     report["scenarios"] = nodes.results
     # All of them must be known to look for them.
-    report["logs_are_clean"] = len(secrets) == nodes.secret_count and not any(secret in logs for secret in secrets)
+    report["logs_are_clean"] = len(secrets) == nodes.secret_count and not leaked
     report["listings_are_clean"] = public is not None and not any(s.encode() in public for s in secrets)
     report["cleanup"] = {**cleanup, "temporary_folder_removed": not Path(name).exists()}
     books = report.get("books", {"missing": False})

@@ -302,7 +302,7 @@ def test_status_explains_why_no_quotes_are_given(world, monkeypatch):
     assert "max_open_orders" in full["quotes"]["explanation"]
     assert full["capacity"]["inference"].pop("note")
     assert full["capacity"] == {"open_orders": {"limit": 1, "used": 1, "free": 0},
-                                "inference": {"limit": 1, "used": 0, "free": 1, "timeout_seconds": 5}}
+                                "inference": {"limit": 1, "used": 0, "reserved": 0, "free": 1, "timeout_seconds": 5}}
     provider.pause()
     assert status(world)["quotes"]["reason"] == "paused"
     provider._mode = "switching"
