@@ -233,7 +233,7 @@ function figure(value, kinds, more) {
   return node;
 }
 // The same in a table, quieter: what the marks mean stands once above it.
-const MARKS = {chain: ["链上", "本机测试链上的记录"], reckoned: ["估算", "按你填的字数算出"], measured: ["实测", "真实后端，本机计时"], simulated: ["模拟", "模拟后端或模拟机器"],
+const MARKS = {chain: ["链上", "本机测试链上的记录"], reckoned: ["估算", "按你填的字数算出"], measured: ["实测", "本机计时，不证明后端是真实模型"], simulated: ["模拟", "模拟后端或模拟机器"],
   seller: ["自报", "卖家自己说的，未核实"], unknown: ["未知", "没有数据，不当作零"]};
 const mark = kind => el("span", "k " + kind, MARKS[kind][0]);
 // Counts on while the page is open, so that an old number does not look new.
