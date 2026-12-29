@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 import recovery_lab
 
 from peercompute import cli, devchain, reconcile, recovery
-from peercompute.buyer import BuyerError, ProviderRefused
+from peercompute.buyer import BuyerError, BuyerService, ProviderRefused
 from peercompute.metered import StagedStream, TooLow
 from peercompute.protocol import charge, units
 from peercompute.webui import explain
@@ -60,6 +60,27 @@ def test_ended_anywhere_and_older_folders(tmp_path):
     assert not (wrong := [said for said in done.values() if said["wrong"]]), json.dumps(wrong)
     assert all(done[what]["held"] == [what[0]] and done[what]["refused_while_held"] in ("older_records", "paused") for what in lost)
     assert not any(done[what]["held"] for what in crashed)
+
+
+def test_program_never_ends_in_a_later_question_than_planned(tmp_path, monkeypatch):
+    """On a busy computer the first question may get no offer in time: then it is asked again. And a plan for a step that
+    never comes ends the program after its last step."""
+    info, late = BuyerService.info, []
+
+    def slow_once(*args, **more):
+        late.append(1)
+        if len(late) == 1:
+            raise ConnectionError("no answer within 3 s")
+        return info(*args, **more)
+
+    with recovery_lab.Lab(tmp_path) as lab:
+        monkeypatch.setattr(BuyerService, "info", slow_once)
+        said = recovery_lab.trial(lab, "seller", "staged", 13, 23)
+        assert len(late) > 1 and said["wrong"] == [] and said["next"] == "answered", said
+        assert (said["copy_of_step"], said["ended_after_step"]) == (13, 23)
+        said = recovery_lab.trial(lab, "seller", "staged", None, 40)
+        assert said["wrong"] == [] and said["next"] == "answered", said
+        assert said["ended_after_step"] == said["copy_of_step"] == said["steps"] < 40
 
 
 # -- seller ---------------------------------------------------------------------------------------------
