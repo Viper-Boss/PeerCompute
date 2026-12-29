@@ -130,7 +130,7 @@ const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = proc
     await now.locator("pre").waitFor();
     const share = () => bar.locator(".bar i").first().evaluate(n => parseFloat(n.style.width));
     await page.waitForFunction(() => { const i = document.querySelector("#s-live .bar i"); return i && parseFloat(i.style.width) > 5; }, null, {timeout: 15000});
-    const early = await share(), stop = await bar.locator(".bar b").evaluate(n => parseFloat(n.style.left));
+    const stop = await bar.locator(".bar b").evaluate(n => parseFloat(n.style.left));
     assert.ok(stop > 70 && stop < 80, "0.6 of 0.80 at most, not " + stop);
     assert.match(await bar.locator(".bar").getAttribute("aria-label"), /^已用 [\d.]+ 模拟 USDC，最高 0\.80\d* 模拟 USDC$/);
     const halt = now.getByRole("button", {name: "停止，只付已写出的部分"}), spot = await halt.boundingBox();
@@ -145,7 +145,9 @@ const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = proc
     if (folder) for (const part of ["live", "income"]) await piece(seller.locator("#" + part), path.join(folder, "desk-" + part + "-seller-" + size + ".png"));
     await page.getByRole("tab", {name: "我的订单"}).click();
     await orders.getByRole("button", {name: "去看或停止"}).click();
-    await page.waitForFunction(before => parseFloat(document.querySelector("#s-live .bar i").style.width) > before, early, {timeout: 8000});
+    await page.waitForTimeout(600);  // whatever was still on its way when the page was left
+    const back = await share();
+    await page.waitForFunction(before => parseFloat(document.querySelector("#s-live .bar i").style.width) > before, back, {timeout: 6000});
     await page.reload();
     await page.getByRole("tab", {name: "流式按量"}).click();
     const mine = page.locator("#s-list article").first();
