@@ -41,7 +41,7 @@
           "program": "dev chain",
           "checked": "open files and sockets",
           "listens_on_127.0.0.1": [
-            50615
+            49061
           ],
           "files_open_for_writing": [],
           "files_of_other_nodes_open": 0,
@@ -52,8 +52,8 @@
           "program": "provider run",
           "checked": "open files and sockets",
           "listens_on_127.0.0.1": [
-            38791,
-            54175
+            47505,
+            59291
           ],
           "files_open_for_writing": [
             ".peercompute/provider/fleet/machine-1/claims.sqlite",
@@ -71,8 +71,8 @@
           "program": "provider run",
           "checked": "open files and sockets",
           "listens_on_127.0.0.1": [
-            46255,
-            58071
+            36843,
+            45999
           ],
           "files_open_for_writing": [
             ".peercompute/provider/orders.sqlite",
@@ -86,8 +86,8 @@
           "program": "provider run",
           "checked": "open files and sockets",
           "listens_on_127.0.0.1": [
-            41767,
-            44035
+            35295,
+            54153
           ],
           "files_open_for_writing": [
             ".peercompute/provider/orders.sqlite",
@@ -101,7 +101,7 @@
           "program": "market api",
           "checked": "open files and sockets",
           "listens_on_127.0.0.1": [
-            34101
+            58205
           ],
           "files_open_for_writing": [
             ".peercompute/buyer/requests.sqlite"
@@ -114,7 +114,7 @@
           "program": "market hall",
           "checked": "open files and sockets",
           "listens_on_127.0.0.1": [
-            42295
+            33725
           ],
           "files_open_for_writing": [
             ".peercompute/buyer/requests.sqlite"
@@ -127,7 +127,7 @@
           "program": "relay run",
           "checked": "open files and sockets",
           "listens_on_127.0.0.1": [
-            42975
+            59247
           ],
           "files_open_for_writing": [],
           "files_of_other_nodes_open": 0,
@@ -138,7 +138,7 @@
           "program": "relay run",
           "checked": "open files and sockets",
           "listens_on_127.0.0.1": [
-            42105
+            37605
           ],
           "files_open_for_writing": [],
           "files_of_other_nodes_open": 0,
@@ -149,7 +149,7 @@
           "program": "relay run",
           "checked": "open files and sockets",
           "listens_on_127.0.0.1": [
-            46395
+            48269
           ],
           "files_open_for_writing": [],
           "files_of_other_nodes_open": 0,
@@ -235,7 +235,7 @@
       "inferences": 0,
       "payments": 0,
       "buyer_transactions": 0,
-      "seconds": 16.2,
+      "seconds": 7.9,
       "buyer_was": "buyer"
     },
     {
@@ -270,7 +270,7 @@
       "inferences": 1,
       "payments": 1,
       "buyer_transactions": 3,
-      "seconds": 20.2,
+      "seconds": 7.5,
       "buyer_was": "buyer"
     },
     {
@@ -307,7 +307,7 @@
       "inferences": 1,
       "payments": 1,
       "buyer_transactions": 3,
-      "seconds": 28.4,
+      "seconds": 11.4,
       "buyer_was": "buyer"
     },
     {
@@ -347,7 +347,7 @@
       "inferences": 0,
       "payments": 0,
       "buyer_transactions": 0,
-      "seconds": 37.2,
+      "seconds": 25.8,
       "buyer_was": "buyer"
     },
     {
@@ -382,7 +382,7 @@
       "inferences": 1,
       "payments": 1,
       "buyer_transactions": 3,
-      "seconds": 21.0,
+      "seconds": 9.4,
       "buyer_was": "dora"
     },
     {
@@ -417,7 +417,7 @@
       "inferences": 1,
       "payments": 1,
       "buyer_transactions": 3,
-      "seconds": 28.1,
+      "seconds": 8.5,
       "buyer_was": "dora"
     },
     {
@@ -451,7 +451,7 @@
       "inferences": 1,
       "payments": 1,
       "buyer_transactions": 3,
-      "seconds": 27.6,
+      "seconds": 9.8,
       "buyer_was": "buyer"
     },
     {
@@ -486,7 +486,7 @@
       "inferences": 1,
       "payments": 1,
       "buyer_transactions": 3,
-      "seconds": 26.7,
+      "seconds": 10.8,
       "buyer_was": "dora"
     },
     {
@@ -522,7 +522,7 @@
       "inferences": 1,
       "payments": 1,
       "buyer_transactions": 3,
-      "seconds": 27.1,
+      "seconds": 13.9,
       "buyer_was": "dora"
     },
     {
@@ -555,7 +555,7 @@
       "inferences": 1,
       "payments": 1,
       "buyer_transactions": 3,
-      "seconds": 17.0,
+      "seconds": 4.3,
       "buyer_was": "buyer"
     },
     {
@@ -588,7 +588,7 @@
       "inferences": 0,
       "payments": 0,
       "buyer_transactions": 0,
-      "seconds": 9.9,
+      "seconds": 4.9,
       "buyer_was": "buyer"
     }
   ],

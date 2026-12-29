@@ -39,7 +39,7 @@ flowchart TD
     E -->|交付| F{买家怎么决定}
     F -->|验收| S[卖家得 99%，维护费 1%]
     F -->|一直不表态| S
-    F -->|拒收| H[固定价单：双方各担一半<br/>按量单：已确认的照付]
+    F -->|拒收| H[固定价单：双方各担一半<br/>按量单：已确认的照付，<br/>未确认的最后一段各半]
     H --> I[可以申诉、说明、复核、更正<br/>只留记录，不移动钱]
 ```
 
@@ -208,7 +208,7 @@ flowchart TD
 uv run peercompute upgrade check .peercompute/provider
 ```
 
-换成新版程序后执行。中途断了，再执行一次就会接着做：
+换成新版程序后执行。中途断了，再执行一次就会接着做。如果测试链是旧版建的，要先[补上新合约](upgrade-lab.zh-CN.md#3-操作)：
 
 ```bash
 uv run peercompute upgrade run .peercompute/provider
@@ -220,7 +220,9 @@ uv run peercompute upgrade run .peercompute/provider
 uv run peercompute upgrade rollback .peercompute/provider deployment-old.json --format 5
 ```
 
-买家的文件夹是 `.peercompute/buyer`，命令相同。退回旧版不会恢复旧数据库，所以升级后的成交不会丢。
+之后用旧版程序和 `deployment-old.json` 启动，并删掉配置里旧版不认识的段落。退回旧版不会恢复旧数据库，所以升级后的成交不会丢。买家的文件夹是 `.peercompute/buyer`，命令相同。
+
+双方不必同时升级。对方版本太旧、做不到你要的计费方式时，会在付款前明确拒绝，见[兼容矩阵](upgrade-lab.zh-CN.md#1-兼容矩阵)。
 
 ### 旧单怎么结束
 
