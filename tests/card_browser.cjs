@@ -67,7 +67,7 @@ async function main() {
       for (const why of ["one slow window only", "too few answers"]) pairs(box, knownLines({...row, pace: {...row.pace, status: "unknown", why}}).filter(l => l[0] === "产能核对"));
       return box.textContent;
     });
-    for (const text of ["通常 14 秒，最迟 81 秒后（显卡正在跑别的模型）卖家自报模拟", "预测 P50 6 秒，P95 17 秒；实测 P50 6.2 秒，P95 48 秒；98% 不晚于预测上限",
+    for (const text of ["通常 14 秒，最迟 81 秒后（显卡正在跑别的模型）卖家自报模拟", "预测 P50 6 秒，P95 17 秒；模拟计时 P50 6.2 秒，P95 48 秒；98% 不晚于预测上限",
       "P50 6.4 秒，P95 31.0 秒模拟", "P50 41.5 字符/秒，P95 33.1 字符/秒", "异常：多个时段的吞吐量低于卖家自报", "首字偏慢，多为排队或换模型，不算产能异常", "证据不足：只有一个时段偏慢",
       "证据不足：同一时段的样本太少"]) assert.ok(lines.includes(text), text + " in " + lines);
     assert.ok(!/造假|欺诈|作弊/.test(lines));
@@ -79,7 +79,7 @@ async function main() {
     await hall.locator("dialog").getByRole("checkbox").check();
     await hall.locator("dialog").getByRole("button", {name: "确认锁款"}).click();
     await hall.locator("#orders article", {hasText: "已交付，待你决定"}).nth(size === "wide" ? 0 : 1).waitFor({timeout: 30000});
-    await until("the figures of one order", async () => /近一天等待预测 P50 .*实测 P50 .*满 20 次才有 P95/.test(await live.textContent()));
+    await until("the figures of one order", async () => /近一天等待预测 P50 .*模拟计时 P50 .*满 20 次才有 P95/.test(await live.textContent()));
     await picture(live, "card-seller-after-" + size);
     await second.close();
     await seller.close();

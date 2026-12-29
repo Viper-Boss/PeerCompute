@@ -171,7 +171,9 @@ def test_a_start_that_came_too_late_does_not_keep_the_model(rig):
 def test_an_answer_that_ended_while_loading_is_no_example(rig):
     one, two = rig.program("one", 16, stay=0), rig.program("two", 16, stay=0)
     for n in range(5):
-        one.release(one.acquire(key=str(n)))
+        run = one.acquire(key=str(n))
+        rig.clock.now += 6
+        one.release(run)
         one.leave()  # so that it is loaded once more
     one.acquire(key="5")
     assert two.plan()["start_typical_s"] is None and two.plan()["start_within_s"] == 81
@@ -184,6 +186,30 @@ def test_a_clock_that_is_set_back(rig):
     assert slots.card.loading() == 10 and slots.loading() == 10 and slots.card.view()["models"][0]["loading_s"] == 10
     slots.release(run)
     assert slots.plan()["start_within_s"] <= 10
+
+
+def test_many_at_once_sell_nothing_twice(rig):
+    """Eight programs start at the same moment. Whatever comes first, all that runs fits, and nobody has the same slot."""
+    sizes = [16, 12, 10, 8, 16, 12, 10, 8]
+    programs = [rig.program(f"m{n}", gb, seats=3) for n, gb in enumerate(sizes)]
+    for rounds in range(5):
+        rig.clock.now += 100
+        together, got = threading.Barrier(len(programs)), [None] * len(programs)
+
+        def start(n):
+            together.wait()
+            got[n] = programs[n].acquire(key=f"{rounds} {n}")
+
+        threads = [threading.Thread(target=start, args=(n,)) for n in range(len(programs))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        winners = [n for n, ticket in enumerate(got) if ticket]
+        assert winners and len(winners) <= 3 and sum(sizes[n] for n in winners) <= 24
+        assert {f"m{n}" for n in winners} == {m["name"] for m in programs[0].card.view()["models"] if m["running"]}
+        for n in winners:
+            programs[n].release(got[n])
 
 
 def test_a_program_that_dies_leaves_nothing_behind(rig):
@@ -507,6 +533,8 @@ def test_each_window_against_what_is_said_about_it():
 def test_only_the_same_day_and_a_margin_count():
     old = [(at - pace.DAY, first, speed) for at, first, speed in seen(40, 40)]
     assert pace.judge(old, CLAIM)["answers"] == 0 and pace.judge([(UNTIL, 1, 40)] * 40, CLAIM)["answers"] == 0
+    late = [(at - pace.DAY, 60_000, speed) for at, _, speed in seen(100, 100)]
+    assert pace.judge(late, CLAIM)["waiting"] is None, "a queue of yesterday"
     assert pace.judge(seen(65, 65), CLAIM)["status"] == "as said", "within 80 % of what 95 of 100 keep to"
     assert pace.judge(seen(63, 63), CLAIM)["status"] == "slower than said"
     rough = changed(chars_per_s_p5=None)

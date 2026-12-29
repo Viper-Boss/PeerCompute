@@ -87,7 +87,7 @@ function queueLines(q, made) {
   if (!q) return [];
   const from = ["seller", ...(q.simulated && !made.length ? ["simulated"] : made)], p = q.past;
   return [["开工预测", figure(startLine(q), from, "不是排位，也没有替你占位")],
-    ["近一天等待", p ? figure(waitsLine(p), from, "至少 " + p.samples_at_least + " 次") : figure(null, [], "不足 20 次，或还没过整点")]];
+    ["近一天等待", p ? figure(waitsLine(p, from.includes("simulated")), from, "至少 " + p.samples_at_least + " 次") : figure(null, [], "不足 20 次，或还没过整点")]];
 }
 // The buyer's own answers against what the seller says of the same day. A hint for this buyer, nothing more.
 function paceLine(c) {

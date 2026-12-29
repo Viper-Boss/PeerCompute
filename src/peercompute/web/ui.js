@@ -172,7 +172,7 @@ function startLine(q) {
   if (!q.start_within_s) return "可以马上开工";
   return (q.start_typical_s == null ? "" : "通常 " + secondsOf(q.start_typical_s) + "，") + "最迟 " + secondsOf(q.start_within_s) + "后" + (WHY_WAIT[q.why] ? "（" + WHY_WAIT[q.why] + "）" : "");
 }
-const waitsLine = p => "预测 " + (percentiles(p.foreseen_p50, p.foreseen_p95, secondsOf) || "未知") + "；实测 " + (percentiles(p.wait_p50, p.wait_p95, secondsOf) || "未知")
+const waitsLine = (p, simulated) => "预测 " + (percentiles(p.foreseen_p50, p.foreseen_p95, secondsOf) || "未知") + (simulated ? "；模拟计时 " : "；实测 ") + (percentiles(p.wait_p50, p.wait_p95, secondsOf) || "未知")
   + (p.in_time_percent == null ? "" : "；" + p.in_time_percent + "% 不晚于预测上限");
 // Seats that several machines of one seller share. Without a majority the number is unknown, never zero.
 function seatLines(f, alone) {

@@ -116,7 +116,7 @@ function showQueue(box, q) {
     m.gb + " GB", m.running, m.reserved]));
   pairs(box, [...(c ? [["可用显存", figure(c.usable_gb + " / " + c.memory_gb + " GB", ["simulated"])], ["共用名额", String(c.seats)]] : []),
     ["现在来一单", figure(startLine(q.now), ["simulated"].slice(q.simulated ? 0 : 1), "预测，不是排位")],
-    ["近一天等待", p ? figure(waitsLine(p), made, p.answers + " 次" + (p.answers < 20 ? "，满 20 次才有 P95" : "") + (c ? "，其中 " + p.switches_percent + "% 等过装载" : "")) : figure(null, [], "本次启动后还没有订单")]]);
+    ["近一天等待", p ? figure(waitsLine(p, q.simulated), made, p.answers + " 次" + (p.answers < 20 ? "，满 20 次才有 P95" : "") + (c ? "，其中 " + p.switches_percent + "% 等过装载" : "")) : figure(null, [], "本次启动后还没有订单")]]);
 }
 
 function field(parent, name, value, hint) {
