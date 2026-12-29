@@ -1,0 +1,602 @@
+{
+  "scope": "one computer, loopback only, test tokens, no real model; other networks were not tested",
+  "price": 250001,
+  "fee_percent": 1,
+  "passed": true,
+  "error": null,
+  "books": {
+    "same_for_everybody": true,
+    "add_up": true,
+    "orders": 8,
+    "fees_booked": 12720,
+    "fees_match_the_balance": true,
+    "nothing_left_locked": true
+  },
+  "scenarios": [
+    {
+      "name": "three relays, nothing bought",
+      "passed": true,
+      "state": null,
+      "maintenance_fee": 0,
+      "checks": {
+        "a relay that asks no seller knows both": true,
+        "the other buyer sees the same": true,
+        "it is known who said it": true,
+        "every program is there": true,
+        "nobody opens files of others": true,
+        "nobody listens or connects outside this computer": true,
+        "relays keep nothing": true,
+        "order records only with those who trade": true,
+        "keys only with those who trade": true,
+        "an order was made only if expected": true,
+        "balance changes": true,
+        "nothing lost or made": true,
+        "inferences = 0": true,
+        "payments = 0": true,
+        "buyer_transactions = 0": true
+      },
+      "programs": [
+        {
+          "node": "operator",
+          "program": "dev chain",
+          "checked": "open files and sockets",
+          "listens_on_127.0.0.1": [
+            50615
+          ],
+          "files_open_for_writing": [],
+          "files_of_other_nodes_open": 0,
+          "addresses_outside_this_computer": 0
+        },
+        {
+          "node": "alice",
+          "program": "provider run",
+          "checked": "open files and sockets",
+          "listens_on_127.0.0.1": [
+            38791,
+            54175
+          ],
+          "files_open_for_writing": [
+            ".peercompute/provider/fleet/machine-1/claims.sqlite",
+            ".peercompute/provider/fleet/machine-1/votes.sqlite",
+            ".peercompute/provider/fleet/machine-2/votes.sqlite",
+            ".peercompute/provider/fleet/machine-3/votes.sqlite",
+            ".peercompute/provider/orders.sqlite",
+            ".peercompute/provider/orders.sqlite.lock"
+          ],
+          "files_of_other_nodes_open": 0,
+          "addresses_outside_this_computer": 0
+        },
+        {
+          "node": "bob",
+          "program": "provider run",
+          "checked": "open files and sockets",
+          "listens_on_127.0.0.1": [
+            46255,
+            58071
+          ],
+          "files_open_for_writing": [
+            ".peercompute/provider/orders.sqlite",
+            ".peercompute/provider/orders.sqlite.lock"
+          ],
+          "files_of_other_nodes_open": 0,
+          "addresses_outside_this_computer": 0
+        },
+        {
+          "node": "direct",
+          "program": "provider run",
+          "checked": "open files and sockets",
+          "listens_on_127.0.0.1": [
+            41767,
+            44035
+          ],
+          "files_open_for_writing": [
+            ".peercompute/provider/orders.sqlite",
+            ".peercompute/provider/orders.sqlite.lock"
+          ],
+          "files_of_other_nodes_open": 0,
+          "addresses_outside_this_computer": 0
+        },
+        {
+          "node": "buyer",
+          "program": "market api",
+          "checked": "open files and sockets",
+          "listens_on_127.0.0.1": [
+            34101
+          ],
+          "files_open_for_writing": [
+            ".peercompute/buyer/requests.sqlite"
+          ],
+          "files_of_other_nodes_open": 0,
+          "addresses_outside_this_computer": 0
+        },
+        {
+          "node": "dora",
+          "program": "market hall",
+          "checked": "open files and sockets",
+          "listens_on_127.0.0.1": [
+            42295
+          ],
+          "files_open_for_writing": [
+            ".peercompute/buyer/requests.sqlite"
+          ],
+          "files_of_other_nodes_open": 0,
+          "addresses_outside_this_computer": 0
+        },
+        {
+          "node": "relay-1",
+          "program": "relay run",
+          "checked": "open files and sockets",
+          "listens_on_127.0.0.1": [
+            42975
+          ],
+          "files_open_for_writing": [],
+          "files_of_other_nodes_open": 0,
+          "addresses_outside_this_computer": 0
+        },
+        {
+          "node": "relay-2",
+          "program": "relay run",
+          "checked": "open files and sockets",
+          "listens_on_127.0.0.1": [
+            42105
+          ],
+          "files_open_for_writing": [],
+          "files_of_other_nodes_open": 0,
+          "addresses_outside_this_computer": 0
+        },
+        {
+          "node": "relay-3",
+          "program": "relay run",
+          "checked": "open files and sockets",
+          "listens_on_127.0.0.1": [
+            46395
+          ],
+          "files_open_for_writing": [],
+          "files_of_other_nodes_open": 0,
+          "addresses_outside_this_computer": 0
+        }
+      ],
+      "files": {
+        "operator": [
+          "deployment.json"
+        ],
+        "alice": [
+          ".peercompute/provider/admin-token",
+          ".peercompute/provider/fleet/machine-1/claims.sqlite",
+          ".peercompute/provider/fleet/machine-1/test-key",
+          ".peercompute/provider/fleet/machine-1/votes.sqlite",
+          ".peercompute/provider/fleet/machine-2/test-key",
+          ".peercompute/provider/fleet/machine-2/votes.sqlite",
+          ".peercompute/provider/fleet/machine-3/test-key",
+          ".peercompute/provider/fleet/machine-3/votes.sqlite",
+          ".peercompute/provider/orders.sqlite",
+          ".peercompute/provider/orders.sqlite.lock",
+          ".peercompute/provider/test-key",
+          "deployment.json",
+          "provider.toml"
+        ],
+        "bob": [
+          ".peercompute/provider/admin-token",
+          ".peercompute/provider/orders.sqlite",
+          ".peercompute/provider/orders.sqlite.lock",
+          ".peercompute/provider/test-key",
+          "deployment.json",
+          "provider.toml"
+        ],
+        "direct": [
+          ".peercompute/provider/admin-token",
+          ".peercompute/provider/orders.sqlite",
+          ".peercompute/provider/orders.sqlite.lock",
+          ".peercompute/provider/test-key",
+          "deployment.json",
+          "provider.toml"
+        ],
+        "buyer": [
+          ".peercompute/buyer/api-key",
+          ".peercompute/buyer/relay/heard.lock",
+          ".peercompute/buyer/relay/heard.sqlite",
+          ".peercompute/buyer/requests.sqlite",
+          ".peercompute/buyer/test-key",
+          "deployment.json",
+          "prompt.txt"
+        ],
+        "dora": [
+          ".peercompute/buyer/relay/heard.lock",
+          ".peercompute/buyer/relay/heard.sqlite",
+          ".peercompute/buyer/requests.sqlite",
+          ".peercompute/buyer/test-key",
+          "deployment.json",
+          "prompt.txt"
+        ],
+        "relay-1": [
+          "deployment.json"
+        ],
+        "relay-2": [
+          "deployment.json"
+        ],
+        "relay-3": [
+          "deployment.json"
+        ],
+        "relay-4": [],
+        "liar": []
+      },
+      "balance_changes": {
+        "alice": 0,
+        "bob": 0,
+        "direct": 0,
+        "buyer": 0,
+        "maintenance": 0,
+        "market contract": 0,
+        "contract without fee": 0,
+        "dora": 0,
+        "contract by use": 0,
+        "contracts by use without fee": 0
+      },
+      "inferences": 0,
+      "payments": 0,
+      "buyer_transactions": 0,
+      "seconds": 16.2,
+      "buyer_was": "buyer"
+    },
+    {
+      "name": "found through a relay, bought from the seller",
+      "passed": true,
+      "state": "Settled",
+      "maintenance_fee": 2500,
+      "checks": {
+        "found through a relay": true,
+        "the seller itself says that it is there": true,
+        "the buyer received the checked answer": true,
+        "an order was made only if expected": true,
+        "final state": true,
+        "balance changes": true,
+        "nothing lost or made": true,
+        "inferences = 1": true,
+        "payments = 1": true,
+        "buyer_transactions = 3": true
+      },
+      "balance_changes": {
+        "alice": 247501,
+        "bob": 0,
+        "direct": 0,
+        "buyer": -250001,
+        "maintenance": 2500,
+        "market contract": 0,
+        "contract without fee": 0,
+        "dora": 0,
+        "contract by use": 0,
+        "contracts by use without fee": 0
+      },
+      "inferences": 1,
+      "payments": 1,
+      "buyer_transactions": 3,
+      "seconds": 20.2,
+      "buyer_was": "buyer"
+    },
+    {
+      "name": "one relay stopped, paid by use",
+      "passed": true,
+      "state": "Settled",
+      "maintenance_fee": 110,
+      "checks": {
+        "one is not reached, two are": true,
+        "old news is called old": true,
+        "the seller itself still says it": true,
+        "paid by use, both counted the same": true,
+        "settled": true,
+        "an order was made only if expected": true,
+        "final state": true,
+        "balance changes": true,
+        "nothing lost or made": true,
+        "inferences = 1": true,
+        "payments = 1": true,
+        "buyer_transactions = 3": true
+      },
+      "balance_changes": {
+        "alice": 10890,
+        "bob": 0,
+        "direct": 0,
+        "buyer": -11000,
+        "maintenance": 110,
+        "market contract": 0,
+        "contract without fee": 0,
+        "dora": 0,
+        "contract by use": 0,
+        "contracts by use without fee": 0
+      },
+      "inferences": 1,
+      "payments": 1,
+      "buyer_transactions": 3,
+      "seconds": 28.4,
+      "buyer_was": "buyer"
+    },
+    {
+      "name": "relays that lie",
+      "passed": true,
+      "state": null,
+      "maintenance_fee": 0,
+      "checks": {
+        "a replaced listing does not come back": true,
+        "no lie changes a price or adds a listing": true,
+        "a changed price is not believed": true,
+        "a listing of a stranger is not shown": true,
+        "silence hides nobody": true,
+        "silence is noticed": true,
+        "nonsense and silence are not reached": true,
+        "among six liars the truth wins": true,
+        "the replaced revision cannot be bought": true,
+        "an order was made only if expected": true,
+        "balance changes": true,
+        "nothing lost or made": true,
+        "inferences = 0": true,
+        "payments = 0": true,
+        "buyer_transactions = 0": true
+      },
+      "balance_changes": {
+        "alice": 0,
+        "bob": 0,
+        "direct": 0,
+        "buyer": 0,
+        "maintenance": 0,
+        "market contract": 0,
+        "contract without fee": 0,
+        "dora": 0,
+        "contract by use": 0,
+        "contracts by use without fee": 0
+      },
+      "inferences": 0,
+      "payments": 0,
+      "buyer_transactions": 0,
+      "seconds": 37.2,
+      "buyer_was": "buyer"
+    },
+    {
+      "name": "replaced by a new, empty relay",
+      "passed": true,
+      "state": "Settled",
+      "maintenance_fee": 2500,
+      "checks": {
+        "the new relay knows both after a moment": true,
+        "the seller itself says that it is there": true,
+        "the buyer received the checked answer": true,
+        "an order was made only if expected": true,
+        "final state": true,
+        "balance changes": true,
+        "nothing lost or made": true,
+        "inferences = 1": true,
+        "payments = 1": true,
+        "buyer_transactions = 3": true
+      },
+      "balance_changes": {
+        "alice": 0,
+        "bob": 247501,
+        "direct": 0,
+        "buyer": 0,
+        "maintenance": 2500,
+        "market contract": 0,
+        "contract without fee": 0,
+        "dora": -250001,
+        "contract by use": 0,
+        "contracts by use without fee": 0
+      },
+      "inferences": 1,
+      "payments": 1,
+      "buyer_transactions": 3,
+      "seconds": 21.0,
+      "buyer_was": "dora"
+    },
+    {
+      "name": "all relays and pages killed during an order",
+      "passed": true,
+      "state": "Settled",
+      "maintenance_fee": 2500,
+      "checks": {
+        "only sellers and the chain are left": true,
+        "the answer comes from the seller": true,
+        "the order can be looked up": true,
+        "an order was made only if expected": true,
+        "final state": true,
+        "balance changes": true,
+        "nothing lost or made": true,
+        "inferences = 1": true,
+        "payments = 1": true,
+        "buyer_transactions = 3": true
+      },
+      "balance_changes": {
+        "alice": 247501,
+        "bob": 0,
+        "direct": 0,
+        "buyer": 0,
+        "maintenance": 2500,
+        "market contract": 0,
+        "contract without fee": 0,
+        "dora": -250001,
+        "contract by use": 0,
+        "contracts by use without fee": 0
+      },
+      "inferences": 1,
+      "payments": 1,
+      "buyer_transactions": 3,
+      "seconds": 28.1,
+      "buyer_was": "dora"
+    },
+    {
+      "name": "paid by use without any relay",
+      "passed": true,
+      "state": "Settled",
+      "maintenance_fee": 110,
+      "checks": {
+        "no relay answers": true,
+        "looked up and counted without it": true,
+        "an order was made only if expected": true,
+        "final state": true,
+        "balance changes": true,
+        "nothing lost or made": true,
+        "inferences = 1": true,
+        "payments = 1": true,
+        "buyer_transactions = 3": true
+      },
+      "balance_changes": {
+        "alice": 10890,
+        "bob": 0,
+        "direct": 0,
+        "buyer": -11000,
+        "maintenance": 110,
+        "market contract": 0,
+        "contract without fee": 0,
+        "dora": 0,
+        "contract by use": 0,
+        "contracts by use without fee": 0
+      },
+      "inferences": 1,
+      "payments": 1,
+      "buyer_transactions": 3,
+      "seconds": 27.6,
+      "buyer_was": "buyer"
+    },
+    {
+      "name": "one seller gone",
+      "passed": true,
+      "state": "Settled",
+      "maintenance_fee": 2500,
+      "checks": {
+        "only the other one is offered": true,
+        "the seller itself says that it is there": true,
+        "the buyer received the checked answer": true,
+        "an order was made only if expected": true,
+        "final state": true,
+        "balance changes": true,
+        "nothing lost or made": true,
+        "inferences = 1": true,
+        "payments = 1": true,
+        "buyer_transactions = 3": true
+      },
+      "balance_changes": {
+        "alice": 247501,
+        "bob": 0,
+        "direct": 0,
+        "buyer": 0,
+        "maintenance": 2500,
+        "market contract": 0,
+        "contract without fee": 0,
+        "dora": -250001,
+        "contract by use": 0,
+        "contracts by use without fee": 0
+      },
+      "inferences": 1,
+      "payments": 1,
+      "buyer_transactions": 3,
+      "seconds": 26.7,
+      "buyer_was": "dora"
+    },
+    {
+      "name": "seller and page restarted from their own files",
+      "passed": true,
+      "state": "Settled",
+      "maintenance_fee": 2500,
+      "checks": {
+        "the page knows the order again": true,
+        "the seller knows its orders again": true,
+        "the seller itself says that it is there": true,
+        "the buyer received the checked answer": true,
+        "an order was made only if expected": true,
+        "final state": true,
+        "balance changes": true,
+        "nothing lost or made": true,
+        "inferences = 1": true,
+        "payments = 1": true,
+        "buyer_transactions = 3": true
+      },
+      "balance_changes": {
+        "alice": 0,
+        "bob": 247501,
+        "direct": 0,
+        "buyer": 0,
+        "maintenance": 2500,
+        "market contract": 0,
+        "contract without fee": 0,
+        "dora": -250001,
+        "contract by use": 0,
+        "contracts by use without fee": 0
+      },
+      "inferences": 1,
+      "payments": 1,
+      "buyer_transactions": 3,
+      "seconds": 27.1,
+      "buyer_was": "dora"
+    },
+    {
+      "name": "known seller without a listing",
+      "passed": true,
+      "state": "Settled",
+      "maintenance_fee": 0,
+      "checks": {
+        "bought directly": true,
+        "an order was made only if expected": true,
+        "final state": true,
+        "balance changes": true,
+        "nothing lost or made": true,
+        "inferences = 1": true,
+        "payments = 1": true,
+        "buyer_transactions = 3": true
+      },
+      "balance_changes": {
+        "alice": 0,
+        "bob": 0,
+        "direct": 250001,
+        "buyer": -250001,
+        "maintenance": 0,
+        "market contract": 0,
+        "contract without fee": 0,
+        "dora": 0,
+        "contract by use": 0,
+        "contracts by use without fee": 0
+      },
+      "inferences": 1,
+      "payments": 1,
+      "buyer_transactions": 3,
+      "seconds": 17.0,
+      "buyer_was": "buyer"
+    },
+    {
+      "name": "the chain cannot be asked",
+      "passed": true,
+      "state": null,
+      "maintenance_fee": 0,
+      "checks": {
+        "shown as claimed, not for sale": true,
+        "own records and answers can still be read": true,
+        "an order was made only if expected": true,
+        "balance changes": true,
+        "nothing lost or made": true,
+        "inferences = 0": true,
+        "payments = 0": true,
+        "buyer_transactions = 0": true
+      },
+      "balance_changes": {
+        "alice": 0,
+        "bob": 0,
+        "direct": 0,
+        "buyer": 0,
+        "maintenance": 0,
+        "market contract": 0,
+        "contract without fee": 0,
+        "dora": 0,
+        "contract by use": 0,
+        "contracts by use without fee": 0
+      },
+      "inferences": 0,
+      "payments": 0,
+      "buyer_transactions": 0,
+      "seconds": 9.9,
+      "buyer_was": "buyer"
+    }
+  ],
+  "logs_are_clean": true,
+  "listings_are_clean": true,
+  "cleanup": {
+    "programs_that_had_to_be_killed": 0,
+    "ports_still_open": 0,
+    "temporary_folder_removed": true
+  }
+}
