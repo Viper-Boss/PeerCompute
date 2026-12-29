@@ -15,6 +15,8 @@ import re
 import threading
 from pathlib import Path
 
+from web3.exceptions import BlockNotFound
+
 from .chain import UNREACHABLE, Chain, ChainError, StagedChain
 from .local import read_private, write_private
 
@@ -116,7 +118,10 @@ class Check:
 
     def _went_back(self) -> bool:
         seen = self.store.setting("seen_block")
-        return seen is not None and (self.service.chain.height() < seen or self._block(seen) != self.store.setting("seen_hash"))
+        try:
+            return seen is not None and (self.service.chain.height() < seen or self._block(seen) != self.store.setting("seen_hash"))
+        except BlockNotFound:  # gone, whatever the height is by now. As an error it would come back in every sweep
+            return True
 
     def _remember_block(self) -> None:
         now = self.service.chain.height()
