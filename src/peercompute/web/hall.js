@@ -53,7 +53,18 @@ function priceSource(p) {
   if (!p || p.mode === "fixed") return "卖家挂牌的固定价";
   const push = p.demand_bps ? "，供需调整 " + (p.demand_bps > 0 ? "+" : "") + p.demand_bps / 100 + "%" : "，供需无调整";
   if (p.mode === "anchor") return "卖家锚价 " + usd(p.base) + push;
-  return p.base == null ? "市场成交不足，暂无自动价" : "市场成交中位价 " + usd(p.base) + push;
+  const why = NO_MARKET[p.status] || "行情不可用";
+  if (p.source === "fallback") return why + "，暂用卖家自定的备用价 " + usd(p.base);
+  return p.base == null ? why + "，暂无自动价" : "市场参考价 " + usd(p.base) + push;
+}
+// What stands behind a price that follows the market, and how old that is.
+function marketLines(p) {
+  const s = p && p.sample;
+  if (!s) return [["定价方式", p && p.mode === "anchor" ? "上下浮动，" + usd(p.floor) + " 至 " + usd(p.cap) : "固定价"]];
+  return [["定价方式", "跟随市价" + (p.rule === 2 ? "，加强保护" : "") + "，" + usd(p.floor) + " 至 " + usd(p.cap)],
+    ["行情样本", s.orders ? s.sellers + " 个卖家、" + s.buyers + " 个买家、" + s.orders + " 单" : "没有"],
+    ["最近一笔成交", s.newest ? moment(s.newest) : null], ["行情截至", moment(p.as_of) + "，每小时更新"],
+    ["正在跟上市价", p.source === "market" && p.seen !== p.base ? "成交中位价已到 " + usd(p.seen) + "，涨跌有限速" : null]];
 }
 function timeSource(t) {
   if (!t) return "未实测，不等于零";
@@ -115,17 +126,19 @@ function showMarket() {
     pairs(card, [
       ["卖家", r.name + " · " + brief(r.seller), "said"],
       ["价格来源", priceSource(r.pricing) + "，区块 " + from.price.block],
+      ...marketLines(r.pricing),
       ["评分", r.risk.factor < 1 ? r.score.toFixed(1) + " / 100，按独立计量下调" + (r.new ? "，暂无成交" : "") : r.new ? "暂无成交，不是好评" : r.score.toFixed(1) + " / 100，按链上记录"],
       ["卖家身份", !r.verified ? "无认证（自愿项）" : r.identity_mode === "verified" ? "World ID 已验证" : "模拟认证"],
       ["预计耗时", timeSource(r.pick.time)],
       ["产能计量", capacitySource(from.capacity)],
       ["拒收／退款", r.rejections + " ／ " + r.refunds + (r.corrected ? "，另有 " + r.corrected + " 次拒收已更正" : "")],
       ...knownLines(r),
-      ["按量计费", r.metered ? unitPrice(r.metered) : null],
+      ["按量计费", r.metered ? unitPrice(r.metered) + "，单价固定，不随市价变" : null],
       ["交付期限", "付款后 " + span(r.delivery_window) + "，逾期可全额退款"],
       ["输入／输出上限", r.terms.max_prompt_chars + " 字符 ／ " + r.terms.max_output_tokens + " token"]]);
     const row = el("div", "row foot", null, card);
     button(row, "获取报价（免费）", "do", () => getQuote(r));
+    if (r.pricing && r.pricing.negotiable) button(row, "自动议价（免费）", "plain", () => getQuote(r, true));
     if (r.metered) button(row, "流式提问（按量）", "plain", () => { streamSeller = r.node; return show("streams"); });
     const more = el("div", "", null, card), explain = async () => {
       const said = await api("review", {listing: r.node});
@@ -148,7 +161,7 @@ function showMarket() {
       const [seller, name] = e.node.split("/"), failed = e.checks.filter(c => !c.ok);
       const cell = (text, cls) => { const s = document.createElement("span"); s.className = cls || ""; s.textContent = text; return s; };
       return [cell(name + " · " + brief(seller), "said"), cell(e.model || "未知", "said"),
-        (failed.map(c => c.check === "available" && NOT_CONFIRMED[e.relay && e.relay.why] || whyNot(c)).join("；") || "暂无可确认的价格")
+        (failed.map(c => c.check === "available" && NOT_CONFIRMED[e.relay && e.relay.why] || whyNot(c)).join("；") || (e.price_status ? "暂无自动价：" + (NO_MARKET[e.price_status] || "行情不可用") : "暂无可确认的价格"))
           + (e.relay && !e.relay.may_order ? lastHeard(e.relay) : "")];
     }));
     el("p", "small dim", "未知的数据按未知处理，不会当成零或满足条件。", fold);
@@ -233,11 +246,11 @@ function showReplacing() {
 }
 
 // -- one quote, up to the payment -------------------------------------------------------------------
-async function getQuote(r) {
+async function getQuote(r, haggle) {
   const typed = $("f-budget").value.trim(), budget = typed ? units(typed) : r.price;
   if (!budget) throw new Error("请先把预算改成正确的数字，例如 0.3。");
   if (draft) await dropQuote(true);
-  draft = await api("quotes", {listing: r.node, revision: r.revision, budget,
+  draft = await api("quotes", {listing: r.node, revision: r.revision, budget, haggle: Boolean(haggle),
     instead_of: replacing && replacing.order});
   showQuote();
   $("quote").scrollIntoView({behavior: "smooth", block: "start"});
@@ -268,7 +281,9 @@ function showQuote() {
   el("div", "big num", usd(d.price), left);
   pairs(left, [
     ["价格来源", priceSource(d.pricing)],
-    ["价格上下限", d.pricing.floor ? usd(d.pricing.floor) + " 至 " + usd(d.pricing.cap) : null],
+    ...marketLines(d.pricing),
+    ["议价结果", d.list_price && d.list_price !== d.price ? "原价 " + usd(d.list_price) + "，谈成 " + usd(d.price) : null],
+    ["成交后", "付款金额按这份报价锁定，之后涨跌都不改"],
     ["计价区块", d.price_block],
     ["报价有效期", "还剩 " + span(d.expires_in) + "，到期后不能付款"],
     ["你的预算", usd(d.budget)],

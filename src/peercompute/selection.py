@@ -98,7 +98,8 @@ def select(rows: Sequence[Mapping], wish: Wish, now: int, block: int | None = No
         else:
             chosen.append((_key(row, wish), view))
     for row in unpriced:
-        excluded.append({"node": row["node"], "checks": [], "time": None, "sources": None, "because": "budget", "unknown": True})
+        excluded.append({"node": row["node"], "checks": [], "time": None, "sources": None, "because": "budget", "unknown": True,
+                         "price_status": (row.get("pricing") or {}).get("status")})
     chosen.sort(key=lambda pair: pair[0])
     ranked = []
     for place, (key, view) in enumerate(chosen):

@@ -29,6 +29,7 @@ from .webui import Yes
 log = logging.getLogger("peercompute.owner")
 Units = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,30}$")]
 Points = Annotated[int, Field(ge=0, le=10_000)]
+MONEY = ("anchor", "fallback", "floor", "cap")
 
 
 class Wanted(BaseModel):
@@ -36,8 +37,10 @@ class Wanted(BaseModel):
 
 
 class Moving(Wanted):
+    guarded: bool | None = None  # None: as it was
     mode: Literal["market", "anchor"]
     anchor: Units | None = None
+    fallback: Units | None = None
     up_bps: Points
     down_bps: Points
     floor: Units
@@ -179,7 +182,7 @@ class Owner:
         return {
             "version": self._read()[1], "market": service.chain.fee_bps > 0, "model": config.terms.model,
             "price": config.offer.price and str(config.offer.price),
-            "pricing": said and {k: str(v) if k in ("anchor", "floor", "cap") and v is not None else v
+            "pricing": said and {k: str(v) if k in MONEY and v is not None else v
                                  for k, v in said.items()},
             "idle": rules and {**{k: getattr(rules, k) for k in IdleWanted.model_fields if k != "version"},
                                "allowed": permitted, "listing": rules.listing},
@@ -289,8 +292,10 @@ class Owner:
         with self._lock:
             if moving:
                 said = wanted.pricing.model_dump()
+                if said["guarded"] is None:
+                    del said["guarded"], said["fallback"]
                 self._change(wanted.version, "pricing", {
-                    k: int(v) if k in ("anchor", "floor", "cap") and v is not None else v for k, v in said.items()})
+                    k: int(v) if k in MONEY and v is not None else v for k, v in said.items()})
             else:
                 self._change(wanted.version, "offer", {"price": int(wanted.price)})
             return {"saved": True, "listings": self._relist()}

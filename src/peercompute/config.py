@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .backends import Backend, OpenAIBackend, SimulatedBackend
-from .pricing import PriceRule
+from .pricing import GuardedRule, PriceRule
 from .protocol import Terms
 
 
@@ -50,8 +50,10 @@ class OfferConfig(Strict):
 class PricingConfig(Strict):
     """A price that moves by a public rule, see `pricing`. All of it but `negotiate_bps` is published."""
 
+    guarded: bool = Field(False, description="stricter limits against a market that a few could move (rule 2), for `market`")
     mode: Literal["market", "anchor"]
     anchor: int | None = Field(None, gt=0, description="your own number, for the mode `anchor`")
+    fallback: int | None = Field(None, gt=0, description="with `guarded`: your own price while the market makes none; without it nothing is sold then")
     up_bps: int = Field(0, ge=0, le=10_000)
     down_bps: int = Field(0, ge=0, le=10_000)
     floor: int = Field(gt=0, description="never less in total, whatever the market does")
@@ -65,7 +67,12 @@ class PricingConfig(Strict):
         return self
 
     def rule(self) -> PriceRule:
-        return PriceRule(**self.model_dump(exclude={"negotiate_bps"}), negotiable=self.negotiate_bps > 0)
+        said = {**self.model_dump(exclude={"negotiate_bps", "guarded"}), "negotiable": self.negotiate_bps > 0}
+        if self.guarded:
+            return GuardedRule(rule=2, **said)
+        if said.pop("fallback") is not None:
+            raise ValueError("a fallback needs guarded = true")
+        return PriceRule(**said)
 
 
 class IdleConfig(Strict):

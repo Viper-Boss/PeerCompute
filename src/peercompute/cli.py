@@ -1125,6 +1125,7 @@ def market_list(
         "not_taking_orders": [{"listing": e.ref, "now": state} for e, state in zip(found, now, strict=True)
                               if state not in (None, "available")],
         "without_a_price": [e.ref for e in entries if e.state == "active" and e.price is None],
+        "why_no_price": {e.ref: trading.price_view(e)["status"] for e in entries if e.state == "active" and e.price is None},
         "ignored": {**ignored, "replaced_revisions": replaced},
         "evidence": capacity.account,
         "ordering": ORDERING,
@@ -1304,7 +1305,7 @@ def market_preview(listing: str, rpc: Rpc = RPC, deployment: Deployed = DEPLOYME
 def market_negotiate(
     listing: Annotated[str, typer.Argument(help="SELLER/NAME as shown by `market list`.")],
     revision: Annotated[int, typer.Option(help="The revision you looked at.")],
-    max_spend: Annotated[int, typer.Option(help="Never bid more than this. The seller learns your bids, not this limit.")],
+    max_spend: Annotated[int, typer.Option(help="Never bid more than this. The seller learns your bids; the last one may reach this limit.")],
     start: Annotated[int | None, typer.Option(min=1, help="First bid; without it, 90% of the price of the hour.")] = None,
     rounds: Annotated[int, typer.Option(min=1, max=negotiation.ROUNDS)] = negotiation.ROUNDS,
     rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME,

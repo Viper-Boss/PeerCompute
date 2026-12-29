@@ -455,7 +455,7 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, eviden
         "scope": "node, or seller without one",
         "evidence": capacity.account,
         "without_a_price": sum(e.price is None for e in board),
-        "unpriced": [{"node": e.ref, "model": _label(e.listing.terms.model)} for e in board if e.price is None],
+        "unpriced": [{"node": e.ref, "model": _label(e.listing.terms.model), "pricing": market.price_view(e)} for e in board if e.price is None],
         "rows": sorted(ranked, key=lambda r: r["state"] not in ("available", "unchecked")),
     }
 
@@ -555,7 +555,7 @@ def exact(report):
     for row in report["rows"]:
         clean = {**row, "price": str(row["price"]), "fee": str(row["fee"])}
         if "pricing" in row:
-            clean["pricing"] = {k: str(v) if k in ("now", "base", "floor", "cap") and v is not None else v
+            clean["pricing"] = {k: str(v) if k in market.PRICES and v is not None else v
                                 for k, v in row["pricing"].items()}
         if row["weekly"]:
             clean["weekly"] = {**row["weekly"], "volume": str(row["weekly"]["volume"])}
