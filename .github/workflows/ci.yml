@@ -48,6 +48,7 @@ jobs:
           TWO_NODES_REPORT: two-nodes-report.json
           MARKET_REPORT: market-report.json
           CERTIFIED_REPORT: certified-report.json
+          HALL_REPORT: hall-report.json
       - name: Report of the two-node acceptance run
         if: always()
         shell: bash
@@ -60,6 +61,10 @@ jobs:
         if: always()
         shell: bash
         run: cat certified-report.json
+      - name: Report of the acceptance run of the trading hall and the console
+        if: always()
+        shell: bash
+        run: cat hall-report.json
       - name: Comparison page and load report, offline
         run: |
           node tests/test_comparison_ui.cjs

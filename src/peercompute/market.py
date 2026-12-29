@@ -180,6 +180,14 @@ def find(entries: list[Entry], ref: str) -> Entry:
     raise BuyerError("no such listing; use SELLER/NAME as `market list` shows it")
 
 
+def at_revision(chain: MarketChain, ref: str, revision: int) -> Entry:
+    entry = find(read_board(chain)[0], ref)
+    if entry.revision != revision:
+        raise BuyerError(f"the listing changed: you named revision {revision}, now it is {entry.revision}."
+                         " Nothing was paid; look at it again with `market quote`")
+    return entry
+
+
 def readiness(entry: Entry, info: dict, *, reserved: bool = False) -> str:
     """With a reservation, the order already has its place and its slot, which others see as taken."""
     listing = entry.listing

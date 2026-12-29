@@ -1,0 +1,69 @@
+"""The seller's console: a page in the browser in front of the admin port of a provider on this computer.
+
+It reads the admin token from the private folder and uses it for the few requests below, and for nothing else. The
+page never gets it.
+"""
+
+from pathlib import Path
+
+import httpx
+from fastapi import Body, FastAPI
+
+from .local import load_or_create_token
+from .webui import REFUSALS, Problem, new_app
+
+POSTS = {
+    "pause": "/pause", "resume": "/resume", "price": "/owner/price", "idle": "/owner/idle",
+    "idle-allow": "/owner/idle/allow", "idle-revoke": "/owner/idle/revoke", "publish": "/owner/publish",
+    "withdraw": "/owner/withdraw",
+}
+
+
+class Console:
+    def __init__(self, home: Path, admin_port: int, client=None):
+        self._home, self._base = home, f"http://127.0.0.1:{admin_port}"
+        self._http = client or httpx.Client(timeout=90, follow_redirects=False, trust_env=False)
+
+    def call(self, method: str, path: str, body: dict | None = None) -> dict:
+        headers = {"Authorization": f"Bearer {load_or_create_token(self._home)}"}
+        try:
+            response = self._http.request(method, self._base + path, headers=headers, json=body)
+        except httpx.HTTPError:
+            raise Problem("provider_down", "连不上卖家程序。请确认 provider run 正在运行，管理端口也一致。", 503) from None
+        try:
+            said = response.json()
+        except ValueError:
+            said = None
+        if response.status_code == 200 and isinstance(said, dict):
+            return said
+        if response.status_code == 401:
+            raise Problem("wrong_folder", "这个文件夹不属于正在运行的卖家程序。请检查 --home。", 409)
+        code = said.get("error") if isinstance(said, dict) else None
+        if response.status_code == 404:
+            raise Problem("old_provider", "卖家程序是旧版本，请更新后重启。", 409)
+        if code == "invalid":
+            raise Problem("bad_settings", REFUSALS["bad_settings"], 422)
+        if code == "chain_unavailable":
+            raise Problem("chain_unavailable", "卖家程序暂时连不上测试链。请稍后刷新，查看是否已生效。", 503)
+        raise Problem(code if code in REFUSALS else "refused", REFUSALS.get(code, "卖家程序没有接受这次操作。"), 409)
+
+    def state(self) -> dict:
+        return {"status": self.call("GET", "/status"), "owner": self.call("GET", "/owner")}
+
+
+def console_app(console: Console) -> FastAPI:
+    app = new_app({"/": "console.html", "/static/ui.css": "ui.css", "/static/ui.js": "ui.js",
+                   "/static/console.js": "console.js"})
+
+    @app.get("/api/state")
+    def state():
+        return console.state()
+
+    def forward(name: str, path: str) -> None:
+        @app.post(f"/api/{name}")
+        def post(body: dict | None = Body(None)):
+            return console.call("POST", path, body or {})
+
+    for name, path in POSTS.items():
+        forward(name, path)
+    return app

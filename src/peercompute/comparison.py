@@ -470,9 +470,8 @@ def demo():
     return {"demo": True, "block": None, "timestamp": now, "scope": "synthetic", "rows": market_order(rows)}
 
 
-def render(report):
-    page = files("peercompute").joinpath("comparison.html").read_text(encoding="utf-8")
-    # The JSON is data, never HTML. Eliminate HTML end tags and retain exact integer amounts.
+def exact(report):
+    """Amounts as text, since a browser would round large numbers."""
     data = {**report, "rows": []}
     for row in report["rows"]:
         clean = {**row, "price": str(row["price"]), "fee": str(row["fee"])}
@@ -482,7 +481,13 @@ def render(report):
         if row["weekly"]:
             clean["weekly"] = {**row["weekly"], "volume": str(row["weekly"]["volume"])}
         data["rows"].append(clean)
-    payload = json.dumps(data, allow_nan=False, ensure_ascii=True, separators=(",", ":")).replace(
+    return data
+
+
+def render(report):
+    page = files("peercompute").joinpath("comparison.html").read_text(encoding="utf-8")
+    # The JSON is data, never HTML. Eliminate HTML end tags and retain exact integer amounts.
+    payload = json.dumps(exact(report), allow_nan=False, ensure_ascii=True, separators=(",", ":")).replace(
         "<", "\\u003c"
     )
     return page.replace("%%REPORT%%", payload)

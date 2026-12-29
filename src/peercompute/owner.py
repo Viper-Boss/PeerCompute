@@ -1,0 +1,309 @@
+"""What the owner of a running provider can look at and change, through the admin port only.
+
+The configuration file stays the one place that says what is offered: a change is written there first, comments and
+all, so that a restart and the command line see the same. Quotes that were signed before stay as they are.
+"""
+
+import hashlib
+import json
+import logging
+import os
+import re
+import secrets
+import shutil
+import threading
+import time
+import tomllib
+from pathlib import Path
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from . import idle, market
+from .chain import UNREACHABLE, ChainError
+from .config import ProviderConfig
+from .protocol import fee_on
+from .provider import ProviderService, Refused
+from .webui import Yes
+
+log = logging.getLogger("peercompute.owner")
+Units = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,30}$")]
+Points = Annotated[int, Field(ge=0, le=10_000)]
+
+
+class Wanted(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Moving(Wanted):
+    mode: Literal["market", "anchor"]
+    anchor: Units | None = None
+    up_bps: Points
+    down_bps: Points
+    floor: Units
+    cap: Units
+    negotiate_bps: Points
+
+
+class PriceWanted(Wanted):
+    version: str  # of the settings the owner was looking at
+    price: Units | None = None
+    pricing: Moving | None = None
+
+
+class IdleWanted(Wanted):
+    version: str
+    enabled: bool
+    min_idle_seconds: int
+    min_vram_gb: float
+    max_power_w: float
+    max_temperature_c: float
+    settle_seconds: int
+    hours: list[str] = Field(max_length=10)
+
+
+class Agreed(Wanted):
+    version: str
+    agreed: Yes
+
+
+class Listed(Wanted):
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")
+    lifetime: int = Field(86400, ge=300, le=30 * 86400)
+
+
+class Named(Wanted):
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")
+
+
+def edit(text: str, section: str, changes: dict) -> str:
+    """Set (or with None remove) plain values in one section, leaving every other character alone. ValueError if the
+    result would not say exactly what was wanted, for example because a value goes over several lines."""
+    wanted = tomllib.loads(text)
+    if section not in wanted:
+        raise ValueError(f"no section [{section}]")
+    for key, value in changes.items():
+        wanted[section].pop(key, None)
+        if value is not None:
+            wanted[section][key] = value
+    lines = text.splitlines(keepends=True)
+    start = next((i for i, line in enumerate(lines) if re.match(rf"\s*\[\s*{section}\s*\]\s*(#.*)?$", line)), None)
+    if start is None:
+        raise ValueError("the section is written in another way")
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"\s*\[", lines[i])), len(lines))
+    ending = "\r\n" if lines[start].endswith("\r\n") else "\n"
+    if not lines[start].endswith("\n"):
+        lines[start] += ending
+    for key, value in changes.items():
+        at = next((i for i in range(start + 1, end) if re.match(rf"\s*{key}\s*=", lines[i])), None)
+        if value is None:
+            if at is not None:
+                del lines[at]
+                end -= 1
+            continue
+        said = json.dumps(value, ensure_ascii=False)  # numbers, true/false, plain strings and lists look the same
+        if at is None:
+            lines.insert(start + 1, f"{key} = {said}{ending}")
+            end += 1
+            continue
+        parts = re.fullmatch(r"""(\s*\w+\s*=\s*)((?:"[^"]*"|'[^']*'|[^#"'\r\n])*?)(\s*(?:#[^\r\n]*)?)(\r?\n)?""", lines[at])
+        if parts is None:
+            raise ValueError("a value is written in a way this program does not change")
+        lines[at] = parts[1] + said + parts[3] + (parts[4] or "")
+    result = "".join(lines)
+    try:
+        good = tomllib.loads(result) == wanted
+    except tomllib.TOMLDecodeError:
+        good = False
+    if not good:
+        raise ValueError("a value is written in a way this program does not change")
+    return result
+
+
+def _replace(path: Path, data: bytes) -> None:
+    """At once or not at all, with the same permissions."""
+    temporary = path.with_name(f".{path.name}.{secrets.token_hex(4)}")
+    try:
+        with open(temporary, "xb") as file:
+            shutil.copymode(path, temporary)
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _fixed_part(config: ProviderConfig) -> dict:
+    said = config.model_dump(mode="json", exclude={"pricing", "idle"})
+    said["offer"].pop("price")
+    return said
+
+
+class Owner:
+    def __init__(self, service: ProviderService, path: Path, home: Path):
+        self.service, self.path, self.home = service, Path(path).resolve(), home
+        self._lock = threading.Lock()
+
+    # -- looking ------------------------------------------------------------------------------------
+    def _read(self) -> tuple[bytes, str]:
+        try:
+            data = self.path.read_bytes()
+        except OSError:
+            raise Refused(409, "restart_needed", "the configuration file cannot be read") from None
+        return data, hashlib.sha256(data).hexdigest()[:16]
+
+    def view(self) -> dict:
+        """No question, no answer, no key and no file name."""
+        service, config = self.service, self.service.config
+        rules, permitted = config.idle, False
+        if rules:
+            permitted = idle.allowed(self.home, config, service.address)
+        try:
+            listings = self._listings()
+        except (ChainError, *UNREACHABLE):
+            listings = None
+        said = config.pricing and config.pricing.model_dump()
+        return {
+            "version": self._read()[1], "market": service.chain.fee_bps > 0, "model": config.terms.model,
+            "price": config.offer.price and str(config.offer.price),
+            "pricing": said and {k: str(v) if k in ("anchor", "floor", "cap") and v is not None else v
+                                 for k, v in said.items()},
+            "idle": rules and {**{k: getattr(rules, k) for k in IdleWanted.model_fields if k != "version"},
+                               "allowed": permitted, "listing": rules.listing},
+            "orders": self.orders(), "listings": listings,
+        }
+
+    def orders(self) -> list[dict]:
+        """Those not finished yet, with what they would bring. Buyers appear by the start of their address only."""
+        now, bps, found = int(time.time()), self.service.chain.fee_bps, []
+        held = {row["order_id"]: row["until"] for row in self.service.store.held(now)}
+        for row in self.service.store.open_rows():
+            quote = json.loads(row["offer"])["quote"]
+            amount = int(quote["amount"])
+            state = row["state"]
+            if state == "quoted":
+                state = "paid" if row["deliver_by"] else "reserved" if row["id"] in held else "quoted"
+            until = row["deliver_by"] or (held.get(row["id"]) if state == "reserved" else row["pay_by"])
+            found.append({"order": row["id"], "state": state, "buyer": str(quote["buyer"])[:8], "amount": str(amount),
+                          "fee": str(fee_on(amount, bps)), "net": str(amount - fee_on(amount, bps)), "until": until})
+        return found
+
+    def _own(self) -> list[market.Entry]:
+        chain, here = self.service.chain, f"http://127.0.0.1:{self.service.config.server.public_port}"
+        if not chain.fee_bps:
+            return []
+        return [e for e in market.read_board(chain)[0] if e.seller == self.service.address and e.listing
+                and (e.listing.market, e.listing.url) == (chain.deployment.escrow, here)]
+
+    def _listings(self) -> list[dict]:
+        found = []
+        for entry in self._own():
+            try:
+                same = market.listing_from(self.service.config, entry.listing.name, self.service.chain) == entry.listing
+            except (ChainError, market.BuyerError):
+                same = False
+            found.append({"name": entry.listing.name, "state": entry.state, "revision": entry.revision,
+                          "expires_at": entry.expires_at, "up_to_date": same})
+        return found
+
+    # -- changing -----------------------------------------------------------------------------------
+    def _change(self, version: str, section: str, changes: dict) -> None:
+        data, current = self._read()
+        if version != current:
+            raise Refused(409, "settings_changed", "the settings were changed meanwhile")
+        text = data.decode("utf-8-sig")
+        try:
+            if ProviderConfig.model_validate(tomllib.loads(text)) != self.service.config:
+                raise Refused(409, "restart_needed", "the file was edited since the start")
+            new_text = edit(text, section, changes)
+            config = ProviderConfig.model_validate(tomllib.loads(new_text))
+        except ValidationError:
+            raise Refused(422, "bad_settings", "these settings do not fit together") from None
+        except (ValueError, UnicodeDecodeError):
+            raise Refused(409, "edit_by_hand", "the file cannot be changed safely from here") from None
+        chain, rule = self.service.chain, config.pricing and config.pricing.rule()
+        if chain.fee_bps and (rule.cap if rule else config.offer.price) > chain.max_amount():
+            raise Refused(422, "bad_settings", "more than the market accepts for one order")
+        if config.idle and config.idle.enabled and not chain.fee_bps:
+            raise Refused(409, "needs_market", "selling while idle needs --market")
+        assert _fixed_part(config) == _fixed_part(self.service.config)
+        idle.revoke(self.home)  # consent was given for something else; it does not come back by changing back
+        _replace(self.path, (b"\xef\xbb\xbf" if data.startswith(b"\xef\xbb\xbf") else b"") + new_text.encode())
+        self.service.adopt(config)
+        if config.idle and config.idle.enabled:
+            idle.IdleGuard(self.service, config, self.home)
+        elif self.service.guard is not None:
+            self.service.close_for_owner()
+            self.service.guard = None
+        log.info("settings changed: %s", section)
+
+    def change_price(self, wanted: PriceWanted) -> dict:
+        moving = self.service.config.pricing is not None
+        if (wanted.price is None) == (wanted.pricing is None) or moving != (wanted.pricing is not None):
+            raise Refused(409, "other_mode", "changing between a fixed and a moving price needs the file and a restart")
+        with self._lock:
+            if moving:
+                said = wanted.pricing.model_dump()
+                self._change(wanted.version, "pricing", {
+                    k: int(v) if k in ("anchor", "floor", "cap") and v is not None else v for k, v in said.items()})
+            else:
+                self._change(wanted.version, "offer", {"price": int(wanted.price)})
+            return {"saved": True, "listings": self._relist()}
+
+    def change_idle(self, wanted: IdleWanted) -> dict:
+        if self.service.config.idle is None:
+            raise Refused(409, "no_idle_section", "the file has no [idle]")
+        with self._lock:
+            self._change(wanted.version, "idle", wanted.model_dump(exclude={"version"}))
+        return {"saved": True}
+
+    def allow_idle(self, wanted: Agreed) -> dict:
+        with self._lock:
+            if wanted.version != self._read()[1]:
+                raise Refused(409, "settings_changed", "the settings were changed meanwhile")
+            if self.service.guard is None:
+                raise Refused(409, "idle_off", "selling while idle is off")
+            idle.allow(self.home, self.service.config, self.service.address)
+        return {"allowed": True}
+
+    def revoke_idle(self) -> dict:
+        idle.revoke(self.home)
+        if self.service.guard is not None:
+            self.service.guard.ready()  # closes at once
+        return {"allowed": False}
+
+    def _relist(self) -> list[dict]:
+        """Listings that still say the old price get the new one, until the same moment as before. The one of the idle
+        guard is left to it, which counts its changes."""
+        done, guarded = [], self.service.guard and self.service.config.idle.listing
+        try:
+            entries = [e for e in self._own() if e.state == "active" and e.listing.name != guarded]
+        except (ChainError, *UNREACHABLE):
+            return [{"name": None, "updated": False}]
+        for entry in entries:
+            try:
+                chain = self.service.chain
+                listing = market.listing_from(self.service.config, entry.listing.name, chain)
+                if listing != entry.listing:
+                    market.publish(chain, listing, entry.expires_at - chain.block_time())
+                done.append({"name": entry.listing.name, "updated": True})
+            except (ChainError, market.BuyerError, *UNREACHABLE) as error:
+                log.warning("listing not changed: %s", type(error).__name__)
+                done.append({"name": entry.listing.name, "updated": False})
+        return done
+
+    def publish(self, wanted: Listed) -> dict:
+        if not self.service.chain.fee_bps:
+            raise Refused(409, "needs_market", "listings need --market")
+        with self._lock:
+            listing = market.listing_from(self.service.config, wanted.name, self.service.chain)
+            return market.publish(self.service.chain, listing, wanted.lifetime)
+
+    def withdraw(self, wanted: Named) -> dict:
+        with self._lock:
+            entry = next((e for e in self._own() if e.listing.name == wanted.name and e.state == "active"), None)
+            if entry is None:
+                raise Refused(409, "not_listed", "no active listing of this name")
+            self.service.chain.withdraw(entry.service, entry.revision + 1)
+        return {"withdrawn": wanted.name}

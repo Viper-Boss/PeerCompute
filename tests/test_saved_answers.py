@@ -15,7 +15,7 @@ from conftest import PRICE, START, URL
 from test_buyer_status import PROMPT, ask, commands, everything  # noqa: F401  (`ask` is a fixture)
 from typer.testing import CliRunner
 
-from peercompute import cli
+from peercompute import buyer, cli
 from peercompute.backends import Generation
 from peercompute.buyer import stored_purchase
 from peercompute.chain import ChainError
@@ -253,8 +253,8 @@ def test_other_fields_are_not_guessed_either(world, result, delivered, change_to
 
 
 def test_an_answer_is_checked_once_per_command(world, monkeypatch, delivered):
-    real, checked = cli.local_problems, []
-    monkeypatch.setattr(cli, "local_problems", lambda *a: checked.append(1) or real(*a))
+    real, checked = buyer.local_problems, []
+    monkeypatch.setattr(buyer, "local_problems", lambda *a: checked.append(1) or real(*a))
     world.deployment.save(world.tmp / "deployment.json")
     where = ["--home", str(world.buyer_home)]
     chain = ["--rpc", world.rpc, "--deployment", str(world.tmp / "deployment.json")]

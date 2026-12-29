@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PeerCompute 卖家控制台</title>
+<link rel="stylesheet" href="/static/ui.css">
+</head>
+<body>
+<header><div class="in"><h1>Peer<b>Compute</b> 卖家控制台</h1><span class="tag">本机模拟 · 测试币</span><span id="who"></span></div></header>
+<main class="in">
+  <p class="note limits">仅限本机模拟链和测试币。改价只影响新报价，已签出的报价按原价履行。</p>
+  <div id="live"></div>
+  <div class="split"><div id="price"></div><div id="idle"></div></div>
+  <div id="listings"></div>
+</main>
+<div id="toast" role="alert" hidden></div>
+<script src="/static/ui.js"></script>
+<script src="/static/console.js"></script>
+</body>
+</html>

@@ -58,6 +58,12 @@ Prices that follow finished orders, automatic agreement on a price, and selling 
 uv run peercompute market compare --demo --html demo.html
 ```
 
+Do all of it in a browser instead: a trading hall for buyers, a console for sellers and an account of the maintenance fee, all in Chinese and on this computer only / 也可以全程在浏览器里操作，包括买家交易大厅、卖家控制台和维护费看板（中文界面，仅限本机）: **[交易大厅（中文）](docs/hall.zh-CN.md)**
+
+```bash
+uv run python scripts/hall_demo.py
+```
+
 Real models, two computers and all commands / 真实模型、两台电脑及全部命令: **[使用指南（中文）](docs/guide.zh-CN.md)** · [测试报告](docs/test-report-v0.1.1.zh-CN.md)
 
 ### Known limits / 已知局限

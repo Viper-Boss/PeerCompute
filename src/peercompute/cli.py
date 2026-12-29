@@ -7,7 +7,6 @@ import sys
 import threading
 import time
 import unicodedata
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 
@@ -17,7 +16,7 @@ import uvicorn
 from requests import RequestException
 from web3.exceptions import Web3Exception
 
-from . import comparison, devchain, idle, metering, negotiation, nodes, worldid
+from . import comparison, devchain, idle, metering, negotiation, nodes, webui, worldid
 from . import market as trading
 from .advice import advise, as_text, deadline_view, deadlines, moment, passed
 from .buyer import (
@@ -25,6 +24,7 @@ from .buyer import (
     BuyerService,
     ProviderRefused,
     Purchase,
+    SavedAnswer,
     UnusableRecord,
     check_url,
     recorded_orders,
@@ -32,13 +32,16 @@ from .buyer import (
 )
 from .chain import UNREACHABLE, Chain, ChainError, Deployment, MarketChain, Order
 from .config import ProviderConfig, sha256_file
+from .console import Console, console_app
+from .fees import FeeIndex
+from .hall import Hall, hall_app
 from .local import LockedError, existing_address, load_or_create_key, load_or_create_token, write_private
+from .owner import Owner
 from .procs import interrupt_on_termination
 from .protocol import NOT_PROOF, ProtocolError, sign
 from .provider import ProviderService, admin_app, public_app
 from .store import Store
 from .tape import Tape
-from .verify import local_problems
 
 LIMITS = (
     "Test chain only; tokens are worthless. If you reject a delivery the price is split in half; if you stay "
@@ -152,19 +155,19 @@ def provider_run(
         return uvicorn.Server(uvicorn.Config(application, host="127.0.0.1", port=port, access_log=False))
 
     public = server(public_app(service), settings.server.public_port)
-    admin = server(admin_app(service, token), settings.server.admin_port)
+    admin = server(admin_app(service, token, Owner(service, config, home)), settings.server.admin_port)
     stop = threading.Event()
-    guard = None
     if settings.idle and settings.idle.enabled:
         if not through_market:
             service.store.close()
             raise ChainError("[idle] lists and sells through the market: add --market")
-        guard = idle.IdleGuard(service, settings, home)
+        idle.IdleGuard(service, settings, home)
 
     def watching():
         while not stop.wait(1):
             try:
-                guard.tick()
+                if guard := service.guard:  # the owner may switch it on or off, or change its rules, meanwhile
+                    guard.tick()
             except Exception as error:
                 logging.getLogger("peercompute").warning("idle guard: %s", type(error).__name__)
 
@@ -175,13 +178,12 @@ def provider_run(
             except Exception as error:
                 logging.getLogger("peercompute").warning("sweep failed: %s", type(error).__name__)
 
-    threads = [threading.Thread(target=housekeeping), threading.Thread(target=admin.run)]
-    if guard:
-        threads.append(threading.Thread(target=watching))
+    threads = [threading.Thread(target=run) for run in (housekeeping, watching, admin.run)]
+    if service.guard:
         typer.echo("SIMULATED idle signals: takes orders only while they say that nobody needs this computer")
     for thread in threads:
         thread.start()
-    if service.paused and not guard:
+    if service.paused and not service.guard:
         typer.echo("still paused from last time; `provider resume` takes orders again")
     typer.echo(f"seller {service.address}\npublic http://127.0.0.1:{settings.server.public_port}\n{LIMITS}")
     if through_market:
@@ -263,6 +265,22 @@ def provider_price(config: Path, rpc: Rpc = RPC, deployment: Deployed = DEPLOYME
 
 
 AdminPort = Annotated[int, typer.Option("--admin-port")]
+PagePort = Annotated[int, typer.Option("--port", min=1024, max=65535, help="On 127.0.0.1 only.")]
+
+
+def _open_page(application, port: int, what: str) -> None:
+    """Serves one of the local pages until Ctrl+C. The address contains a key that is new each time."""
+    gate, key = webui.protect(application, port)
+    typer.echo(f"{what}\nhttp://127.0.0.1:{port}/#key={key}\n"
+               "Open exactly this address. It is for you only: whoever has it can act for you while this program runs."
+               f"\n{LIMITS}")
+    webui.serve(gate, port)
+
+
+@provider.command("console")
+def provider_console(port: PagePort = 8812, admin_port: AdminPort = 8701, home: Home = SELLER_HOME):
+    """Open the seller's console (in Chinese) for a provider that is running on this computer."""
+    _open_page(console_app(Console(home, admin_port)), port, "卖家控制台（仅本机）")
 
 
 @provider.command("status")
@@ -349,40 +367,6 @@ def buyer_history(
 
 DO_NOT_ASSUME = "do not assume that it was paid, delivered or refunded"
 NO_RECORD = "no record of this order in this folder, so its result cannot be fetched from here"
-
-
-@dataclass(frozen=True)
-class SavedAnswer:
-    """What can be said without any network about the answer in a buyer's record. All commands show this one view."""
-
-    order_id: str
-    problems: list[str]  # found now, in the stored content itself
-    delivery_ok: bool | None  # noted when it was received; includes the check against the chain
-
-    @classmethod
-    def of(cls, purchase: Purchase | None) -> "SavedAnswer | None":
-        if purchase is None or purchase.delivery is None:
-            return None
-        found = local_problems(purchase.offer, purchase.sent, purchase.delivery)
-        return cls(purchase.order_id, found, purchase.delivery_ok)
-
-    @property
-    def viewable(self) -> bool:
-        return not self.problems and self.delivery_ok is not False
-
-    @property
-    def command(self) -> str:
-        return f"buyer result {self.order_id}{' --show' if self.viewable else ''}"
-
-    def fields(self) -> dict:
-        return {
-            "locally_consistent": not self.problems,
-            "checks_when_received": {True: "passed", False: "failed", None: "not recorded"}[self.delivery_ok],
-            "viewable": self.viewable,
-        }
-
-    def trouble(self) -> str:
-        return "it does not pass the checks" if self.problems else "it failed the checks when it was received"
 
 
 def _about(saved: SavedAnswer | None) -> str:
@@ -1156,7 +1140,7 @@ def market_negotiate(
     """Agree on a lower price with the seller's program. Pays nothing: the result is a quote that is locked for a
     short time, and `market buy --locked` asks you before it is paid. Exit code 4 if there is no agreement."""
     chain = _market(rpc, deployment, home, key=True)
-    entry = _entry_at(chain, listing, revision)
+    entry = trading.at_revision(chain, listing, revision)
     chain = chain.settling(entry.listing.market)
     priced, steps = negotiation.negotiate(_asker(chain, home), entry, max_spend, Tape(chain), start, rounds)
     if priced is None:
@@ -1167,14 +1151,6 @@ def market_negotiate(
         "agreed": True, "order": order_id, "steps": steps, "price": quote.amount, "price_of_the_hour": priced.tag.listAmount, "paid": False,
         "locked_until": moment(quote.expiresAt), "costs": trading.costs(chain, quote.amount),
         "buy_with": f"market buy {entry.ref} --revision {entry.revision} --max-spend {quote.amount} --locked {order_id}"}))
-
-
-def _entry_at(chain: MarketChain, listing: str, revision: int) -> trading.Entry:
-    entry = trading.find(trading.read_board(chain)[0], listing)
-    if entry.revision != revision:
-        raise BuyerError(f"the listing changed: you named revision {revision}, now it is {entry.revision}."
-                         " Nothing was paid; look at it again with `market quote`")
-    return entry
 
 
 @market.command("buy")
@@ -1195,7 +1171,7 @@ def market_buy(
     """Buy from exactly this listing. Never changes to another seller; other `buyer` commands work as usual after."""
     text = prompt_file.read_text(encoding="utf-8-sig") if prompt_file else prompt
     chain = _market(rpc, deployment, home, key=True)
-    entry = _entry_at(chain, listing, revision)
+    entry = trading.at_revision(chain, listing, revision)
     chain = chain.settling(entry.listing.market)
     service, priced = _asker(chain, home), None
     if locked:
@@ -1213,6 +1189,31 @@ def market_buy(
               pricing={**trading.price_view(entry), "locked_until": moment(offer.quote.expiresAt),
                        **({"price_of_the_hour": priced.tag.listAmount} if priced else {})},
               schedule=comparison.schedule(info, int(time.time())))
+
+
+@market.command("hall")
+def market_hall(
+    port: PagePort = 8811, verifiers: Verifiers = None, evidence: EvidenceFiles = None,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME,
+):
+    """Open the buyer's trading hall (in Chinese) in a browser on this computer: compare, pay, accept or reject."""
+    files, chain = _evidence(evidence, verifiers), _market(rpc, deployment, home, key=True)
+    hall = Hall(chain, home, trust=worldid.Trust.load(verifiers) if verifiers else None, evidence=files,
+                client=httpx.Client(timeout=30, follow_redirects=False, trust_env=False))
+    try:
+        _open_page(hall_app(hall), port, "买家交易大厅（仅本机）")
+    finally:
+        hall.close()
+
+
+@market.command("fees")
+def market_fees(rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
+    """The maintenance fees, order by order, and what left the maintenance address. Only reads. Exit code 1 if
+    something does not add up."""
+    view = FeeIndex(_market(rpc, deployment)).view()
+    typer.echo(_plain_json(view))
+    if not view["books_agree"]:
+        raise typer.Exit(1)
 
 
 @market.command("ledger")

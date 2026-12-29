@@ -1,0 +1,80 @@
+:root {
+  --ink:#11313a; --dim:#546b70; --line:#dce6e5; --pale:#f1f6f5; --teal:#00715f;
+  --teal-bg:#e2f6ee; --warn:#8c4907; --warn-bg:#fff3dc; --red:#ac332b; --red-bg:#fff0ec;
+}
+* {box-sizing:border-box; min-width:0}
+body {margin:0; background:var(--pale); color:var(--ink); font:15px/1.6 "Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif; overflow-wrap:anywhere}
+button,input,select,textarea {font:inherit; color:inherit}
+h1,h2,h3,p,dl,dd {margin:0}
+h1 {font-size:20px} h2 {font-size:19px} h3 {font-size:16px}
+small,.small {font-size:13px}
+.dim {color:var(--dim)} .red {color:var(--red)} .amber {color:var(--warn)} .green {color:var(--teal)}
+[hidden] {display:none!important}
+.id,.said {unicode-bidi:isolate}
+.num {font-variant-numeric:tabular-nums}
+header {background:#102e37; color:#fff}
+header .in {display:flex; flex-wrap:wrap; align-items:center; gap:8px 18px; min-height:62px; padding-block:10px}
+.in {max-width:1240px; margin:auto; padding-inline:clamp(14px,3vw,36px)}
+header b {color:#80ecd6}
+.tag {border:1px solid #50767c; color:#bafaea; border-radius:6px; padding:2px 10px; font-size:13px}
+#who {margin-left:auto; font-size:14px; color:#d9e8e8}
+nav {background:#fff; border-bottom:1px solid var(--line)}
+nav .in {display:flex; gap:4px}
+nav button {border:0; background:none; padding:13px 14px; border-bottom:3px solid transparent; color:var(--dim); font-weight:600}
+nav button[aria-selected=true] {color:var(--teal); border-color:var(--teal)}
+main {padding-block:18px 60px}
+.panel {background:#fff; border:1px solid var(--line); border-radius:12px; padding:18px 20px; margin-bottom:16px}
+.stack>*+* {margin-top:12px}
+.row {display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px}
+.spread {justify-content:space-between}
+.note {border-radius:8px; padding:9px 13px; background:#edf4f4; font-size:14px}
+.note.amber {background:var(--warn-bg)} .note.red {background:var(--red-bg)} .note.green {background:var(--teal-bg)}
+.limits {margin-bottom:16px}
+button.do,button.plain,button.danger {border-radius:8px; padding:8px 16px; font-weight:600; border:1px solid var(--teal); background:var(--teal); color:#fff}
+button.plain {background:#fff; color:var(--teal); border-color:#a9c9c4}
+button.danger {background:#fff; color:var(--red); border-color:#dcaaa4}
+button {cursor:pointer}
+button:disabled {opacity:.5; cursor:default}
+:focus-visible {outline:3px solid #1b74bd; outline-offset:2px}
+label {display:block; font-size:14px; font-weight:600}
+label.check {display:flex; align-items:flex-start; gap:9px; font-weight:500}
+label.check input {width:18px; height:18px; margin:3px 0 0; flex:none; accent-color:var(--teal)}
+input:not([type=checkbox]),select {min-height:42px}
+input:not([type=checkbox]),select,textarea {display:block; width:100%; margin-top:4px; background:#fbfdfd; border:1px solid #a9bfbe; padding:8px 10px; border-radius:7px; font-weight:400}
+textarea {min-height:110px; resize:vertical}
+.fields {display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px 16px; align-items:end}
+.pill {display:inline-block; font-size:13px; font-weight:600; padding:1px 9px; border-radius:6px; background:#eef3f3; color:var(--dim); white-space:nowrap}
+.pill.green {background:var(--teal-bg); color:var(--teal)} .pill.amber {background:var(--warn-bg); color:var(--warn)} .pill.red {background:var(--red-bg); color:var(--red)}
+.offers {display:grid; grid-template-columns:repeat(auto-fill,minmax(290px,1fr)); gap:14px}
+.offer {margin:0; display:flex; flex-direction:column; gap:10px}
+.offer h3 {display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden}
+.offer .do {margin-top:auto}
+.big {font-size:24px; font-weight:680; line-height:1.25}
+dl {display:grid; grid-template-columns:auto 1fr; gap:5px 16px; font-size:14px}
+dt {color:var(--dim)} dd {text-align:right}
+.split {display:grid; grid-template-columns:1fr 1fr; gap:16px 28px; align-items:start}
+.tiles {display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-bottom:16px}
+.tiles+.note {margin-bottom:16px}
+.tile {margin:0; padding:14px 16px}
+.tile small {display:block}
+pre {white-space:pre-wrap; margin:0; background:#f5f9f8; border:1px solid var(--line); border-radius:8px; padding:12px; max-height:420px; overflow:auto; font:14px/1.6 ui-monospace,Consolas,"Noto Sans CJK SC",monospace; unicode-bidi:plaintext}
+table {width:100%; border-collapse:collapse; font-size:14px}
+th,td {text-align:left; padding:8px 10px; border-bottom:1px solid #e8efee; vertical-align:top}
+th {color:var(--dim); font-weight:600}
+.r {text-align:right}
+dialog {border:0; border-radius:14px; padding:22px; width:min(480px,calc(100vw - 28px)); color:inherit; box-shadow:0 20px 60px #0b252d55}
+dialog::backdrop {background:#0b252d88}
+#toast {position:fixed; left:50%; bottom:20px; transform:translateX(-50%); width:max-content; max-width:calc(100vw - 28px); background:#102e37; color:#fff; padding:11px 18px; border-radius:9px; z-index:9}
+#toast.bad {background:var(--red)}
+@media (max-width:760px) {
+  .split {grid-template-columns:1fr}
+  .tiles {grid-template-columns:1fr 1fr}
+  .panel {padding:15px}
+  #who {margin-left:0; width:100%}
+  nav button {flex:1; padding-inline:6px}
+  thead {position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%)}
+  tr {display:block; padding:10px 0; border-bottom:1px solid var(--line)}
+  td {display:flex; justify-content:space-between; gap:16px; border:0; padding:3px 0; text-align:right}
+  td::before {content:attr(data-k); color:var(--dim); flex:none; text-align:left}
+  .wide {flex:1 1 100%}
+}
