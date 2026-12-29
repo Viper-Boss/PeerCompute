@@ -1,0 +1,207 @@
+"""What the two local web pages share: who may call them, and how trouble is told in Chinese.
+
+They listen on 127.0.0.1 only. That alone does not keep other programs, other users of this computer or web pages
+out, so every request to /api needs a key that is new with each start. It stands in the part of the address that a
+browser never sends (after #), the page keeps it for its own tab, and there is no cookie another port could receive.
+"""
+
+import hmac
+import json
+import secrets
+import threading
+import unicodedata
+from contextlib import suppress
+from importlib.resources import files
+from typing import Annotated
+
+import uvicorn
+from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
+from pydantic import AfterValidator, Field
+
+from .buyer import BuyerError, ProviderRefused, UnusableRecord
+from .chain import UNREACHABLE, ChainError
+from .local import LockedError
+from .protocol import ProtocolError
+from .provider import BodyLimit
+
+def _really(said: bool) -> bool:
+    if not said:
+        raise ValueError("not agreed")
+    return said
+
+
+Yes = Annotated[bool, Field(strict=True), AfterValidator(_really)]  # `Literal[True]` would take a 1 as well
+KEY_HEADER = "x-peercompute-key"
+HEADERS = {
+    "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+                               "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "x-content-type-options": "nosniff", "x-frame-options": "DENY", "referrer-policy": "no-referrer",
+    "cache-control": "no-store", "cross-origin-resource-policy": "same-origin",
+}
+
+
+class Problem(Exception):
+    """Something to tell the user. `message` is written here, never taken from a seller."""
+
+    def __init__(self, code: str, message: str, status: int = 409, retry_after: int | None = None):
+        super().__init__(message)
+        self.code, self.message, self.status, self.retry_after = code, message, status, retry_after
+
+
+# Codes of the seller's program. Only these words are shown, whatever else a seller sends.
+REFUSALS = {
+    "paused": "卖家已暂停接单。", "busy": "卖家现在没有空位。", "full": "卖家的订单已满。",
+    "expired": "报价已过期，请重新获取报价。", "reservation_over": "这份报价的预留已结束，请重新获取报价。",
+    "too_many_reservations": "你最近有未付款的预留，卖家要求稍后再试。",
+    "insufficient_balance": "你的测试币余额不足。", "no_price": "成交数据不够，卖家暂时无法自动报价。",
+    "rate_limited": "请求太频繁，请稍后再试。", "running": "卖家还在推理，请稍后再取。",
+    "not_started": "卖家还没有开始处理，请稍后再取。", "refunded": "卖家无法完成这一单，正在退款。",
+    "inference_failed": "卖家推理失败，正在退款。", "erased": "卖家已删除这份结果，无法再次取回。",
+    "not_funded": "测试链上还没有这一单的付款。", "chain_unavailable": "卖家暂时连不上测试链。",
+    "order_used": "这份报价已经付过款。", "price_changed": "价格刚刚更新，请重新获取报价。",
+    "bad_settings": "设置无效。请检查：底价 ≤ 锚价 ≤ 封顶，浮幅为 0 到 10000 的整数，时段格式如 22:00-08:00。",
+    "settings_changed": "设置刚刚在别处改过，请刷新后重试。", "no_idle_section": "配置文件里没有 [idle] 段，请先加上。",
+    "restart_needed": "配置文件在启动后被改过。请先重启卖家程序，再从这里修改。",
+    "edit_by_hand": "配置文件的写法较特殊，无法安全地自动修改。请手动修改后重启。",
+    "other_mode": "固定价与浮动价之间的切换，需要修改配置文件并重启。",
+    "idle_off": "闲时出售没有开启。", "still_paused": "暂时无法核对测试链上的订单，仍保持暂停。请稍后再试。",
+    "needs_market": "这项功能需要用 --market 启动卖家程序。", "not_listed": "没有这个名称的有效挂牌。",
+}
+# Words of this program itself, looked for in this order.
+PHRASES = (
+    ("is above the limit", "over_budget", "价格超过你的预算，没有付款。"),
+    ("the limit", "over_budget", "价格超过你的预算，没有付款。"),
+    ("token approval succeeded", "approved_only", "最后一次检查没有通过，没有付款。测试币授权可能仍然保留。"),
+    ("expired", "expired", "报价或挂牌已过期，没有付款。请重新获取报价。"),
+    ("reservation is over", "reservation_over", "预留已结束，没有付款。请重新获取报价。"),
+    ("insufficient balance", "insufficient_balance", "测试币余额不足，没有付款。"),
+    ("listing changed", "listing_changed", "卖家刚刚修改了挂牌，没有付款。请重新查看。"),
+    ("differ", "listing_changed", "卖家给出的内容与挂牌不一致，没有付款。"),
+    ("provider is", "seller_changed", "卖家的状态已变化，没有付款。"),
+    ("this listing is", "listing_gone", "这个挂牌已下架或失效。"),
+    ("no such listing", "listing_gone", "找不到这个挂牌。"),
+    ("cannot reserve", "old_seller", "卖家的程序版本太旧，不能预留名额，没有付款。"),
+    ("different request", "other_request", "这份报价已用于另一个问题，请重新获取报价。"),
+    ("price", "bad_price", "卖家的报价没有通过价格核对，没有付款。"),
+    ("WrongState", "state_changed", "订单状态已变化，请刷新后再看。"),
+    ("TooLate", "too_late", "已超过期限，不能再这样操作。"), ("TooEarly", "too_early", "还没到允许操作的时间。"),
+    ("InsufficientBalance", "insufficient_balance", "测试币余额不足。"),
+    ("insufficient funds", "no_gas", "测试 ETH 不足，无法支付手续费。请先用 dev faucet 领取。"),
+)
+
+
+def explain(error: BaseException) -> Problem:
+    """Chinese words for whatever went wrong. Unknown errors are not quoted: they may contain what a seller wrote."""
+    if isinstance(error, Problem):
+        return error
+    if isinstance(error, ProviderRefused):
+        return Problem(error.code if error.code in REFUSALS else "refused",
+                       REFUSALS.get(error.code, "卖家拒绝了这次请求。"), 409, error.retry_after)
+    if isinstance(error, UnusableRecord):
+        return Problem("bad_record", "本机的订单记录已损坏或属于别的买家，程序没有改动它。")
+    if isinstance(error, LockedError):
+        return Problem("locked", "另一个程序正在处理订单，请稍后再试。")
+    if isinstance(error, (BuyerError, ProtocolError, ChainError)):
+        for phrase, code, words in PHRASES:
+            if phrase in str(error):
+                return Problem(code, words)
+        if isinstance(error, ChainError):
+            return Problem("chain", "测试链没有接受这次操作，或暂时连不上。请刷新后查看订单状态。", 503)
+        return Problem("check_failed", "没有通过安全核对，操作已停止。")
+    if isinstance(error, UNREACHABLE):  # a ConnectionError to the seller is one of them
+        return Problem("unreachable", "连不上卖家或测试链。请刷新后查看状态。", 503)
+    return Problem("internal", "程序遇到意外错误，请查看终端并刷新状态。", 500)
+
+
+def label(text) -> str:
+    """Words of a stranger: one line, no control or direction characters, not too long. The page shows them as text."""
+    return " ".join("".join(c if unicodedata.category(c)[0] != "C" else " " for c in str(text)).split())[:200]
+
+
+class Gate:
+    """In front of everything. Refuses other host names (DNS rebinding), other origins and callers without the key."""
+
+    def __init__(self, app, key: str, port: int | None):
+        self.app, self.key = app, key.encode()
+        self.hosts = {f"{name}:{port}".encode() for name in ("127.0.0.1", "localhost")}
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            if scope["type"] == "lifespan":
+                await self.app(scope, receive, send)
+            return
+        sent = dict(scope["headers"])
+        host, origin = sent.get(b"host", b""), sent.get(b"origin")
+        refused = None
+        if host not in self.hosts or origin is not None and origin != b"http://" + host:
+            refused = JSONResponse({"error": "wrong_address", "message": "请从终端显示的地址打开。"}, 403)
+        elif scope["path"].startswith("/api/") and not hmac.compare_digest(sent.get(KEY_HEADER.encode(), b""), self.key):
+            refused = JSONResponse({"error": "no_key", "message": "请从终端显示的完整地址打开这个页面。"}, 401)
+
+        async def guarded(message):
+            if message["type"] == "http.response.start":
+                own = {name.encode() for name in HEADERS}
+                message = {**message, "headers": [h for h in message.get("headers", ()) if h[0].lower() not in own]
+                           + [(k.encode(), v.encode()) for k, v in HEADERS.items()]}
+            await send(message)
+
+        await (refused or self.app)(scope, receive, guarded)
+
+
+class Exact(JSONResponse):
+    """Refuses numbers a browser would round: amounts travel as text."""
+
+    def render(self, content) -> bytes:
+        def check(value):
+            if type(value) is int and abs(value) >= 2**53:
+                raise ValueError("a number too large for a browser")
+            for inner in value.values() if isinstance(value, dict) else value if isinstance(value, (list, tuple)) else ():
+                check(inner)
+
+        check(content)
+        return json.dumps(content, ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+TYPES = {"html": "text/html; charset=utf-8", "js": "text/javascript; charset=utf-8", "css": "text/css; charset=utf-8"}
+
+
+def new_app(pages: dict[str, str]) -> FastAPI:
+    """`pages`: address -> file in the folder `web`. Nothing else is ever read from the disk."""
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, default_response_class=Exact)
+
+    def serve(address: str, name: str) -> None:
+        body = files("peercompute").joinpath("web", name).read_bytes()
+        app.add_api_route(address, lambda: Response(body, media_type=TYPES[name.rsplit(".")[-1]]), methods=["GET"])
+
+    for address, name in pages.items():
+        serve(address, name)
+
+    def trouble(_, error: Exception):
+        problem = explain(error)
+        return JSONResponse({"error": problem.code, "message": problem.message, "retry_after_s": problem.retry_after},
+                            problem.status)
+
+    for kind in (Problem, BuyerError, ProtocolError, ChainError, LockedError, *UNREACHABLE):
+        app.add_exception_handler(kind, trouble)
+
+    @app.exception_handler(RequestValidationError)
+    def invalid(_, error):  # the default echoes the input, which may contain the prompt
+        return JSONResponse({"error": "invalid", "message": "填写的内容不完整或格式不对。"}, 422)
+
+    return app
+
+
+def protect(app: FastAPI, port: int, key: str | None = None, limit: int = 1_000_000) -> tuple[Gate, str]:
+    key = key or secrets.token_urlsafe(32)
+    return Gate(BodyLimit(app, limit), key, port), key
+
+
+def serve(app: Gate, port: int, stop: threading.Event | None = None) -> None:
+    """On this computer only, until Ctrl+C. No access log."""
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, access_log=False, log_level="warning"))
+    with suppress(KeyboardInterrupt):
+        server.run()
+    if stop:
+        stop.set()

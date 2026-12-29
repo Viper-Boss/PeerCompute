@@ -161,7 +161,7 @@ class Desk:
     Talks are kept in memory only. After a restart a buyer starts again; quotes that were agreed on stay valid."""
 
     def __init__(self, provider):
-        self.provider, self._lock, self._talks = provider, threading.Lock(), OrderedDict()
+        self.provider, self.lock, self._talks = provider, threading.Lock(), OrderedDict()
 
     def answer(self, sent: SignedBid) -> SignedAnswer:
         from .provider import Refused
@@ -171,14 +171,14 @@ class Desk:
         if p.paused:
             raise Refused(503, "paused", "provider is not accepting orders")
         p._require(bid, sent.signature, bid.buyer)
-        if p.rule is None or not p.rule.negotiable:
-            raise Refused(409, "fixed_price", "this seller does not negotiate")
         if abs(time.time() - bid.issuedAt) > MAX_AGE:
             raise Refused(401, "stale", "signed bid is too old; are both clocks right?")
-        if (bid.seller, bid.rule, bid.terms) != (p.address, p.rule.digest(), p._profile):
-            raise Refused(409, "other_offer", "the bid is for something else than what is offered now")
         name = digest(bid, p.escrow)
-        with self._lock:
+        with self.lock:  # the owner cannot change the price in here
+            if p.rule is None or not p.rule.negotiable:
+                raise Refused(409, "fixed_price", "this seller does not negotiate")
+            if (bid.seller, bid.rule, bid.terms) != (p.address, p.rule.digest(), p._profile):
+                raise Refused(409, "other_offer", "the bid is for something else than what is offered now")
             key = (bid.buyer, bid.session)
             known = self._talks.get(key)
             if known and known["bid"] == name:  # the answer got lost

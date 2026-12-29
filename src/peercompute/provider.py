@@ -17,6 +17,7 @@ from .config import ProviderConfig
 from .load_report import LoadReport
 from .negotiation import Desk
 from .performance import Performance
+from .pricing import PriceRule
 from .protocol import (
     CHAIN_ID,
     NOT_PROOF,
@@ -86,7 +87,7 @@ class ProviderService:
         if self.rule and not chain.fee_bps:
             self.store.close()
             raise ChainError("[pricing] works through the market only: add --market, or set a fixed offer.price")
-        self._tape = Tape(chain) if self.rule else None
+        self._tape = Tape(chain) if chain.fee_bps else None
         self._service = service_of(config.terms.hash(), config.offer.delivery_window, config.offer.review_window)
         self.desk = Desk(self)
         self._pausing = threading.Lock()
@@ -114,6 +115,11 @@ class ProviderService:
             self.store.close()
             raise ChainError("this folder has open orders made the other way (direct, through the market, or for a node);"
                              " run it that way until they are finished, or use another --home")
+
+    def adopt(self, config: ProviderConfig) -> None:
+        """Another price or other idle rules, for new quotes only. Nobody is in the middle of bargaining meanwhile."""
+        with self.desk.lock:
+            self.config, self.rule = config, config.pricing.rule() if config.pricing else None
 
     # -- pausing ------------------------------------------------------------------------------------
     @property
@@ -209,12 +215,13 @@ class ProviderService:
             accepting=accepting,
         )
 
-    def price(self) -> tuple[int, View | None]:
+    def price(self, rule: PriceRule | None = None) -> tuple[int, View | None]:
         """What one request costs now. A new price applies to new quotes only; signed ones stay as they are."""
-        if self.rule is None:
+        rule = rule or self.rule  # read once: the owner may change it at any time
+        if rule is None:
             return self.config.offer.price, None
         view = self._tape.view(self.address, self._service)
-        amount = view.price(self.rule)
+        amount = view.price(rule)
         if amount is None:
             raise Refused(503, "no_price", f"no automatic price: {view.market.status}")
         return amount, view
@@ -227,15 +234,16 @@ class ProviderService:
 
     def preview(self) -> dict:
         """The price of this hour and what it is based on. Takes no place and promises nothing."""
-        if self.rule is None:
+        rule = self.rule
+        if rule is None:
             return {"mode": "fixed", "price": str(self.config.offer.price)}
         view = self._tape.view(self.address, self._service)
-        amount, base = view.price(self.rule), view.market.base(self.rule)
+        amount, base = view.price(rule), view.market.base(rule)
         return {
-            "mode": self.rule.mode, "rule": self.rule.model_dump(mode="json"), "rule_digest": self.rule.digest(),
+            "mode": rule.mode, "rule": rule.model_dump(mode="json"), "rule_digest": rule.digest(),
             "period": view.period, "valid_until": (view.period + 1) * 3600, "block": view.block,
-            "block_hash": view.block_hash, "base": base and str(base), "demand_bps": view.market.push(self.rule),
-            "price": amount and str(amount), "status": view.market.status if self.rule.mode == "market" else "ok",
+            "block_hash": view.block_hash, "base": base and str(base), "demand_bps": view.market.push(rule),
+            "price": amount and str(amount), "status": view.market.status if rule.mode == "market" else "ok",
         }
 
     def info(self) -> dict:
@@ -274,15 +282,16 @@ class ProviderService:
 
     def quote_priced(self, buyer: str, amount: int | None = None, view: View | None = None) -> PricedOffer:
         """A quote with the ground for its price. `amount` is lower than the price of the hour after negotiating."""
-        if self.rule is None:
+        rule = self.rule
+        if rule is None:
             raise Refused(409, "fixed_price", "the price of this seller is fixed; ask for an ordinary quote")
         if view is None:
-            amount, view = self.price()
+            amount, view = self.price(rule)
         offer = self._quote(buyer, amount)
         tag = PriceTag(
-            orderId=digest(offer.quote, self.escrow), rule=self.rule.digest(), period=view.period, block=view.block,
-            blockHash=view.block_hash, base=view.market.base(self.rule), demand=view.market.push(self.rule),
-            listAmount=view.price(self.rule), amount=amount)
+            orderId=digest(offer.quote, self.escrow), rule=rule.digest(), period=view.period, block=view.block,
+            blockHash=view.block_hash, base=view.market.base(rule), demand=view.market.push(rule),
+            listAmount=view.price(rule), amount=amount)
         return PricedOffer(offer=offer, tag=tag, signature=sign(tag, self.escrow, self.chain.account))
 
     def _quote(self, buyer: str, amount: int) -> Offer:
@@ -835,7 +844,7 @@ def public_app(service: ProviderService) -> FastAPI:
     return app
 
 
-def admin_app(service: ProviderService, token: str) -> FastAPI:
+def admin_app(service: ProviderService, token: str, owner=None) -> FastAPI:
     """Loopback only, on its own port, and never to be tunnelled."""
 
     def authorize(authorization: str = Header("")):
@@ -857,5 +866,35 @@ def admin_app(service: ProviderService, token: str) -> FastAPI:
     def resume():
         service.resume()
         return {"paused": service.paused}
+
+    if owner is not None:
+        from .owner import Agreed, IdleWanted, Listed, Named, PriceWanted
+
+        guarded = {"dependencies": [Depends(authorize)]}
+        app.add_api_route("/owner", owner.view, methods=["GET"], **guarded)
+
+        @app.post("/owner/price", **guarded)
+        def price(wanted: PriceWanted):
+            return owner.change_price(wanted)
+
+        @app.post("/owner/idle", **guarded)
+        def idle_rules(wanted: IdleWanted):
+            return owner.change_idle(wanted)
+
+        @app.post("/owner/idle/allow", **guarded)
+        def idle_allow(wanted: Agreed):
+            return owner.allow_idle(wanted)
+
+        @app.post("/owner/idle/revoke", **guarded)
+        def idle_revoke():
+            return owner.revoke_idle()
+
+        @app.post("/owner/publish", **guarded)
+        def publish(wanted: Listed):
+            return owner.publish(wanted)
+
+        @app.post("/owner/withdraw", **guarded)
+        def withdraw(wanted: Named):
+            return owner.withdraw(wanted)
 
     return app

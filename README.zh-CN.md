@@ -63,6 +63,7 @@ uv run python scripts/demo.py config/provider.simulated.toml
 | **购买前先比较。** 离线网页列出评分、速度、负载和产能证据。 | [比较节点并购买](docs/compare.zh-CN.md) · [评分与性能](docs/insights.zh-CN.md) · [负载](docs/load-report.zh-CN.md) · [产能证据](docs/evidence.zh-CN.md) · [预留名额与计时](docs/reservations.zh-CN.md) · [独立计量](docs/metering.zh-CN.md)<br>`uv run peercompute market compare --demo --html demo.html` |
 | **自愿 World ID 认证。** 在合格报价中，认证过的卖家优先显示。目前仅为本地模拟，从未验证过真实身份，也不能证明硬件或模型。 | [节点与认证](docs/worldid.zh-CN.md) |
 | **浮动定价与闲时出售。** 价格跟随成交，自动议价受双方限价约束，电脑空闲时才出售。仅模拟信号。 | [定价与议价](docs/pricing-rule1.zh-CN.md) · [闲时出售](docs/idle.zh-CN.md) |
+| **在浏览器里操作。** 买家交易大厅、卖家控制台和维护费看板，仅限本机。 | [交易大厅](docs/hall.zh-CN.md)<br>`uv run python scripts/hall_demo.py` |
 
 **挂牌信息由卖家声明。** 实验评分只依据卖家历史，同一卖家仍能使用多个地址。**市价可能被操纵**，大量虚假账户互相交易就能推动价格，请设好底价、封顶和预算。
 

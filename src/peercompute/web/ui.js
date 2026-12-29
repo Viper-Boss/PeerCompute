@@ -1,0 +1,127 @@
+"use strict";
+// Whatever sellers write reaches the page through textContent only.
+const $ = id => document.getElementById(id);
+const key = (() => {
+  const given = new URLSearchParams(location.hash.slice(1)).get("key");
+  if (given) {
+    sessionStorage.setItem("key", given);
+    history.replaceState(null, "", location.pathname);
+  }
+  return sessionStorage.getItem("key") || "";
+})();
+function el(tag, cls, text, parent) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = text;
+  if (parent) parent.append(node);
+  return node;
+}
+function button(parent, text, cls, act) {
+  const node = el("button", cls, text, parent);
+  node.type = "button";
+  node.addEventListener("click", async () => {
+    if (node.disabled) return;
+    node.disabled = true;
+    try { await act(); } catch (error) { toast(error.message, true); } finally { node.disabled = false; }
+  });
+  return node;
+}
+function pairs(parent, list) {
+  const dl = el("dl", "", null, parent);
+  for (const [name, value, cls] of list) {
+    if (value == null) continue;
+    el("dt", "", name, dl);
+    el("dd", "num " + (cls || ""), value, dl);
+  }
+  return dl;
+}
+function table(parent, heads, rows) {
+  const node = el("table", "", null, parent), top = el("tr", "", null, el("thead", "", null, node));
+  heads.forEach(h => el("th", h.right ? "r" : "", h.name, top));
+  const body = el("tbody", "", null, node);
+  for (const cells of rows) {
+    const tr = el("tr", "", null, body);
+    cells.forEach((cell, i) => {
+      const td = el("td", heads[i].right ? "r num" : "", null, tr);
+      td.dataset.k = heads[i].name;
+      td.append(cell instanceof Node ? cell : String(cell ?? "—"));
+    });
+  }
+  return node;
+}
+function pill(text, cls) { return el("span", "pill " + (cls || ""), text); }
+function note(parent, text, cls) { return el("p", "note " + (cls || ""), text, parent); }
+
+class Trouble extends Error {
+  constructor(code, message) { super(message); this.code = code; }
+}
+async function api(path, body) {
+  const options = {headers: {"x-peercompute-key": key}, cache: "no-store"};
+  if (body !== undefined) {
+    options.method = "POST";
+    options.headers["content-type"] = "application/json";
+    options.body = JSON.stringify(body);
+  }
+  let response, said;
+  try {
+    response = await fetch("/api/" + path, options);
+    said = await response.json();
+  } catch {
+    throw new Trouble("offline", "连不上本机程序。请确认终端里的程序还在运行，然后刷新。");
+  }
+  if (response.ok) return said;
+  throw new Trouble(said.error, (said.message || "操作没有成功。") + (said.retry_after_s ? " 约 " + said.retry_after_s + " 秒后可再试。" : ""));
+}
+let toasting;
+function toast(text, bad) {
+  const box = $("toast");
+  box.textContent = text;
+  box.className = bad ? "bad" : "";
+  box.hidden = false;
+  clearTimeout(toasting);
+  toasting = setTimeout(() => { box.hidden = true; }, bad ? 9000 : 4500);
+}
+// Resolves to true only if the user ticked the sentence and pressed the button.
+function ask({title, lines, warn, agree, yes, danger}) {
+  return new Promise(resolve => {
+    const box = el("dialog", "stack", null, document.body);
+    el("h2", "", title, box);
+    pairs(box, lines);
+    if (warn) note(box, warn, "amber");
+    const label = el("label", "check", null, box), tick = el("input", "", null, label);
+    tick.type = "checkbox";
+    el("span", "", agree, label);
+    const row = el("div", "row", null, box);
+    const go = el("button", danger ? "danger" : "do", yes, row);
+    go.type = "button";
+    go.disabled = true;
+    tick.addEventListener("change", () => { go.disabled = !tick.checked; });
+    let answer = false;
+    go.addEventListener("click", () => { answer = true; box.close(); });
+    const no = el("button", "plain", "返回，不操作", row);
+    no.type = "button";
+    no.addEventListener("click", () => box.close());
+    box.addEventListener("close", () => { box.remove(); resolve(answer); });
+    box.showModal();
+  });
+}
+function money(units) {
+  const n = BigInt(units), rest = String(n % 1000000n).padStart(6, "0").replace(/0+$/, "");
+  return String(n / 1000000n) + (rest ? "." + rest : "");
+}
+const usd = units => units == null ? "未知" : money(units) + " mUSD";
+function units(text) {
+  const clean = String(text).trim();
+  if (!/^\d{1,18}(\.\d{1,6})?$/.test(clean)) return null;
+  const [whole, part = ""] = clean.split(".");
+  const n = BigInt(whole + part.padEnd(6, "0"));
+  return n > 0n ? String(n) : null;
+}
+const moment = unix => unix == null ? "未知" : new Date(unix * 1000).toLocaleString("zh-CN", {hour12: false});
+function span(s) {
+  if (s == null) return "未知";
+  if (s < 90) return Math.max(0, Math.round(s)) + " 秒";
+  return s < 5400 ? Math.round(s / 60) + " 分钟" : (s / 3600).toFixed(1) + " 小时";
+}
+const brief = hex => hex.length > 14 ? hex.slice(0, 6) + "…" + hex.slice(-4) : hex;
+const LIMITS = "仅限本机模拟链和测试币。程序只核对签名、订单号、模型配置和结果摘要，不能证明卖家真的运行了该模型。卖家能看到你的问题，请勿填写隐私内容。";

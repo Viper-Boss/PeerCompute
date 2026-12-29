@@ -65,6 +65,7 @@ The commands work like the first trade: a temporary test chain, disposable accou
 | **Compare before buying.** An offline page with score, speed, load and evidence of capacity. | [Compare and buy](docs/compare.zh-CN.md) · [score](docs/insights.zh-CN.md) · [load](docs/load-report.zh-CN.md) · [capacity](docs/evidence.zh-CN.md) · [reserved places](docs/reservations.zh-CN.md) · [metering](docs/metering.zh-CN.md)<br>`uv run peercompute market compare --demo --html demo.html` |
 | **Optional World ID.** Sellers whose operator was checked come first among the offers that fit. Local simulation only. No real identity was ever checked, and it proves nothing about hardware or models. | [Nodes and World ID](docs/worldid.zh-CN.md) |
 | **Prices and idle hours.** Prices that follow finished orders, automatic agreement within both limits, and selling while the computer is idle. Simulated signals only. | [Pricing](docs/pricing-rule1.zh-CN.md) · [idle hours](docs/idle.zh-CN.md) |
+| **In the browser.** A trading hall for buyers, a console for sellers and an account of the maintenance fee, in Chinese and on this computer only. | [Trading hall](docs/hall.zh-CN.md)<br>`uv run python scripts/hall_demo.py` |
 
 **A listing is only a claim.** The experimental score uses seller history, and one seller can operate several addresses. **Market prices can be manipulated** by invented accounts that trade among themselves, so set a floor, a cap and a spending limit.
 

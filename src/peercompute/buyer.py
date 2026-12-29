@@ -36,7 +36,7 @@ from .protocol import (
     salted_digest,
     sign,
 )
-from .verify import ConsistencyVerifier, Verdict, Verifier
+from .verify import ConsistencyVerifier, Verdict, Verifier, local_problems
 
 MAX_RESPONSE = 4_000_000
 # What must be left of a reservation when a transaction is sent: time to be mined and to send the request.
@@ -159,6 +159,40 @@ def recorded_orders(home: Path) -> tuple[list[str], int] | None:
         return None
     ids = sorted(name[:-5] for name in names if re.fullmatch(ORDER_ID + r"\.json", name))
     return ids, sum(not name.startswith(".") for name in names) - len(ids)
+
+
+@dataclass(frozen=True)
+class SavedAnswer:
+    """What can be said without any network about the answer in a buyer's record. All commands show this one view."""
+
+    order_id: str
+    problems: list[str]  # found now, in the stored content itself
+    delivery_ok: bool | None  # noted when it was received; includes the check against the chain
+
+    @classmethod
+    def of(cls, purchase: Purchase | None) -> "SavedAnswer | None":
+        if purchase is None or purchase.delivery is None:
+            return None
+        found = local_problems(purchase.offer, purchase.sent, purchase.delivery)
+        return cls(purchase.order_id, found, purchase.delivery_ok)
+
+    @property
+    def viewable(self) -> bool:
+        return not self.problems and self.delivery_ok is not False
+
+    @property
+    def command(self) -> str:
+        return f"buyer result {self.order_id}{' --show' if self.viewable else ''}"
+
+    def fields(self) -> dict:
+        return {
+            "locally_consistent": not self.problems,
+            "checks_when_received": {True: "passed", False: "failed", None: "not recorded"}[self.delivery_ok],
+            "viewable": self.viewable,
+        }
+
+    def trouble(self) -> str:
+        return "it does not pass the checks" if self.problems else "it failed the checks when it was received"
 
 
 class BuyerService:

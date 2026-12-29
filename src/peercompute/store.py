@@ -262,6 +262,11 @@ class Store:
         """Only if no payment is known by now; another sweep may have noted one since the caller looked."""
         return 1 == self._run("DELETE FROM orders WHERE id=? AND state='quoted' AND deliver_by IS NULL", order_id)
 
+    def open_rows(self) -> list[sqlite3.Row]:
+        """For the owner: unfinished orders without their results, those with a payment first."""
+        return self._all(f"SELECT id, state, offer, pay_by, deliver_by FROM orders WHERE {OPEN}"
+                         " ORDER BY state='quoted' AND deliver_by IS NULL, COALESCE(deliver_by, pay_by) LIMIT 500")
+
     def open_offers(self) -> list[str]:
         return [row["offer"] for row in self._all(f"SELECT offer FROM orders WHERE {OPEN}")]
 
