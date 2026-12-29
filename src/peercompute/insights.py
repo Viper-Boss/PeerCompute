@@ -6,7 +6,7 @@ import itertools
 from collections import defaultdict
 from dataclasses import dataclass
 from heapq import heapify, heappop, heappush
-from math import fsum, isfinite
+from math import fsum, isfinite, sqrt
 
 
 @dataclass(frozen=True)
@@ -18,6 +18,22 @@ class Trade:
     closed: int  # timestamp
     quality: bool | None = None  # comparable independent benchmark
     ttft: int | None = None  # trusted first-token ms, same task class
+    linked: bool = False  # the seller itself did business with this buyer the other way, see counterparties.py
+
+
+@dataclass(frozen=True)
+class Rule:
+    """How much one customer can move a score, and how much evidence it takes to leave the neutral middle."""
+
+    cap: float  # most orders' worth of evidence from one customer, relative to its newest order
+    prior: float  # orders' worth of neutral evidence that everybody starts with
+    linked_help: bool  # whether customers linked to the seller can raise the score
+
+
+# Rule 1 was used until T20. It stays, so that a score of that time can still be computed and explained.
+# The numbers of rule 2 were chosen on development seeds and then fixed: see scripts/rating_guard.py.
+RULES = {1: Rule(3, 10, True), 2: Rule(2, 10, False)}
+RULE = 2
 
 
 def canonical(trades, now):
@@ -36,30 +52,42 @@ def canonical(trades, now):
     return [seen[k] for k in sorted(seen)]
 
 
-def estimate(rows, now, value):
-    groups = defaultdict(list)
+def estimate(rows, now, value, rule=RULES[RULE]):
+    """One customer is one voice, however many orders it splits its business into."""
+    groups, linked = defaultdict(list), {t.buyer for t in rows if t.linked and not rule.linked_help}
     for t in rows:
         x = value(t)
         if x is not None:
             groups[t.buyer].append((2 ** (-(now - t.closed) / 7776000), x))
-    # Relative to the newest observation, cap each buyer's mass at three.
-    weights, wins = [], []
-    for obs in groups.values():
+    # The cap is relative to the newest observation.
+    weights, wins, held = [], [], []
+    for buyer, obs in groups.items():
         total = fsum(w for w, _ in obs)
         if not total:
             continue
-        mass = min(total, 3 * max(w for w, _ in obs))
+        good = fsum(w * x for w, x in obs) / total
+        mass = min(total, rule.cap * max(w for w, _ in obs))
+        if buyer in linked:
+            held.append((good, mass))
+            continue
         weights.append(mass)
-        wins.append(mass * (fsum(w * x for w, x in obs) / total))
+        wins.append(mass * good)
+    # Linked ones count as far as they lower the result, the worst first. So a link never helps: not by what such a
+    # customer says, and not by making it disappear, or a seller could send coins to whoever rejected an answer.
+    for good, mass in sorted(held):
+        if good >= (rule.prior / 2 + fsum(wins)) / (rule.prior + fsum(weights)):
+            break
+        weights.append(mass)
+        wins.append(mass * good)
     n = fsum(weights)
-    return (5 + fsum(wins)) / (10 + n), n
+    return (rule.prior / 2 + fsum(wins)) / (rule.prior + n), n
 
 
-def rating(trades, now, *, verified=False, target_ms=1000):
+def rating(trades, now, *, verified=False, target_ms=1000, rule=RULE):
     """verified must be resolved by independent verifier at snapshot time, never a listing field."""
     if type(verified) is not bool or type(target_ms) is not int or target_ms <= 0:
         raise ValueError("invalid verifier result or service target")
-    rows = canonical(trades, now)
+    rows, by = canonical(trades, now), RULES[rule]
 
     def rate(excluded):
         return lambda t: None if t.state == excluded else int(t.state == "Settled")
@@ -70,10 +98,14 @@ def rating(trades, now, *, verified=False, target_ms=1000):
         lambda t: None if t.state == "Refunded" else t.quality,
         lambda t: None if t.state == "Refunded" or t.ttft is None else int(t.ttft <= target_ms),
     ]
-    (c, d, q, l), mass = zip(*(estimate(rows, now, m) for m in metrics))
+    (c, d, q, l), mass = zip(*(estimate(rows, now, m, by) for m in metrics))
     base = 40 * c + 20 * d + 20 * q + 15 * l
-    _, history = estimate(rows, now, lambda t: 1)
+    _, history = estimate(rows, now, lambda t: 1, by)
+    # Of the two parts that the chain knows about: nine times in ten the record would come out in this range.
+    spread = 1.645 * sqrt(sum((weight * weight * p * (1 - p) / (by.prior + n + 1)) for weight, p, n in ((40, c, mass[0]), (20, d, mass[1]))))
     return {
+        "rule": rule,
+        "range": (round(max(0.0, base - spread) + 5 * verified, 1), round(min(95.0, base + spread) + 5 * verified, 1)),
         "score": round(base + 5 * verified, 1),
         "performance": round(base * 100 / 95, 1),
         "verified": verified,
@@ -198,6 +230,7 @@ def seller_summary(chain, seller):
         "escrow": chain.deployment.escrow,
         "asset": chain.deployment.token,
         "score": r["score"] if trades else None,
+        "score_rule": r["rule"],
         "low_evidence": r["sparse"],
         "missing": [
             k
