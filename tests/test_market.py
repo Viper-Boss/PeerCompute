@@ -226,10 +226,10 @@ def test_wrong_fee_rules_are_refused(fair):
     d = fair.deployment
     for wrong, reason in (
         (replace(d, maintenance=fair.alice.address), "fee rules"),
-        (replace(d, market=d.escrow), "not one with a maintenance fee"),
+        (replace(d, market=d.escrow), "not that of PeerComputeMarket"),
         (replace(d, market=None), "names no market"),
         (replace(d, listings=fair.address), "notice board"),
-        (replace(d, token=d.market), "token"),
+        (replace(d, token=d.market), "coin at the configured address"),
     ):
         with pytest.raises(ChainError, match=reason):
             MarketChain(fair.rpc, wrong)

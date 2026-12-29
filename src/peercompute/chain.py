@@ -13,6 +13,7 @@ from eth_utils import keccak
 from web3 import HTTPProvider, Web3
 from web3.exceptions import Web3Exception
 
+from . import usdc
 from .protocol import CHAIN_ID, FEE_BPS, PRICED_UNITS, STATES, UNIT, Offer, Quote, SignedProgress
 
 
@@ -161,11 +162,15 @@ class Chain:
         self._send_lock = threading.Lock()
         self._rpc_url, self._others = rpc_url, {}
         self.escrow = self.w3.eth.contract(deployment.escrow, abi=load_artifact(self.artifact)["abi"])
-        self.token = self.w3.eth.contract(deployment.token, abi=load_artifact("MockUSD")["abi"])
-        if not self.w3.eth.get_code(deployment.escrow):
-            raise ChainError("no escrow contract at the configured address")
+        self.token = self.w3.eth.contract(deployment.token, abi=load_artifact("SimulatedUSDC")["abi"])
+        try:
+            usdc.check_escrow(self.w3, deployment.escrow, self.artifact)
+            self.asset = usdc.check_coin(self.w3, deployment.token)
+        except usdc.AssetError as error:
+            raise ChainError(str(error)) from None
         if self.escrow.functions.token().call() != deployment.token:
             raise ChainError("escrow uses a different token than configured")
+        self._first_block = self._origin()
 
     def market(self) -> "MarketChain":
         return self._other(MarketChain)
@@ -254,22 +259,37 @@ class Chain:
             self.fee_bps,
         )
 
+    def _origin(self) -> bytes:
+        return bytes(self.w3.eth.get_block(0)["hash"])
+
+    def require_same_chain(self) -> None:
+        """That the address still leads to the chain that was checked at the start. Another test chain has the same number."""
+        if self.w3.eth.chain_id != CHAIN_ID or self._origin() != self._first_block:
+            raise ChainError("the chain behind this address was exchanged since the start; nothing was sent, start again")
+
     def balance(self, address: str) -> int:
         return self.token.functions.balanceOf(address).call()
+
+    def unsigned(self, call, spare_gas: int = 0) -> dict:
+        """The whole transaction, with everything that a signature will cover."""
+        if self.account is None:
+            raise ChainError("no account configured")
+        tx = call.build_transaction(
+            {
+                "from": self.account.address,
+                "nonce": self.w3.eth.get_transaction_count(self.account.address, "pending"),
+                "chainId": CHAIN_ID,
+            }
+        )
+        return {"type": 2, **tx, "gas": tx["gas"] + spare_gas}
 
     def _send(self, call, spare_gas: int = 0) -> str:
         if self.account is None:
             raise ChainError("no account configured")
         try:
             with self._send_lock:
-                tx = call.build_transaction(
-                    {
-                        "from": self.account.address,
-                        "nonce": self.w3.eth.get_transaction_count(self.account.address, "pending"),
-                        "chainId": CHAIN_ID,
-                    }
-                )
-                tx["gas"] += spare_gas
+                self.require_same_chain()
+                tx = self.unsigned(call, spare_gas)
                 sent = self.w3.eth.send_raw_transaction(self.account.sign_transaction(tx).raw_transaction)
                 mined = self.w3.eth.wait_for_transaction_receipt(sent, timeout=30)
         except (Web3Exception, ValueError, OSError) as error:
@@ -284,6 +304,10 @@ class Chain:
     def allowance(self) -> int:
         """How much the escrow may still take from this account."""
         return self.token.functions.allowance(self.account.address, self.deployment.escrow).call()
+
+    def funding(self, offer: Offer):
+        """The call that pays an order, not sent."""
+        return self.escrow.functions.fund(tuple(offer.quote.model_dump().values()), offer.signature)
 
     def fund(self, quote: Quote, signature: str) -> str:
         return self._send(self.escrow.functions.fund(tuple(quote.model_dump().values()), signature))
@@ -415,12 +439,15 @@ class NodeMarketChain(MarketChain):
         # assumes that, but the transaction may be mined in the next one.
         return self._send(self.nodes.functions.configure(keccak(text=name), keccak(text=pool), version, data), 10_000)
 
-    def fund_offer(self, offer: Offer) -> str:
+    def funding(self, offer: Offer):
         if offer.binding is None:
             raise ChainError("this market takes only orders for a node")
-        return self._send(self.escrow.functions.fundBound(
+        return self.escrow.functions.fundBound(
             tuple(offer.quote.model_dump().values()), offer.signature, offer.terms.hash(), offer.binding.node,
-            offer.binding.version))
+            offer.binding.version)
+
+    def fund_offer(self, offer: Offer) -> str:
+        return self._send(self.funding(offer))
 
     def attest(self, node: str, environment: int, expires_at: int) -> str:
         return self._send(self.attestations.functions.attest(node, environment, expires_at))
