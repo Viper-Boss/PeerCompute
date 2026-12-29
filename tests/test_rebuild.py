@@ -1,5 +1,6 @@
 """Everything rebuilt from the chain: nothing twice, nothing missing, and no figure if something is. Invented texts only."""
 
+import contextlib
 import json
 import re
 import sqlite3
@@ -19,6 +20,7 @@ from peercompute.chain import load_artifact
 from peercompute.fees import FeeIndex, Incomplete
 from peercompute.hall import Hall, hall_app
 from peercompute.rebuild import MONDAY, WEEK, Order, Rebuild, look_for, private_texts, weeks
+from peercompute.streaming import SCHEMA
 
 
 @pytest.fixture
@@ -359,6 +361,17 @@ def test_the_answers_a_seller_keeps_are_looked_for_too(tmp_path):
     db.commit()
     db.close()
     assert private_texts(tmp_path) == ["编造的回答"]
+
+
+@pytest.mark.parametrize("table", ["streams", "staged"])
+def test_answers_paid_by_use_are_looked_for_as_well(tmp_path, table):
+    with contextlib.closing(sqlite3.connect(tmp_path / "orders.sqlite")) as db:
+        db.execute("CREATE TABLE orders (delivery TEXT)")
+        db.execute(SCHEMA.format(table=table))
+        for id_, output in (("a", "按量的编造回答"), ("b", None)):
+            db.execute(f"INSERT INTO {table} (id, asked, buyer, offer, made_at, pay_by, output) VALUES (?, ?, 'x', 'x', 1, 1, ?)", (id_, id_, output))
+        db.commit()
+    assert private_texts(tmp_path) == ["按量的编造回答"]
 
 
 def test_a_folder_without_records_is_no_clean_result(tmp_path):
