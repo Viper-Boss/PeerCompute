@@ -1,4 +1,4 @@
-# 价格会变动的示例。没有真实模型，只用于本地测试链。说明见 docs/pricing.zh-CN.md
+# 价格会变动的示例。没有真实模型，只用于本地测试链。说明见 docs/pricing-rule1.zh-CN.md
 # 使用 [pricing] 时，[offer] 里不能再写 price。
 
 [offer]
