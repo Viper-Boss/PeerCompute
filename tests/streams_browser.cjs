@@ -7,7 +7,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const {chromium} = require("playwright");
-const {unfold, whole} = require("./browser_help.cjs");
+const {piece, unfold, whole} = require("./browser_help.cjs");
 const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = process.argv[3];
 
 async function main() {
@@ -136,7 +136,7 @@ async function main() {
     await seller.getByText("经多数机器确认").waitFor();
     await page.getByRole("button", {name: "刷新挂牌"}).click();
     await card.waitFor();
-    if (folder) await card.screenshot({path: path.join(folder, "fleet-card-" + size + ".png")});
+    if (folder) await piece(card, path.join(folder, "fleet-card-" + size + ".png"));
     await page.context().close();
     await seller.context().close();
   }

@@ -6,7 +6,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const {chromium} = require("playwright");
-const {unfold} = require("./browser_help.cjs");
+const {piece, unfold} = require("./browser_help.cjs");
 const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = process.argv[3];
 (async () => {
   const browser = await chromium.launch(), seen = [];
@@ -43,7 +43,7 @@ const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = proc
       assert.equal(text.includes("卖家给对方转过测试币"), linked);
       assert.equal(text.includes("不代表作弊"), linked);
       assert.ok(text.includes("第 1 版，仅供对照"));
-      if (folder && linked) await why.screenshot({path: path.join(folder, "rating-linked-" + size + ".png")});
+      if (folder && linked) await piece(why, path.join(folder, "rating-linked-" + size + ".png"));
     }
     const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
     assert.ok(over <= 0, size + " is " + over + " px too wide");

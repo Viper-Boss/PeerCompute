@@ -7,6 +7,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const {chromium} = require("playwright");
+const {piece} = require("./browser_help.cjs");
 const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = process.argv[3];
 
 async function main() {
@@ -19,7 +20,7 @@ async function main() {
     const fits = async what => { const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth); assert.ok(over <= 0, what + " is " + over + " px too wide"); };
     const picture = async (part, name) => {
       if (!folder) return;
-      const take = () => part.screenshot({path: path.join(folder, name + "-" + size + ".png")});
+      const take = () => piece(part, path.join(folder, name + "-" + size + ".png"));
       await take().catch(take);  // the page may draw it anew at that very moment
     };
     const value = async (where, name) => where.getByText(name, {exact: true}).first().locator("xpath=following-sibling::*[1]").textContent();

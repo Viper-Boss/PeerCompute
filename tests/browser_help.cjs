@@ -6,6 +6,12 @@ exports.unfold = async card => {
   await more.waitFor();
   if (await more.getAttribute("aria-expanded") === "false") await more.click();
 };
+// One part of the page, however long: the strip that stays in sight does not lie over it meanwhile.
+exports.piece = async (part, path) => {
+  const stick = how => part.page().evaluate(how => { document.querySelector(".strip").style.position = how; }, how);
+  await stick("static");
+  await part.screenshot({path}).finally(() => stick(""));
+};
 // The whole page, seen from its top: what stays in sight while scrolling is drawn where one is.
 exports.whole = async (page, path) => { await page.evaluate(() => scrollTo(0, 0)); await page.screenshot({path, fullPage: true}); };
 // Every text that is on a page now, against what is really behind it: at least 4.5 to 1, large text 3 to 1 (WCAG 2.2 AA).

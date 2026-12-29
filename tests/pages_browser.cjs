@@ -6,7 +6,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const {chromium} = require("playwright");
-const {unfold, whole} = require("./browser_help.cjs");
+const {piece, unfold, whole} = require("./browser_help.cjs");
 const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = process.argv[3];
 
 async function rpc(method, params = []) {
@@ -55,7 +55,7 @@ async function main() {
     await box.getByRole("button", {name: "登记申诉"}).click();
     await cases.getByText("已申诉，待复核").waitFor({timeout: 15000});
     await fits(seller, "cases wide");
-    if (folder) await cases.screenshot({path: path.join(folder, "cases-wide.png")});
+    if (folder) await piece(cases, path.join(folder, "cases-wide.png"));
     await order.getByRole("button", {name: "争议与更正"}).click();
     await order.getByRole("button", {name: "争议与更正"}).click();
     await order.getByRole("button", {name: "登记我的说明"}).click();
@@ -66,7 +66,7 @@ async function main() {
     await fits(page, "dispute narrow");
     if (folder) {
       await page.locator("#toast").waitFor({state: "hidden"});
-      await order.screenshot({path: path.join(folder, "dispute-narrow.png")});
+      await piece(order, path.join(folder, "dispute-narrow.png"));
     }
     await order.getByRole("button", {name: "更正：我拒收错了"}).click();
     await page.locator("dialog textarea").fill("示例更正：当时点错了");
@@ -87,7 +87,7 @@ async function main() {
     const shown = (await card.textContent()).match(/评分(\d+\.\d) \/ 100/)[1];
     assert.ok((await card.locator(".why table").textContent()).includes(shown), "card and explanation show different scores");
     await fits(page, "second count narrow");
-    if (folder) await card.screenshot({path: path.join(folder, "second-count-narrow.png")});
+    if (folder) await piece(card, path.join(folder, "second-count-narrow.png"));
     await page.getByRole("tab", {name: "我的订单"}).click();
     await order.waitFor();
     await seller.context().close();
@@ -133,7 +133,7 @@ async function main() {
       await one.locator(".why").getByText(words).first().waitFor();
       await one.locator(".why").getByText("不认定欺诈").waitFor();
       await fits(page, name + " " + size);
-      if (folder) await one.screenshot({path: path.join(folder, "review-" + name + "-" + size + ".png")});
+      if (folder) await piece(one, path.join(folder, "review-" + name + "-" + size + ".png"));
       await one.getByRole("button", {name: "为什么是这个分数"}).click();
       assert.equal(await one.locator(".why").count(), 0);
     }

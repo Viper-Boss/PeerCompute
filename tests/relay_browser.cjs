@@ -6,7 +6,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const {chromium} = require("playwright");
-const {unfold} = require("./browser_help.cjs");
+const {piece, unfold} = require("./browser_help.cjs");
 const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = process.argv[3];
 
 async function main() {
@@ -22,7 +22,7 @@ async function main() {
   const fits = async (page, what) => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth) <= 0, what + " is too wide");
   const picture = async (part, name) => {
     if (!folder) return;
-    const take = () => part.screenshot({path: path.join(folder, name + ".png")});
+    const take = () => piece(part, path.join(folder, name + ".png"));
     await take().catch(take);  // the page may draw the list anew at that very moment
   };
   const quiet = page => page.locator("#toast").waitFor({state: "hidden", timeout: 15000});
