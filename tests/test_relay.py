@@ -17,6 +17,7 @@ from test_nodes import CARD
 
 from peercompute import comparison, devchain, webui
 from peercompute import market as trading
+from peercompute.api import Wish
 from peercompute.buyer import BuyerError
 from peercompute.config import ProviderConfig
 from peercompute.discovery import FRESH, LONGEST, Announcement, Peer, announce, best, capacity
@@ -210,6 +211,32 @@ def test_a_cut_after_the_reservation_stops_the_reserved_one_too(halls, fair, mon
     while (now := halls.page.get("quotes/" + draft["id"]))["state"] == "paying" and time.monotonic() < stop:
         time.sleep(0.05)
     assert now["trouble"]["error"] in ("not_confirmed", "approved_only") and payments(fair) == 0
+
+
+def test_nothing_passes_the_cut_and_no_seat_is_asked_for(halls, fair, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("peercompute.relay.SAY_AGAIN", 0)
+    halls.pick()
+    draft, asked, service = halls.page.quote(), [], fair.alice.service
+    halls.relay.set_cut(True)
+    monkeypatch.setattr(service, "reserve", lambda *a: asked.append(a))
+    assert halls.page.post(f"quotes/{draft['id']}/reserve", {}, 409)["error"] == "not_confirmed"
+    assert asked == [] and payments(fair) == 0
+    service.pause()
+    [entry] = [e for e in fair.board()[0] if e.seller == fair.alice.address]
+    said = {"announcements": [s.model_dump() for s in service.announcer.statements()]}
+    [seen] = halls.relay.look([entry], [said])
+    assert (seen["free"], seen["may_order"]) == (1, False), "what was known before the cut, and no order for it"
+    halls.relay.set_cut(False)
+    assert halls.relay.look([entry], [said])[0]["free"] == 0
+
+
+def test_a_cut_right_before_a_fixed_payment_of_a_program(halls, fair, monkeypatch):  # noqa: F811
+    streams, recheck = halls.page.hall.streams, trading.recheck
+    halls.pick()
+    monkeypatch.setattr("peercompute.api.trading.recheck", lambda *a: (recheck(*a), halls.relay.set_cut(True))[0])
+    [entry] = [e for e in fair.board()[0] if e.seller == fair.alice.address]
+    job = streams.begin("0123456789abcdef", Wish("a question", max_spend=PRICE, billing="fixed", listing=entry.ref))
+    assert job.done.wait(20) and job.trouble.code == "not_confirmed" and payments(fair) == 0
 
 
 def test_a_replayed_or_reordered_statement_changes_nothing(halls, fair, monkeypatch):  # noqa: F811
