@@ -247,6 +247,7 @@ def test_provider_publication_opt_in_and_comparison_view():
         account=SimpleNamespace(address="seller"),
         balance=lambda _: 0,
         height=no_chain,
+        contracts=no_chain,
         deployment=SimpleNamespace(escrow="market", market="market", node_market=None, token="test"),
         bound=False,
         metered=lambda: None,
@@ -255,6 +256,8 @@ def test_provider_publication_opt_in_and_comparison_view():
         base_escrow="direct",
     )
     provider = ProviderService(config, chain, None, store)
+    assert provider.recovery.holds, "nothing is promised before the records were compared with the chain"
+    provider.recovery.done = True  # as if the chain had answered at the start
     slots, clock = setup_slots()
     provider._slots = slots
     maximum, profile = config.terms.max_output_tokens, config.terms.hash()
