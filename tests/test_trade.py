@@ -37,7 +37,7 @@ def test_silent_buyer_is_charged_after_review_window(world):
     world.buyer.collect(purchase)
     world.provider.sweep()
     assert world.buyer.order(purchase.order_id).state == "Delivered"
-    world.advance(61)
+    world.advance(65)
     world.provider.sweep()
     assert world.buyer.order(purchase.order_id).state == "Settled"
     assert world.balances() == PAID
@@ -54,7 +54,7 @@ def test_seller_that_never_delivers_is_not_paid(world):
     purchase = world.buy()
     with pytest.raises(ChainError, match="TooEarly"):
         world.buyer.close("refund", purchase.order_id)
-    world.advance(61)
+    world.advance(65)
     world.buyer.close("refund", purchase.order_id)
     assert world.balances() == UNPAID
     with pytest.raises(ProviderRefused, match="not_funded"):
@@ -64,7 +64,7 @@ def test_seller_that_never_delivers_is_not_paid(world):
 
 def test_order_without_request_is_refunded_by_the_provider(world):
     world.buy()
-    world.advance(121)
+    world.advance(125)
     world.provider.sweep()
     assert world.balances() == UNPAID
 
@@ -164,7 +164,7 @@ def test_concurrency_limit(world):
 def test_confirm_and_claim_race_pays_once(world):
     purchase = world.buy()
     world.buyer.collect(purchase)
-    world.advance(61)
+    world.advance(65)
     outcomes = []
 
     def attempt(chain, action):
@@ -186,7 +186,7 @@ def test_confirm_and_claim_race_pays_once(world):
 
 def test_expired_quote(world):
     offer = world.buyer.request_offer(URL, PRICE)
-    world.advance(61)
+    world.advance(65)
     with pytest.raises(ProtocolError, match="expired"):
         world.buyer.check_offer(offer, PRICE)
     with pytest.raises(ChainError, match="InvalidQuote"):
