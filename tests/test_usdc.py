@@ -1,5 +1,6 @@
 """The coin: one chain, one address, code this project knows, whole numbers, and transactions that say what they do."""
 
+import json
 import secrets
 import socket
 import time
@@ -74,8 +75,8 @@ def test_only_the_configured_coin_and_contracts(rpc):
     assert (named.name().call(), named.symbol().call(), named.decimals().call()) == (
         "Simulated USDC (no value)", "simUSDC", 6)
     escrow = load_artifact("PeerComputeEscrow")["bytecode"]
-    assert (changed := escrow.replace(b"buyer is seller".hex(), b"buyer is sellar".hex())) != escrow
-    loose = created(rpc, changed, d.token, 10**7, abi="PeerComputeEscrow")
+    assert (changed := escrow.replace("62093a80", "62093a81")) != escrow
+    loose = created(rpc, changed, d.token, 10**7, abi="PeerComputeEscrow")  # allows a longer window
     for wrong, reason in (
         (replace(d, token=fake), "name and symbol prove nothing"),
         (replace(d, token=created(rpc, code)), "a different token than configured"),  # genuine code at another address
@@ -259,3 +260,22 @@ def test_the_issuer_can_stop_the_coin(pair, rpc):
     w3.eth.wait_for_transaction_receipt(chain.token.functions.unpause().transact({"from": issuer}))
     chain.fund(offer.quote, offer.signature)
     assert chain.order(offer.id).state == "Funded"
+
+
+def test_the_command_names_every_pinned_address(rpc, tmp_path):
+    from typer.testing import CliRunner
+
+    from peercompute.cli import app
+    d = devchain.deploy(rpc)
+    d.save(tmp_path / "d.json")
+    done = CliRunner().invoke(app, ["dev", "coin", "--rpc", rpc, "--deployment", str(tmp_path / "d.json")])
+    said = json.loads(done.output)
+    assert said["coin"]["address"] == d.token and said["coin"]["simulated"] is True
+    assert said["settlement_contracts"] == {field: getattr(d, field) for field in wallet.CONTRACTS}
+    assert said["public_test_networks"]["enabled"] is False and said["public_test_networks"]["source"].startswith("https://developers.circle.com/")
+
+
+def test_a_paused_coin_is_told_in_plain_words():
+    from peercompute.webui import explain
+    assert explain(ChainError("execution reverted: Pausable: paused")).code == "coin_paused"
+    assert explain(ChainError("the chain behind this address was exchanged since the start; nothing was sent")).code == "other_chain"

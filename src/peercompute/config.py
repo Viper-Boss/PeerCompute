@@ -26,7 +26,7 @@ class ServerConfig(Strict):
 
 class OfferConfig(Strict):
     # The total for one request, fixed until the file is changed. Left out if [pricing] says how prices move.
-    price: int | None = Field(None, gt=0, description="base units of mUSD per request")
+    price: int | None = Field(None, gt=0, description="base units of the simulated USDC per request")
     quote_ttl: int = Field(120, ge=10, le=3600)
     delivery_window: int = Field(300, ge=30, le=86400)
     review_window: int = Field(600, ge=30, le=604800)
@@ -127,7 +127,7 @@ class FleetConfig(Strict):
 class MeteredConfig(Strict):
     """Streaming answers paid by use, next to the fixed price, see `streaming`. The unit is one Unicode character."""
 
-    input_price: int = Field(ge=0, lt=2**64, description="base units of mUSD per 1000 characters of the question")
+    input_price: int = Field(ge=0, lt=2**64, description="base units of the simulated USDC per 1000 characters of the question")
     output_price: int = Field(gt=0, lt=2**64, description="the same for the answer")
     max_output_chars: int = Field(4000, ge=1, le=1_000_000)
     quote_ttl: int = Field(60, ge=20, le=300, description="the slot is kept for so long, too")

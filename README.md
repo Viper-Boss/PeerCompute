@@ -96,6 +96,8 @@ Trial: answers read while they are written, paid by use up to an agreed limit, a
 
 A budget for answers paid by use: they stop before they cost more, whatever the seller does / 按量订单的预算保护，到额就停: **[买方预算保护（中文）](docs/budget.zh-CN.md)**
 
+The coin is a simulated USDC on the local test chain only, never the real one; how a false coin, chain or contract is refused / 只用本机测试链上的模拟 USDC，不是真实 USDC；怎样拒绝假币、错链和错合约: **[模拟 USDC（中文）](docs/usdc.zh-CN.md)**
+
 ```bash
 uv run python scripts/streaming_nodes.py
 ```
