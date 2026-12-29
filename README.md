@@ -52,7 +52,7 @@ Optional: sellers can register nodes and have their operator checked through Wor
 
 Compare nodes on an offline page before buying / 购买前用离线网页比较节点: **[比较节点并购买（中文）](docs/compare.zh-CN.md)**. Details / 细节: [评分与性能](docs/insights.zh-CN.md) · [预留名额与计时](docs/reservations.zh-CN.md) · [负载](docs/load-report.zh-CN.md) · [独立计量](docs/metering.zh-CN.md) · [产能证据](docs/evidence.zh-CN.md)
 
-Prices that follow finished orders, automatic agreement on a price, and selling while the computer is idle (**simulated signals only**) / 浮动定价、自动议价与闲时出售（**仅模拟信号**）: **[定价与议价（中文）](docs/pricing.zh-CN.md)** · **[闲时出售（中文）](docs/idle.zh-CN.md)**
+Prices that follow finished orders, automatic agreement on a price, and selling while the computer is idle (**simulated signals only**) / 浮动定价、自动议价与闲时出售（**仅模拟信号**）: **[定价与议价（中文）](docs/pricing-rule1.zh-CN.md)** · **[闲时出售（中文）](docs/idle.zh-CN.md)**
 
 ```bash
 uv run peercompute market compare --demo --html demo.html

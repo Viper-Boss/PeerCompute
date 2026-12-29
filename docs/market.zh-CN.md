@@ -57,7 +57,7 @@ uv run peercompute provider run config/provider.simulated.toml --market
 uv run peercompute market publish config/provider.simulated.toml chat
 ```
 
-价格也可以跟随市价或按需求浮动，见[定价与议价](pricing.zh-CN.md)。程序还能在电脑空闲时自动挂牌，见[闲时出售](idle.zh-CN.md)，目前仅支持模拟信号。
+价格也可以跟随市价或按需求浮动，见[定价与议价](pricing-rule1.zh-CN.md)。程序还能在电脑空闲时自动挂牌，见[闲时出售](idle.zh-CN.md)，目前仅支持模拟信号。
 
 价格、模型说明、同时推理数、期限和端口都取自配置文件。改了配置后，重启卖家，再运行一次上面的命令，修订序号会加 1。
 
