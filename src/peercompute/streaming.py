@@ -514,7 +514,9 @@ class Streams:
         for row in self._rows(f"SELECT ended, first_ms, seconds FROM {self.table} WHERE ended IS NOT NULL AND made_at>=? AND made_at<?", since, until):
             made = json.loads(row["ended"])["receipt"]["outputUnits"]
             if made:
-                found.append((row["first_ms"], made / row["seconds"] if row["seconds"] else None))
+                # Without the time before the first character: waiting for a slot or for loading is no slow writing.
+                writing = (row["seconds"] or 0) - (row["first_ms"] or 0) / 1000
+                found.append((row["first_ms"], made / writing if writing > 0.001 else None))
         return found
 
     def status(self) -> dict:

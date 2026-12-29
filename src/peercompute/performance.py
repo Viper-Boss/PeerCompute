@@ -10,10 +10,13 @@ from time import monotonic, time
 def summary(answers, until):
     """Of streamed answers, each with the milliseconds to its first character and its characters per second. Either may
     be unknown (None). The number of answers is given roughly, as in the load report."""
-    first, pace = [a for a, _ in answers if a is not None], [b for _, b in answers if b is not None]
+    first, pace = sorted(a for a, _ in answers if a is not None), sorted(b for _, b in answers if b is not None)
     return {
         "first_ms_p50": round(median(first)) if first else None,
         "chars_per_s_p50": round(median(pace), 1) if pace else None,
+        # What 95 of 100 answers kept to. From fewer than 20 that would be a guess.
+        "first_ms_p95": round(first[ceil(0.95 * len(first)) - 1]) if len(first) >= 20 else None,
+        "chars_per_s_p5": round(pace[ceil(0.05 * len(pace)) - 1], 1) if len(pace) >= 20 else None,
         "samples_at_least": max((n for n in (1, 20, 50, 100, 200, 500, 1000) if n <= len(answers)), default=0),
         "sampled_until": until,
     }

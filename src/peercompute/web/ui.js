@@ -162,6 +162,18 @@ function tell(node) {
 }
 if (typeof setInterval === "function") setInterval(() => document.querySelectorAll("[data-at]").forEach(tell), 1000);
 const wait = (free, within) => free == null ? null : free ? "无需等待" : within == null ? null : "最迟 " + span(within) + "后有空位";
+// Predictions and figures of the start and the pace. P50: half are better. P95: 95 of 100 are at least that good.
+const percentiles = (half, most, unit) => half == null ? null : "P50 " + unit(half) + (most == null ? "" : "，P95 " + unit(most));
+const flowUnit = n => n + " 字符/秒", secondsOf = n => (n < 10 ? Math.round(n * 10) / 10 : Math.round(n)) + " 秒";
+const firstChar = s => percentiles(s.first_ms_p50, s.first_ms_p95, quick), flowOf = s => percentiles(s.chars_per_s_p50, s.chars_per_s_p5, flowUnit);
+const WHY_WAIT = {loading: "正在装载模型", seats: "名额已满", "other model": "显卡正在跑别的模型"};
+function startLine(q) {
+  if (q.start_within_s == null) return null;
+  if (!q.start_within_s) return "可以马上开工";
+  return (q.start_typical_s == null ? "" : "通常 " + secondsOf(q.start_typical_s) + "，") + "最迟 " + secondsOf(q.start_within_s) + "后" + (WHY_WAIT[q.why] ? "（" + WHY_WAIT[q.why] + "）" : "");
+}
+const waitsLine = p => "预测 " + (percentiles(p.foreseen_p50, p.foreseen_p95, secondsOf) || "未知") + "；实测 " + (percentiles(p.wait_p50, p.wait_p95, secondsOf) || "未知")
+  + (p.in_time_percent == null ? "" : "；" + p.in_time_percent + "% 不晚于预测上限");
 // Seats that several machines of one seller share. Without a majority the number is unknown, never zero.
 function seatLines(f, alone) {
   if (!f) return [];
