@@ -37,6 +37,8 @@ class OfferConfig(Strict):
     inference_timeout: int = Field(120, ge=1, le=3600)
     # How long a slot is kept for a buyer who is about to pay. Long enough for two transactions and the request.
     reservation_ttl: int = Field(60, ge=20, le=300)
+    # 1: the payment is in the latest block, enough for a local chain that never takes a block back.
+    payment_blocks: int = Field(1, ge=1, le=64, description="blocks from the payment on, before the model starts")
 
     @model_validator(mode="after")
     def _windows(self):
