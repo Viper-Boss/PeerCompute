@@ -128,6 +128,8 @@ uv run peercompute buyer result ORDER_ID --show
 
 ## 3. Restore a backup
 
+After restoring, or after a crash, compare every order with the chain: `uv run peercompute buyer reconcile` or `uv run peercompute provider reconcile`. [Recovery and reconciliation](recovery.zh-CN.md) (Chinese) has the details.
+
 Put `test-key` and the `ORDER_ID.json` files of the `orders` folder back into the buyer's folder together.
 
 - Each file only works under its original name. The program computes the order ID from the signed quote. If it does not match the name, the record is refused, the seller is not contacted and nothing is rewritten. Delete the misplaced file and use the backup of that very order
@@ -198,7 +200,7 @@ Further requests queue inside the model server, and that time counts towards `in
 | Field | Meaning |
 |---|---|
 | `quotes.open` | Whether quotes are being made |
-| `quotes.reason` | Why not: `paused`, `resuming` or `full`. `explanation` says it in words |
+| `quotes.reason` | Why not: `paused`, `resuming`, `checking` (comparing with the chain) or `full`. `explanation` says it in words |
 | `capacity.open_orders` | Limit, used and free places for open orders |
 | `capacity.inference` | Limit, used and free slots of the provider's program and the timeout, without old requests the model server may still work on |
 

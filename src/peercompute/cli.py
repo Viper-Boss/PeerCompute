@@ -18,7 +18,7 @@ from eth_utils import is_address, to_checksum_address
 from requests import RequestException
 from web3.exceptions import Web3Exception
 
-from . import adaptive, comparison, compat, counterparties, devchain, disputes, failover, idle, metering, negotiation, nodes, sampling, selection, upgrade, usdc, webui, worldid
+from . import adaptive, comparison, compat, counterparties, devchain, disputes, failover, idle, metering, negotiation, nodes, reconcile, recovery, sampling, selection, upgrade, usdc, webui, worldid
 from . import review as reviewing
 from . import market as trading
 from .advice import advise, as_text, deadline_view, deadlines, moment, passed
@@ -355,6 +355,50 @@ def provider_resume(admin_port: AdminPort = 8701, home: Home = SELLER_HOME):
     _admin("POST", "/resume", admin_port, home)
 
 
+def _compare(side, rpc: str, deployment: Path, home: Path, settled: bool) -> None:
+    """Prints the comparison. Exit code 1 if anything is unknown, so that a script need not read the words."""
+    address = existing_address(home)
+    try:
+        chain = Chain(rpc, Deployment.load(deployment), address and load_or_create_key(home))
+    except (ChainError, *UNREACHABLE) as error:
+        typer.echo(f"error: {_unreadable(error)}\nnothing can be told about payments now; no order is taken for unpaid", err=True)
+        chain = None
+    found = side(home, chain, address)
+    if not settled:
+        found["orders"] = [entry for entry in found["orders"] if entry["found"] != "settled"]
+    typer.echo(_plain_json(found))
+    if found["counts"]["unknown"]:
+        raise typer.Exit(1)
+
+
+Everything = Annotated[bool, typer.Option("--all", help="Name the orders that are settled, too.")]
+
+
+@provider.command("reconcile")
+def provider_reconcile(
+    settle: Annotated[bool, typer.Option("--settle", help="Give back what was paid for orders missing here.")] = False,
+    accept: Annotated[bool, typer.Option("--accept", help="Take new orders although some stay unknown.")] = False,
+    restored: Annotated[bool, typer.Option("--restored", help="Before `provider run`: this folder was put back from a backup.")] = False,
+    everything: Everything = False, admin_port: Annotated[int, typer.Option("--admin-port")] = 8701,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = SELLER_HOME,
+):
+    """Compare every order in this folder with the test chain. Only reads, unless one of the first three is given.
+
+    --settle and --accept are for a running provider. Exit code 1 if anything is unknown."""
+    if settle + accept + restored > 1:
+        raise typer.BadParameter("one of --settle, --accept and --restored at a time")
+    if restored:
+        if not (home / upgrade.DATABASE).exists():
+            raise upgrade.UpgradeError(f"{home} holds no orders of a seller")
+        with upgrade.alone(home):
+            recovery.say_restored(home)
+        typer.echo("noted; the next `provider run` runs nothing that was paid before it, but gives it back")
+        return
+    if settle or accept:
+        return _admin("POST", f"/recovery/{'settle' if settle else 'accept'}", admin_port, home)
+    _compare(reconcile.seller, rpc, deployment, home, everything)
+
+
 # -- buyer ------------------------------------------------------------------------------------------
 def _buyer(rpc: str, deployment: Path, home: Path, key: str = "create", order_id: str | None = None) -> BuyerService:
     """`key`: "create" one if there is none, "require" the one that made the order, or do "without".
@@ -578,6 +622,24 @@ def _close(action: str):
 buyer.command("confirm", help="Accept the delivery and pay the seller.")(_close("confirm"))
 buyer.command("reject", help="Refuse the delivery: half back to you, half to the seller.")(_close("reject"))
 buyer.command("refund", help="Take the money back after a missed delivery deadline.")(_close("refund"))
+
+
+@buyer.command("reconcile")
+def buyer_reconcile(
+    settle: Annotated[bool, typer.Option("--settle", help="Take back what is paid and overdue, also for orders missing here.")] = False,
+    accept: Annotated[bool, typer.Option("--accept", help="You have read the report: buy again although paid orders are missing here.")] = False,
+    everything: Everything = False, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME,
+):
+    """Compare every order in this folder with the test chain. Only reads, unless --settle or --accept is given.
+
+    Never confirms, rejects or pays anything. Exit code 1 if anything is unknown."""
+    if settle and accept:
+        raise typer.BadParameter("--settle or --accept, one at a time")
+    if settle or accept:
+        chain = _buyer(rpc, deployment, home, "require").chain
+        show(reconcile.accept_buyer(home, chain) if accept else {"taken_back": reconcile.settle_buyer(chain, chain.account.address)})
+        return
+    _compare(reconcile.buyer, rpc, deployment, home, everything)
 
 
 @buyer.command("orders")

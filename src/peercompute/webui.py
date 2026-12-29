@@ -89,6 +89,7 @@ REFUSALS |= {"dispute_" + code: words for code, words in DISPUTES.items()}
 # Words of this program itself, looked for in this order.
 PHRASES = (
     ("missing among the events", "incomplete", "测试链节点漏掉了部分事件，暂不显示账目。请稍后再试。"),
+    ("have no record here", "older_records", "链上有你付过款的订单，但本机没有记录，可能恢复了旧备份。为避免重复付款，先不下新单。请运行 buyer reconcile 对账。"),
     ("promise of a seat", "no_seat", "卖家的跨机占位证明没有通过核对，没有付款。"),
     ("machines promised", "no_seat", "卖家的跨机占位证明没有通过核对，没有付款。"),
     ("more than was agreed", "too_much", "卖家发来的内容超过约定，已停止接收。"),

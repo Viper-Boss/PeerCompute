@@ -5,6 +5,7 @@ import json
 import logging
 import threading
 import time
+from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.exceptions import RequestValidationError
@@ -50,6 +51,7 @@ from .protocol import (
     salted_digest,
     sign,
 )
+from .recovery import Check
 from .relay import Announcer
 from .store import FINISHED, Store
 from .streaming import StagedStreams, Streams
@@ -67,6 +69,8 @@ SLOTS_NOTE = (
 WHY_NO_QUOTES = {
     "paused": "paused by the owner; `provider resume` takes orders again",
     "resuming": "the pause is just ending; this takes a moment",
+    "checking": "the test chain knows paid orders that these records do not, or cannot be asked;"
+                " `provider reconcile` names them",
     "full": "as many open orders as max_open_orders allows; places become free when unpaid quotes expire"
             " and when orders are settled, rejected or refunded",
 }
@@ -123,6 +127,7 @@ class ProviderService:
         self.streams = self._sales(Streams, self.chain.metered)
         self.staged = self._sales(StagedStreams, self.chain.staged)
         self.announcer = Announcer(self, wall=lambda: time.time())
+        self.recovery = Check(self)  # before anything is run or promised
         self._payments_seen = -1  # last block whose payments are in the journal; starts over with each run
 
     def _sales(self, kind: type[Streams], contract) -> Streams | None:
@@ -209,6 +214,8 @@ class ProviderService:
         return self._slots.pool_free()
 
     def _ask_guard(self) -> None:
+        if self.recovery.holds:  # why is told to the owner only
+            raise Refused(503, "paused", "provider is not accepting orders")
         if self.guard is not None and not self.guard.ready():
             # The same words as for any pause: why is nobody else's business.
             raise Refused(503, "paused", "provider is not accepting orders")
@@ -293,7 +300,7 @@ class ProviderService:
         )
 
     def takes_orders(self) -> bool:
-        return self._mode == "open" and self.store.open_count() < self.config.offer.max_open_orders
+        return self._mode == "open" and not self.recovery.holds and self.store.open_count() < self.config.offer.max_open_orders
 
     def _speed(self) -> dict | None:
         """First character and pace of the streamed answers, from the last day, but only in full hours and only if there
@@ -534,6 +541,8 @@ class ProviderService:
         used = sum(number for state, number in orders.items() if state not in FINISHED)
         reserved = self._slots.reserved
         reason = {"paused": "paused", "switching": "resuming"}.get(mode)
+        if reason is None and self.recovery.holds:
+            reason = "checking"
         if reason is None and used >= offer.max_open_orders:
             reason = "full"
         return {
@@ -563,6 +572,7 @@ class ProviderService:
             "announced": self.announcer.view(),
             "speed": self._own_speed(),
             "queue": self._slots.view(),
+            "recovery": self.recovery.view(),
             "resumed_after_block": self.store.setting("resumed_after_block"),
             "seller": self.address,
             "balance": str(self.chain.balance(self.address)),
@@ -742,7 +752,12 @@ class ProviderService:
             raise Refused(502, "inference_failed", "no result was produced; the order is being refunded")
         return self._commit(order_id)
 
+    def _require_checked(self) -> None:
+        if not self.recovery.done:
+            raise Refused(503, "busy", "provider is comparing its records with the test chain; retry", 5)
+
     def _check_funding(self, order_id: str, quote: Quote) -> None:
+        self._require_checked()
         order = self.chain.order(order_id)
         if order.state != "Funded":
             raise Refused(402, "not_funded", f"order is {order.state} on chain, not Funded")
@@ -795,6 +810,7 @@ class ProviderService:
         if self.guard is not None:
             self.guard.ready()
         now = self.chain.block_time()
+        self.recovery.tick()
         self._notice_payments()
         for row in self.store.due(now, self.paused):
             order_id, state = row["id"], row["state"]
@@ -1052,6 +1068,10 @@ def admin_app(service: ProviderService, token: str, owner=None) -> FastAPI:
     def resume():
         service.resume()
         return {"paused": service.paused}
+
+    @app.post("/recovery/{what}", dependencies=[Depends(authorize)])
+    def recover(what: Literal["settle", "accept"]):
+        return {"orders": getattr(service.recovery, what)(), **service.recovery.view()}
 
     if owner is not None:
         from .owner import Agreed, AppealWanted, Cut, IdleWanted, Listed, Named, PriceWanted

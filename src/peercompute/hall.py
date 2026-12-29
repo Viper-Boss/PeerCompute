@@ -22,7 +22,7 @@ from . import review as reviewing
 from . import market as trading
 from .advice import advise
 from .api import Requests, Wish
-from .buyer import BuyerError, BuyerService, Purchase, SavedAnswer, UnusableRecord, stored_purchase
+from .buyer import BuyerError, BuyerService, Purchase, SavedAnswer, UnusableRecord, require_all_known, stored_purchase
 from .chain import UNREACHABLE, ChainError, MarketChain
 from .market import Entry
 from .performance import summary
@@ -326,6 +326,7 @@ class Hall:
         if old and entry.seller == old.seller:
             raise failover.Blocked("same_seller", old.order)
         service = self._service(self.chain.settling(entry.listing.market))
+        require_all_known(self.chain, service.home, service.address)
         self._confirmed(service, entry)
         priced = None
         if entry.listing.pricing:

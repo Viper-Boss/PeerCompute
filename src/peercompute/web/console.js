@@ -34,7 +34,7 @@ const send = (path, body) => api(path, body || {});
 
 let liveText = "";
 function showLive(s, o) {
-  const text = JSON.stringify([s.paused, s.quotes, s.capacity, s.fleet && {...s.fleet, as_of: Math.floor(s.fleet.as_of / 20)}, s.idle && [s.idle.open, s.idle.reasons], s.price.price, s.price.source, s.price.status, s.speed, s.queue, s.announced && s.announced.listings.map(x => ({...x, at: Math.floor(x.at / 10), valid_for_s: 0})), s.metered, s.staged, o.orders.map(x => ({...x, until: null}))]);
+  const text = JSON.stringify([s.paused, s.quotes, s.recovery, s.capacity, s.fleet && {...s.fleet, as_of: Math.floor(s.fleet.as_of / 20)}, s.idle && [s.idle.open, s.idle.reasons], s.price.price, s.price.source, s.price.status, s.speed, s.queue, s.announced && s.announced.listings.map(x => ({...x, at: Math.floor(x.at / 10), valid_for_s: 0})), s.metered, s.staged, o.orders.map(x => ({...x, until: null}))]);
   if (text === liveText) return;
   liveText = text;
   const root = $("live"), c = s.capacity;
@@ -42,7 +42,7 @@ function showLive(s, o) {
   const box = el("div", "panel stack", null, root), top = el("div", "row spread", null, box), left = el("div", "row", null, top);
   el("h2", "", "接单状态", left);
   const alone = s.quotes.open && s.fleet && !s.fleet.confirmed, open = s.quotes.open && !alone;
-  left.append(pill(open ? "正在接单" : alone ? "断网，暂不接新单" : {paused: "已暂停", resuming: "正在恢复", full: "订单已满"}[s.quotes.reason] || "未接单", open ? "green" : "amber"));
+  left.append(pill(open ? "正在接单" : alone ? "断网，暂不接新单" : {paused: "已暂停", resuming: "正在恢复", checking: "对账中，暂不接新单", full: "订单已满"}[s.quotes.reason] || "未接单", open ? "green" : "amber"));
   const buttons = el("div", "row", null, top);
   if (s.quotes.open || s.idle) button(buttons, "暂停接单", "danger", async () => {
     if (!await ask({title: "暂停接单", lines: [["在途订单", o.orders.filter(x => x.state !== "quoted").length + " 单"]], yes: "确认暂停", danger: true,
@@ -53,6 +53,15 @@ function showLive(s, o) {
     const said = await send("resume");
     await refresh(); toast(said.paused ? "已允许恢复。闲时条件满足后会自动开放。" : "已恢复接单。");
   });
+  const kept = s.recovery ? Object.values(s.recovery.waiting) : [], missing = kept.filter(why => why === "not_here").length;
+  if (s.recovery && !s.recovery.checked) note(box, "还没有和测试链核对完本机记录，核对后才接新单。旧单不受影响。", "amber");
+  else if (kept.length) {
+    note(box, (missing ? "链上有 " + missing + " 笔已付款的订单在本机没有记录，可能恢复了旧备份。" : "有 " + kept.length + " 笔已付款的订单在当前测试链上查不到。") + "处理前不接新单，旧单照常结算。", "amber");
+    if (missing) button(el("div", "row", null, box), "全额退回并继续", "do", async () => {
+      if (!await ask({title: "退回没有记录的订单", lines: [["订单", missing + " 笔"]], yes: "确认退回", warn: "款项全部退给买家，回答不会重做。", agree: "没有别的程序正在用同一把密钥处理这些订单。"})) return;
+      await send("recover"); await refresh(); toast("已退回。");
+    });
+  }
   if (s.idle && !s.idle.open) note(box, "闲时出售暂未开放：" + s.idle.reasons.map(r => REASONS[r] || "条件不满足").join("、") + "。", "amber");
   const tiles = el("div", "tiles", null, box);
   for (const [name, value, hint] of [
