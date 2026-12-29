@@ -130,7 +130,7 @@ def test_silent_buyer_pays_the_count_once(world):
     w = world()
     buyer = w.buyer()
     stream = buyer.run(w.buy(buyer))
-    w.advance(61)
+    w.advance(65)
     for _ in range(3):
         w.service.sweep()
     assert buyer.chain.order(stream.order_id).state == "Settled" and len(w.closed()) == 1
@@ -283,7 +283,7 @@ def test_payment_that_did_not_happen_gives_the_slot_back(world):
     with pytest.raises(BuyerError):
         buyer.buy(w.url, offer, "hello", before_payment=lambda: (_ for _ in ()).throw(BuyerError("no")))
     assert w.service.status()["capacity"]["inference"]["reserved"] == 0 and buyer.chain.balance(buyer.address) == START
-    w.advance(61)
+    w.advance(65)
     w.service.sweep()
     assert w.streams._rows("SELECT state FROM streams")[0]["state"] == "expired"
 
@@ -308,7 +308,7 @@ def test_contract_refuses_a_count_above_the_limit(world, monkeypatch):
     with pytest.raises(ConnectionError):
         buyer.run(stream, wait=2)
     assert buyer.chain.order(stream.order_id).state == "Funded"
-    w.advance(61)
+    w.advance(65)
     w.service.sweep()
     assert buyer.chain.balance(buyer.address) == START and w.backend.calls == 1
 
@@ -356,7 +356,7 @@ def test_seller_who_counts_more_gets_only_half_of_the_difference(world, monkeypa
     assert (after["state"], after["cost"], after["actions"]) == ("Rejected", str(gross), [])
     with pytest.raises(ChainError, match="WrongState"):
         buyer.dispute(stream)
-    w.advance(61)
+    w.advance(65)
     w.service.sweep()
     assert len(w.closed()) == 1
 
@@ -483,7 +483,7 @@ def test_payment_nobody_starts_is_refunded_after_the_deadline(world):
     w = world()
     buyer = w.buyer()
     w.buy(buyer)
-    w.advance(61)
+    w.advance(65)
     w.service.sweep()
     assert buyer.chain.balance(buyer.address) == START
 
@@ -602,7 +602,7 @@ def test_open_orders_are_finished_after_the_offer_was_withdrawn(world):
     w.service = ProviderService(w.config, chain.market(), w.backend, Store(w.tmp / "seller" / "orders.sqlite"))
     w.streams = w.service.streams
     assert "metered" not in w.service.info()
-    w.advance(61)
+    w.advance(65)
     w.service.sweep()
     assert buyer.chain.order(stream.order_id).state == "Settled"
 
