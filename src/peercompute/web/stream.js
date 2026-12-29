@@ -131,7 +131,7 @@ async function watch(key) {
       : (seen.state === "waiting" ? "第一段已收到，卖家在等你决定" + (seen.seconds_left == null ? "" : "，还剩约 " + seen.seconds_left + " 秒") : "正在接收第一段，收到后约有 " + seen.patience + " 秒决定")
         + "。继续：接着写，之后每段自动确认收到。不点：到此为止，最多花 " + usd(seen.costs_at_most) + "。继续只表示收到，不代表认可质量，也不是验收。";
   }
-  limit.hidden = halt.hidden || !said.view.if_ended_now;
+  limit.hidden = halt.hidden || !choice.hidden || !said.view.if_ended_now;
   box.replaceChildren();
   const top = el("div", "row spread", null, box);
   el("h2", "", "这次回答", top);

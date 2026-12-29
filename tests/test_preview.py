@@ -192,6 +192,27 @@ def test_what_the_page_showed_must_still_hold(world):
         d.close()
 
 
+def test_from_the_page(world):
+    from test_api import Page, publish
+
+    w = world(metered={**STEP, "confirm_wait": 8}, delivery_window=120, inference_timeout=20)
+    publish(w)
+    page = Page(w)
+    try:
+        [row] = [r for r in page.said("POST", "pick", {"fresh": True})["rows"] if r["metered"]]
+        key = "0123456789abcdef-page"
+        body = {"key": key, "listing": row["node"], "prompt": "hello", "max_chars": 100, "max_spend": str(price(100)), "step": 6,
+                "preview": True, "shown": [row["terms"], row["metered"]], "agreed": True}
+        page.said("POST", "streams", body)
+        view = until(lambda: (v := page.said("GET", "streams/request/" + key)["view"]) and v["preview"] and v["preview"]["state"] == "waiting" and v)
+        assert view["confirmed"]["cost"] == "0"
+        page.said("POST", f"streams/{view['order']}/continue", {"agreed": True})
+        until(lambda: page.said("GET", "streams/request/" + key)["over"])
+        assert page.said("GET", "streams/request/" + key)["text"] == WORDS
+    finally:
+        page.hall.close()
+
+
 # -- ways out ---------------------------------------------------------------------------------------
 def test_empty_answer_is_named_and_may_be_rejected(world):
     w = world(backend=Writer("  ", "\n"))
