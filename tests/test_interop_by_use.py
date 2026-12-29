@@ -529,7 +529,10 @@ def test_node_stopped_before_the_start_and_failing(stall):
     w = stall(fail_at=3)
     buyer = w.buyer()
     stream = w.buy(buyer)
-    assert buyer.stop(stream)["state"] == "refunded" and w.books(buyer) == [START, 0, 0, 0]
+    # "cancelled" if its own round has this order in hand at this very moment. The money comes back either way.
+    assert buyer.stop(stream)["state"] in ("refunded", "cancelled")
+    until(lambda: buyer.chain.order(stream.order_id).state == "Refunded")
+    assert w.books(buyer) == [START, 0, 0, 0]
     second = w.buy(buyer, "again")
     with pytest.raises(Exception, match="inference_failed"):
         buyer.run(second)
