@@ -117,12 +117,12 @@ class AcceptanceRun(NoCenterRun):
         order = new_order()
         self.cli("dora", "buyer", "refund", order, code=1)
         check("not before the time is over", self.buyer_orders()[order] == "Funded")
-        self.advance(301)
+        self.advance(305)  # well past it: the clock of a computer may be set back a little
         self.cli("dora", "buyer", "refund", order)
 
     def silent(self, check, new_order) -> None:
         order = self.left_open("alice", new_order)
-        self.advance(601)
+        self.advance(605)
         self.until(lambda: self.buyer_orders()[order] == "Settled", "claim by the seller")
         check("the seller collected without the buyer", True)
 
