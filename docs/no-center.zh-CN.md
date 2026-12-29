@@ -6,7 +6,7 @@
 
 ```mermaid
 flowchart LR
-    subgraph 可有可无，随时可换
+    subgraph RELAYS["可有可无，随时可换"]
         R1[转发程序 1]
         R2[转发程序 2]
         R3[新开的空转发程序]
