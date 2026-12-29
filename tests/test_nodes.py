@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+import time
 
 import pytest
 from conftest import PRICE, START
@@ -203,7 +204,11 @@ def test_shared_hardware_is_never_used_twice(tmp_path):
     assert process.stdout.readline().strip() == "True" and not two.acquire()
     process.kill()
     process.wait()
-    assert two.acquire()
+    for _ in range(100):  # Windows gives the locks of a killed program back a moment later
+        if place := two.acquire():
+            break
+        time.sleep(0.1)
+    assert place
     one.release()
     two.release()
 

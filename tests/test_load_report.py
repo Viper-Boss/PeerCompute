@@ -232,6 +232,7 @@ def test_aggregate_never_uses_mixed_model_load_for_a_forecast():
 def test_provider_publication_opt_in_and_comparison_view():
     from conftest import CONFIG
 
+    from peercompute.chain import ChainError
     from peercompute.comparison import workload
     from peercompute.config import ProviderConfig
     from peercompute.provider import ProviderService
@@ -239,9 +240,13 @@ def test_provider_publication_opt_in_and_comparison_view():
     config = ProviderConfig.model_validate(CONFIG)
     store = SimpleNamespace(open_offers=list, setting=lambda _: None, counts=dict, open_count=lambda: 0, held=lambda _: [],
                             _run=lambda *_: 0, _all=lambda *_: [])
+    def no_chain():
+        raise ChainError("the chain does not answer")
+
     chain = SimpleNamespace(
         account=SimpleNamespace(address="seller"),
         balance=lambda _: 0,
+        height=no_chain,
         deployment=SimpleNamespace(escrow="market", market="market", node_market=None, token="test"),
         bound=False,
         metered=lambda: None,
@@ -265,6 +270,7 @@ def test_provider_publication_opt_in_and_comparison_view():
     slots.acquire(maximum, profile)
     info = provider.info()
     assert info["can_start"] is False and info["has_free_place"] is True
+    assert info["announcements"] == [], "nothing is said about a notice board that cannot be read"
     observed = info["load"]["observed_at"]
     projected = workload(info, observed, slots.limit)
     assert projected["queued"] == 0 and projected["retry_after_s"] == 2

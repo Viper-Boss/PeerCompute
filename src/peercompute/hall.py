@@ -26,7 +26,9 @@ from .buyer import BuyerError, BuyerService, Purchase, SavedAnswer, UnusableReco
 from .chain import UNREACHABLE, ChainError, MarketChain
 from .fees import FeeIndex
 from .market import Entry
+from .performance import summary
 from .protocol import NOT_PROOF, Offer, PricedOffer, digest, fee_on
+from .relay import Relay
 from .tape import Tape
 from .webui import BLOCKED, Problem, Yes, explain, label, new_app
 
@@ -65,6 +67,10 @@ class DisputeWanted(Body):
 
 class CheckWanted(Body):
     seed: int = Field(sampling.SEED, ge=0, lt=2**53)
+
+
+class CutWanted(Body):
+    cut: bool
 
 
 class QuoteWanted(Body):
@@ -137,7 +143,8 @@ class Job:
 
 
 class Hall:
-    def __init__(self, chain: MarketChain, home: Path, client=None, trust=None, evidence=(), workers: int = 8):
+    def __init__(self, chain: MarketChain, home: Path, client=None, trust=None, evidence=(), workers: int = 8,
+                 relay: Relay | None = None):
         self.chain, self.home, self.client, self.trust, self.evidence = chain, home, client, trust, evidence
         self.address = chain.account.address
         self.fees = FeeIndex(chain)
@@ -147,11 +154,14 @@ class Hall:
         self._pool = ThreadPoolExecutor(workers, thread_name_prefix="hall")
         self._look_lock, self._seen = threading.Lock(), None
         self._check_lock = threading.Lock()
-        self.streams = Requests(chain, home, client=client, trust=trust, evidence=evidence)
+        self.relay = relay  # the simulated passing on of listings, if it is switched on
+        self.streams = Requests(chain, home, client=client, trust=trust, evidence=evidence, relay=relay)
 
     def close(self) -> None:
         self._pool.shutdown(wait=False, cancel_futures=True)
         self.streams.close()
+        if self.relay is not None:
+            self.relay.close()
 
     def _service(self, contract) -> BuyerService:
         return BuyerService(contract, self.home, client=self.client)
@@ -169,7 +179,8 @@ class Hall:
         """What the sellers of this computer say now, or said a moment ago: typing a filter must not flood them."""
         with self._look_lock:
             if fresh or self._seen is None or time.monotonic() - self._seen[0] > KEEP:
-                report = comparison.compare(self.chain, self._service(self.chain), trust=self.trust, evidence=self.evidence)
+                report = comparison.compare(self.chain, self._service(self.chain), trust=self.trust, evidence=self.evidence,
+                                            relay=self.relay)
                 self._seen = time.monotonic(), report
             return self._seen[1]
 
@@ -182,10 +193,43 @@ class Hall:
         found = selection.select(report["rows"], wish, int(time.time()), report["block"], report["unpriced"])
         shown = self.market(report)
         rows = {row["node"]: row for row in shown.pop("rows")}
+        mine = self._measured()
+        for row in rows.values():
+            row["measured"] = mine.get(row["node"])
         return {**shown, "total": len(report["rows"]) + len(report["unpriced"]), "quotes": "none yet",
                 "rows": [{**rows[v["node"]], "pick": v} for v in found["chosen"] if v["node"] in rows],
-                "excluded": [{"model": label(rows[v["node"]]["terms"]["model"]) if v["node"] in rows else None, **v}
+                "excluded": [{"model": label(rows[v["node"]]["terms"]["model"]) if v["node"] in rows else None,
+                              "relay": rows.get(v["node"], {}).get("relay"), **v}
                              for v in found["excluded"]]}
+
+    def _measured(self) -> dict[str, dict]:
+        """How fast the answers came that this buyer read here, by listing. Nobody else's figures are in it."""
+        found: dict[str, list] = {}
+        for buyer in self.streams.buyers.values():
+            for at, order_id in sorted(buyer.dated(), reverse=True)[:50]:
+                try:
+                    stream = buyer.record(order_id)
+                except BuyerError:
+                    continue
+                if stream and stream.listing and stream.end and (stream.first_ms is not None or stream.speed):
+                    found.setdefault(stream.listing, []).append(
+                        (at, stream.first_ms, stream.speed, stream.offer.terms.backend == "simulated"))
+        return {ref: {**summary([s[1:3] for s in seen], int(max(s[0] for s in seen))), "answers": len(seen),
+                      "simulated": any(s[3] for s in seen)} for ref, seen in found.items()}
+
+    # -- the simulated passing on of listings --------------------------------------------------------
+    def _confirmed(self, service: BuyerService, entry: Entry) -> None:
+        if self.relay is not None:
+            self.relay.require(service, entry)
+
+    def cut(self, cut: bool) -> dict:
+        """SIMULATED. Orders already made are not touched."""
+        if self.relay is None:
+            raise Problem("no_relay", "没有开启挂牌转发模拟。请用 --simulate-segments 启动交易大厅。")
+        self.relay.set_cut(cut)
+        with self._look_lock:
+            self._seen = None
+        return self.relay.summary(trading.read_board(self.chain)[0])
 
     def review(self, wanted: ReviewWanted) -> dict:
         """Why one listing has its score. No seller is asked."""
@@ -241,7 +285,8 @@ class Hall:
     def market(self, report: dict | None = None) -> dict:
         """Asks the listed sellers of this computer how they are. No quote, no key and no money is involved."""
         report = report or self._look()
-        listed = {e.ref: e for e in trading.read_board(self.chain)[0]}
+        board = trading.read_board(self.chain)[0]
+        listed = {e.ref: e for e in board if e.listing}
         rows = []
         for row in comparison.exact(report)["rows"]:
             listing = listed[row["node"]].listing if listed.get(row["node"]) else None
@@ -251,7 +296,7 @@ class Hall:
             rows.append({**row, "seller": seller, "name": label(name), "terms": {
                 k: label(v) if isinstance(v, str) else v for k, v in listing.terms.model_dump().items()},
                 "delivery_window": listing.delivery_window, "review_window": listing.review_window})
-        return {"rows": rows, "block": report["block"], "timestamp": report["timestamp"],
+        return {"rows": rows, "relay": self.relay and self.relay.summary(board), "block": report["block"], "timestamp": report["timestamp"],
                 "without_a_price": report["without_a_price"], "observed_at": int(time.time())}
 
     # -- from a quote to the payment ----------------------------------------------------------------
@@ -263,6 +308,7 @@ class Hall:
         if old and entry.seller == old.seller:
             raise failover.Blocked("same_seller", old.order)
         service = self._service(self.chain.settling(entry.listing.market))
+        self._confirmed(service, entry)
         priced = None
         if entry.listing.pricing:
             priced = negotiation.request_priced(service, entry, budget, Tape(service.chain))
@@ -317,6 +363,7 @@ class Hall:
         with draft.lock:
             if draft.state not in ("quoted", "reserved"):
                 raise Problem("not_open", "这份报价已经用过或取消了。")
+            self._confirmed(draft.service, draft.entry)
             got = draft.service.reserve(draft.entry.listing.url, draft.offer)
             draft.state, draft.held_until = "reserved", got.expiresAt
         return self._draft_view(draft)
@@ -366,11 +413,16 @@ class Hall:
 
     def _run(self, draft: Draft, wanted: PayWanted) -> None:
         service, order_id = draft.service, draft.order_id
+
+        def last_look() -> None:
+            trading.recheck(service, draft.entry, draft.offer, draft.priced)
+            self._confirmed(service, draft.entry)
+
         try:
             purchase = service.fund(
                 draft.entry.listing.url, draft.offer, wanted.prompt, wanted.max_tokens, wanted.temperature_milli,
                 wanted.seed, reserve=True,
-                before_payment=lambda: trading.recheck(service, draft.entry, draft.offer, draft.priced),
+                before_payment=last_look,
                 guard=lambda new: self._guard(draft, wanted.prompt, new),
                 instead_of=draft.instead_of and draft.instead_of.order)
         except BaseException as error:
@@ -554,6 +606,10 @@ def hall_app(hall: Hall) -> FastAPI:
     @app.post("/api/pick")
     def pick(wanted: PickWanted):
         return hall.pick(wanted)
+
+    @app.post("/api/relay")
+    def relay(wanted: CutWanted):
+        return hall.cut(wanted.cut)
 
     @app.post("/api/review")
     def review(wanted: ReviewWanted):

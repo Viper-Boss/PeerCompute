@@ -4,6 +4,7 @@
 
 Starts a test chain, simulated sellers, the buyer's hall and a seller's console on 127.0.0.1, with throwaway keys and
 worthless tokens in a temporary folder that is removed at the end. No model runs: every answer is marked as simulated.
+The hall passes the sellers' listings on between two simulated network segments, which its page can cut apart.
 Measurements, a mistake of the meter and its correction are made up as well, to show how a score is explained.
 `--strange-text` adds a seller whose listing contains HTML, to see that it is shown as text.
 """
@@ -151,7 +152,7 @@ def main() -> int:
                 process, _ = start(node, "provider", "run", "provider.toml", "--market")
                 wait_for(lambda url=f"http://127.0.0.1:{public}/v0/info": answers(url), process, "seller", time.monotonic() + 60)
                 run(node, "market", "publish", "provider.toml", "chat")
-            hall = page("buyer", "market", "hall", *measure())
+            hall = page("buyer", "market", "hall", "--simulate-segments", *measure())
             console = page("alice", "provider", "console", "--admin-port", ports["alice"][1])
             print(f"\n买家交易大厅： {hall}\n卖家控制台：   {console}\n\n在浏览器打开以上完整地址。按 Ctrl+C 结束，所有测试数据会一并删除。"
                   "\n仅限本机模拟链和测试币，回答也是模拟的。", flush=True)

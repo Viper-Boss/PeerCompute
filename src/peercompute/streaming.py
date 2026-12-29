@@ -508,6 +508,15 @@ class Streams:
         return None
 
     # -- for the owner --------------------------------------------------------------------------------
+    def speeds(self, since: int, until: int) -> list[tuple[int | None, float | None]]:
+        """Milliseconds to the first character and characters per second, of the answers written in that time."""
+        found = []
+        for row in self._rows(f"SELECT ended, first_ms, seconds FROM {self.table} WHERE ended IS NOT NULL AND made_at>=? AND made_at<?", since, until):
+            made = json.loads(row["ended"])["receipt"]["outputUnits"]
+            if made:
+                found.append((row["first_ms"], made / row["seconds"] if row["seconds"] else None))
+        return found
+
     def status(self) -> dict:
         """No question and no answer. Buyers appear by the start of their address only."""
         found = []

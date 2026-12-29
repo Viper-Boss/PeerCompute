@@ -1,6 +1,7 @@
 "use strict";
 const STATES = {available:["可开工","green"], busy:["槽位已满","amber"], full:["订单已满","amber"], paused:["已暂停",""],
-  unreachable:["连不上","red"], "capacity unknown":["容量未知",""], "differs from listing":["与挂牌不符","red"]};
+  unreachable:["连不上","red"], "capacity unknown":["容量未知",""], "differs from listing":["与挂牌不符","red"],
+  "cut off":["模拟断网，联系不上","red"], unconfirmed:["未确认，不接新单","amber"]};
 const DONE = {None:["未入账","amber"], Funded:["已锁款，待交付","amber"], Delivered:["已交付，待你决定","green"], Settled:["已验收付款",""],
   Rejected:["已拒收",""], Refunded:["已全额退款",""], unknown:["状态未知","red"], unusable:["记录不可用","red"], unpaid:["没有付款",""]};
 let rows = [], picked = null, draft = null, quoteTimer = null, open = new Set(), openCases = new Set(), openWhy = new Set();
@@ -8,6 +9,11 @@ let replacing = null;  // the ended order whose question may go to another selle
 
 // -- market -----------------------------------------------------------------------------------------
 const NOT_READY = {stale:"状态已超过 15 秒没有更新", unchecked:"没有询问过这个卖家", "capacity unknown":"卖家没有报告容量"};
+// Why the simulated passing on of listings allows no new order.
+const NOT_CONFIRMED = {"cut off":"模拟断网，联系不上这个网段", "no statement":"还没有收到有效声明", old:"声明超过 15 秒没有更新", expired:"声明已过期",
+  withdrawn:"卖家声明已撤下", "not listed":"声明与测试链上的挂牌不一致", unconfirmed:"卖家无法确认空位", contradictory:"卖家的声明互相矛盾", unreachable:"连不上卖家"};
+const REFUSED = {expired:"过期", "older than known":"比已知的旧", "bad signature":"签名不对", contradictory:"互相矛盾", "from the future":"时间不对", "valid for too long":"有效期过长",
+  "does not fit together":"内容不符", "another market":"属于别的市场", "no room":"超出容量", unreadable:"无法识别"};
 const AHEAD = {certified:"有有效的自愿认证", measured:"有实测时延", score:"评分更高", price:"价格更低", tie:"条件相同，按固定顺序排列"};
 const FINDINGS = {no_history:"没有成交记录，47.5 是中性起始分，不是好评", little_history:"成交太少，评分还不可靠",
   concentrated:"近一周成交集中在一个地址，值得复核", reciprocal:"近一周与多个地址互相买卖，值得复核",
@@ -53,6 +59,29 @@ function timeSource(t) {
   if (!t) return "未实测，不等于零";
   return "约 " + span(t.seconds) + (t.kind === "median" ? "（卖家自报中位数，至少 " + t.samples_at_least + " 个样本）" : "（卖家自报估算，偏慢值）");
 }
+function lastHeard(k) {
+  if (!k || !k.at) return "";
+  return "。最后声明于 " + moment(k.at).split(" ").pop() + "，" + (k.free == null ? "空位未知" : "当时空位 " + k.free + " / " + k.seats + "，不作为现在的空位");
+}
+function sourceOf(r) {
+  const k = r.relay, chain = "测试链挂牌第 " + r.revision + " 版";
+  if (!k) return chain + "，本机直接询问卖家";
+  return chain + (k.source === "direct" ? "，直接询问卖家（没有签名声明）" : k.relayed ? "，声明经网段 A → B 转来（模拟）" : "，声明来自同一网段（模拟）");
+}
+// Where a listing comes from, how old that is, and what is known about seats and pace.
+function knownLines(r) {
+  const k = r.relay && r.relay.source === "statement" ? r.relay : null, l = r.load, f = r.fleet, m = r.measured, s = r.streaming;
+  const free = k ? k.free : f ? f.free : l.slots ? Math.max(0, l.slots - l.running - (l.reserved || 0)) : null, seats = k ? k.seats : f ? f.seats : l.slots;
+  const within = k ? k.free_within_s : f ? f.free_within_s : l.free_within_s, from = k ? ["statement"] : ["seller"];
+  if (f && f.simulated) from.push("simulated");
+  const made = r.terms.backend === "simulated" ? ["simulated"] : [], pace = (mine, sold) =>
+    mine != null ? [mine, timed(m.simulated), (m.simulated ? "模拟后端，本机计时 " : "本机 ") + m.answers + " 次的中位数"] : sold != null ? [sold, ["seller", ...made], "近一天中位数，至少 " + s.samples_at_least + " 次"] : [null];
+  const each = n => n == null ? null : n + " 字符/秒", first = pace(m && m.first_ms_p50 != null ? quick(m.first_ms_p50) : null, s && s.first_ms_p50 != null ? quick(s.first_ms_p50) : null);
+  let flow = pace(m && each(m.chars_per_s_p50), s && each(s.chars_per_s_p50));
+  if (flow[0] == null && l.request_output_tokens_per_s_p50) flow = [l.request_output_tokens_per_s_p50 + " token/秒", ["seller", ...made], "上一分钟，至少 " + l.samples_at_least + " 次"];
+  return [["挂牌来源", sourceOf(r)], ["更新时间", since(k ? k.at : r.observed_at, 15)], ["空位", figure(free == null ? null : free + " / " + seats, from)],
+    ["排队估时", figure(wait(free, within), from)], ["首字延迟", figure(...first)], ["吞吐量", figure(...flow)], ...seatLines(f, true)];
+}
 function whyNot(c) {
   if (c.check === "model") return "模型不符：" + c.have;
   if (c.check === "budget") return c.have == null ? "暂无可确认的价格" : "超出预算：" + usd(c.have) + "，上限 " + usd(c.want);
@@ -70,6 +99,7 @@ function showMarket() {
   box.replaceChildren();
   out.replaceChildren();
   showReplacing();
+  showSegments();
   if (!picked) return;
   $("found").textContent = "符合条件 " + found.length + " 家，排除 " + picked.excluded.length + " 家，共 " + picked.total + " 家 · 数据取自区块 " + picked.block;
   for (const r of found) {
@@ -90,8 +120,7 @@ function showMarket() {
       ["预计耗时", timeSource(r.pick.time)],
       ["产能计量", capacitySource(from.capacity)],
       ["拒收／退款", r.rejections + " ／ " + r.refunds + (r.corrected ? "，另有 " + r.corrected + " 次拒收已更正" : "")],
-      ["名额", r.load.slots ? "占用 " + (r.load.running + (r.load.reserved || 0)) + " / " + r.load.slots + "（卖家自报）" : "未知"],
-      ...seatLines(r.fleet),
+      ...knownLines(r),
       ["按量计费", r.metered ? unitPrice(r.metered) : null],
       ["交付期限", "付款后 " + span(r.delivery_window) + "，逾期可全额退款"],
       ["输入／输出上限", r.terms.max_prompt_chars + " 字符 ／ " + r.terms.max_output_tokens + " token"]]);
@@ -119,10 +148,31 @@ function showMarket() {
       const [seller, name] = e.node.split("/"), failed = e.checks.filter(c => !c.ok);
       const cell = (text, cls) => { const s = document.createElement("span"); s.className = cls || ""; s.textContent = text; return s; };
       return [cell(name + " · " + brief(seller), "said"), cell(e.model || "未知", "said"),
-        failed.map(whyNot).join("；") || "暂无可确认的价格"];
+        (failed.map(c => c.check === "available" && NOT_CONFIRMED[e.relay && e.relay.why] || whyNot(c)).join("；") || "暂无可确认的价格")
+          + (e.relay && !e.relay.may_order ? lastHeard(e.relay) : "")];
     }));
     el("p", "small dim", "未知的数据按未知处理，不会当成零或满足条件。", fold);
   }
+}
+
+// -- the simulated passing on of listings -------------------------------------------------------------
+function showSegments() {
+  const root = $("segments"), n = picked && picked.relay;
+  root.replaceChildren();
+  if (!n) return;
+  const box = el("div", "panel stack", null, root), top = el("div", "row spread", null, box), left = el("div", "row", null, top), c = n.capacity;
+  el("h2", "", "挂牌转发", left);
+  left.append(pill("进程内模拟", "amber"), pill(n.cut ? "两个网段已断开" : "两个网段相通", n.cut ? "red" : "green"));
+  button(top, n.cut ? "恢复网络" : "模拟断网", n.cut ? "plain" : "danger", async () => {
+    await api("relay", {cut: !n.cut});
+    await loadMarket();
+    toast(n.cut ? "已恢复。声明重新核对，只接受更新的。" : "已断开网段 A。那里的卖家暂停新单，旧订单照常查询和结算。", !n.cut);
+  });
+  const refused = Object.entries(n.refused);
+  pairs(box, [["你所在的网段", "B，另一网段 A"], ["卖家分布", "A " + n.sellers.A + " 家，B " + n.sellers.B + " 家（随意分配，仅供演示）"],
+    ["已确认空位", c.free + " / " + c.seats + "，共用同一批机器的只算一次" + (c.unknown_groups ? "；另有 " + c.unknown_groups + " 组未知" : "")],
+    ["拒收的声明", refused.length ? refused.map(([why, count]) => (REFUSED[why] || "其他") + " " + count).join("，") : null]]);
+  if (n.cut) note(box, "联系不上的卖家不能下新单，也不显示旧空位。已付款的订单不受影响，请在“我的订单”里处理。", "amber");
 }
 
 // -- why this score ---------------------------------------------------------------------------------
@@ -223,7 +273,7 @@ function showQuote() {
     ["报价有效期", "还剩 " + span(d.expires_in) + "，到期后不能付款"],
     ["你的预算", usd(d.budget)],
     ["卖家", brief(d.seller) + "，挂牌第 " + d.revision + " 版"],
-    ["名额", reserved ? "已为你预留" : "尚未预留"],
+    ["名额", reserved ? "已为你预留，付款前再核对一次" : "尚未预留"],
     ...seatLines(d.schedule.machines),
     ["交付期限", "付款后 " + span(d.delivery_window)],
     ["验收期", "交付后 " + span(d.review_window)]]);

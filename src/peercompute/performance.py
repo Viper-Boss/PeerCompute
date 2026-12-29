@@ -2,8 +2,21 @@
 
 from collections import deque
 from math import ceil
+from statistics import median
 from threading import Lock
 from time import monotonic, time
+
+
+def summary(answers, until):
+    """Of streamed answers, each with the milliseconds to its first character and its characters per second. Either may
+    be unknown (None). The number of answers is given roughly, as in the load report."""
+    first, pace = [a for a, _ in answers if a is not None], [b for _, b in answers if b is not None]
+    return {
+        "first_ms_p50": round(median(first)) if first else None,
+        "chars_per_s_p50": round(median(pace), 1) if pace else None,
+        "samples_at_least": max((n for n in (1, 20, 50, 100, 200, 500, 1000) if n <= len(answers)), default=0),
+        "sampled_until": until,
+    }
 
 
 class Performance:
