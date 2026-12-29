@@ -15,7 +15,7 @@ import re
 import threading
 from pathlib import Path
 
-from .chain import ENDED, UNREACHABLE, Chain, ChainError, StagedChain
+from .chain import UNREACHABLE, Chain, ChainError, StagedChain
 from .local import read_private, write_private
 
 log = logging.getLogger("peercompute.recovery")
@@ -134,7 +134,10 @@ class Check:
         for order_id, (table, row) in rows.items():
             if order_id not in known:
                 self._not_on_the_chain(order_id, row, chain)
-            elif row["state"] in store.FINISHED:
+            elif row["state"] == "done" and row["answered"]:
+                if known[order_id][1].order(order_id).state == "Funded":
+                    store.reopen(table, order_id, "done", "done")  # so that a delivery the chain has lost is sent again
+            elif row["state"] in (*store.FINISHED, "expired"):
                 if order_id not in ended:
                     self._take_up_again(table, order_id, row, known[order_id][1].order(order_id).state)
             elif not row["answered"] and row["state"] != "running" and known[order_id][1].order(order_id).state in (

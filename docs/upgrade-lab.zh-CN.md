@@ -100,7 +100,10 @@ uv run peercompute upgrade rollback .peercompute/provider deployment-old.json --
 uv run peercompute upgrade restore .peercompute/provider --deployment deployment-new.json
 ```
 
-数据库完好时这个命令会拒绝执行。备份之后才付款的订单不在备份里，命令会列出它们。卖家无法交付这些订单，买家到期后可全额退款。
+数据库完好时这个命令会拒绝执行。恢复之后：
+
+- 备份里已付款、未交付的订单全部退回，不重新推理。备份之后可能已经做过，程序无法分辨。
+- 备份之后才付款的订单不在备份里，命令会列出它们。有这样的锁款时暂停接新单，由你决定退回还是等买家到期自取，见[故障恢复与对账](recovery.zh-CN.md)。
 
 ### 删除备份
 
