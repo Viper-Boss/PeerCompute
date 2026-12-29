@@ -60,6 +60,26 @@ def test_timeout_is_cleaned_up(tmp_path, limit):
     assert code == 1 and re.search("did not start|was not done after", err)
 
 
+def test_a_lost_interrupt_is_sent_again():
+    """As it happens now and then to a program that is still importing its modules."""
+    program = ("import signal, sys, time\n"
+               "from peercompute.procs import interrupt_on_termination\n"
+               "interrupt_on_termination()\n"
+               "def drop(*_): signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+               "signal.signal(signal.SIGINT, drop)\n"
+               "print('up', flush=True)\n"
+               "try:\n"
+               "    while True: time.sleep(0.1)\n"
+               "except KeyboardInterrupt: print('cleaned up', flush=True)")
+    process = spawn([sys.executable, "-c", program], stdout=subprocess.PIPE, text=True)
+    try:
+        assert process.stdout.readline().strip() == "up"
+        assert stop(process, grace=6) is True
+        assert process.communicate(timeout=10)[0].strip() == "cleaned up"
+    finally:
+        kill_tree(process)
+
+
 def test_kill_tree_takes_children_too(tmp_path):
     child = "import time; print('up', flush=True); time.sleep(60)"
     # Ignores polite requests, and its child holds the output pipe open for as long as it lives.
