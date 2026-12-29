@@ -104,7 +104,7 @@ class Seller {
     return order;
   }
   /** A signed quote together with a slot. The same signed request again gets the same quote. */
-  quotes(rule, sent) { // one after the other, or two requests could get the same slot
+  quotes(rule, sent) { // one after the other, or one buyer who asks twice at once would get two slots
     const made = this.quoting.then(() => this.quote(rule, sent));
     this.quoting = made.catch(() => {});
     return made;

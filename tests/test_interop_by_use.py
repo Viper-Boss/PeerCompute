@@ -202,6 +202,19 @@ def test_node_objects_to_a_count(shop, monkeypatch, counted):
     assert w.act("dispute")["already"] and books(w)[0] == START - int(done["cost"])
 
 
+def test_node_accepts_no_larger_count_by_itself(shop, monkeypatch):
+    """Receipt and contract agree with each other here. Only the buyer's own count says that there was less."""
+    from peercompute import streaming
+
+    w, made = shop(), streaming.UsageReceipt
+    monkeypatch.setattr(streaming, "UsageReceipt", lambda **said: made(**said | {"outputUnits": said["outputUnits"] + 6}))
+    said = w.ask(end="confirm")
+    assert (said["state"], said["count_differs"], said["problems"]) == ("Delivered", True, [])
+    assert (said["counted"], said["reported"]) == ([5, 40], [5, 46]) and books(w, held=40_500)[0] == START - 40_500
+    done = w.act("dispute")
+    assert (done["state"], int(done["cost"])) == ("Rejected", COST + 1200) and books(w)[0] == START - COST - 1200
+
+
 def test_node_cannot_object_to_its_own_count(shop):
     w = shop()
     w.ask()
@@ -423,9 +436,18 @@ def test_the_same_signed_request_gets_the_same_quote(stall, monkeypatch):
     buyer, bodies = w.buyer(), []
     call = buyer._base._call
     monkeypatch.setattr(buyer._base, "_call", lambda *a, **k: (bodies.append(a[2]), call(*a, **k))[1])
-    offer = buyer.quote(w.url, w.seller, 5, 100, 50_000)
+    offer = buyer.quote(w.url, w.seller, 5, 100, 50_000).model_dump(exclude_none=True)
     SignedQuoteRequest.model_validate(bodies[0])
-    assert httpx.post(w.url + "/v0/staged/quotes", json=bodies[0], trust_env=False).json() == offer.model_dump(exclude_none=True)
+    send = lambda body: httpx.post(w.url + "/v0/staged/quotes", json=body, trust_env=False).json()  # noqa: E731
+    assert send(bodies[0]) == offer
+    # Also if all of them arrive before the first is answered.
+    other, bodies[:] = w.buyer("other"), []
+    monkeypatch.setattr(other._base, "_call", lambda *a, **k: (bodies.append(a[2]), 1 / 0))
+    with pytest.raises(ZeroDivisionError):
+        other.quote(w.url, w.seller, 5, 100, 50_000)
+    with ThreadPoolExecutor(6) as pool:
+        said = list(pool.map(send, bodies * 6))
+    assert "quote" in said[0] and all(s == said[0] for s in said) and len(list((w.tmp / "sold").glob("*.json"))) == 2
 
 
 def test_node_seller_refuses_what_does_not_fit(stall):
