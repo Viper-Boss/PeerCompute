@@ -68,6 +68,8 @@ uv run python scripts/demo.py config/provider.simulated.toml
 | **抽检与申诉。** 模拟抽检及其误报漏报，不能证明模型。申诉演练不涉及资金。 | [模型与质量抽检](docs/sampling.zh-CN.md) · [争议与申诉](docs/disputes.zh-CN.md)<br>`uv run python scripts/dispute_nodes.py` |
 | **跨机容量。** 两个模拟网段共享容量，断网时也不超卖。 | [分布式发现与跨机容量](docs/discovery.zh-CN.md)<br>`uv run python scripts/segments_demo.py` |
 | **流式响应与按量计费。** 边写边读，按量付费且有最高支出，并提供本机统一 API。试验功能。 | [流式与按量计费](docs/streaming.zh-CN.md)<br>`uv run python scripts/streaming_nodes.py` |
+| **升级与回退。** 带着在途订单，用两个真实旧版程序实测。 | [升级、回退与兼容矩阵](docs/upgrade-lab.zh-CN.md)<br>`uv run python scripts/upgrade_nodes.py` |
+| **开放格式。** 独立的最小客户端，以及互不混用的两个市场。客户端由本项目自写，目前没有第三方实现。 | [市场互通与开放格式](docs/interop.zh-CN.md)<br>`uv run python scripts/interop_nodes.py` |
 
 **挂牌信息由卖家声明。** 实验评分只依据卖家历史，同一卖家仍能使用多个地址。**市价可能被操纵**，大量虚假账户互相交易就能推动价格，请设好底价、封顶和预算。
 

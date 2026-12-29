@@ -280,7 +280,8 @@ def test_seller_with_only_a_fixed_price(desk, world):
     assert d.ask("a").json()["error"]["code"] == "unit"
     said = d.ask("b", peercompute={"max_output_chars": None}, max_tokens=8).json()
     ours = said["peercompute"]
-    assert ours == {"order": ours["order"], "billing": "fixed", "usage_counted_by": "seller"} and said["usage"]["total_tokens"] > 0
+    assert ours == {"order": ours["order"], "billing": "fixed", "usage_counted_by": "seller",
+                    "fixed_because": "the seller does not sell by use"} and said["usage"]["total_tokens"] > 0
     again = d.ask("b", peercompute={"max_output_chars": None}, max_tokens=8).json()
     assert again["peercompute"]["order"] == ours["order"] and d.funded() == 1 and d.spent() == 250_001
     d.close()

@@ -18,6 +18,7 @@ from pydantic import ValidationError
 
 from .buyer import ORDER_ID, RETRY, BuyerError, BuyerService, ProviderRefused, UnusableRecord, check_url
 from .chain import UNREACHABLE, ChainError, MeteredChain
+from .compat import Incompatible, agree
 from .fleet import SeatProof, check_proof
 from .local import file_lock, read_private, write_private
 from .protocol import (
@@ -77,6 +78,16 @@ class Tariff:
         if len(prices) != 2 or any(type(n) is not int or not 0 < n < 2**32 for n in limits):
             return None
         return cls(escrow, *prices, *limits)
+
+    @classmethod
+    def agreed(cls, info: dict, escrow: str) -> "Tariff | None":
+        """None only if the seller says that it sells nothing by use. Terms that are there but cannot be used are an
+        error: an order that should be paid by use must never quietly become one with a fixed price."""
+        if agree(info, "metered") is None:
+            return None
+        if (found := cls.of(info, escrow)) is None:
+            raise Incompatible("the seller's terms for paying by use are unreadable, in another unit, or for another market")
+        return found
 
     def cost(self, input_units: int, output_units: int) -> int:
         return (self.input_price * input_units + self.output_price * output_units) // 1000
@@ -145,6 +156,10 @@ class Stream:
                       "end": raw["end"] and StreamEnd.model_validate(raw["end"])})
 
 
+class OtherMarket(BuyerError):
+    pass
+
+
 class MeteredBuyer:
     """`chain`: of the contract for orders paid by use. Records are kept apart from those with a fixed price."""
 
@@ -154,7 +169,7 @@ class MeteredBuyer:
         self.orders, self._writing = home / "streams", threading.Lock()
 
     def tariff(self, url: str) -> Tariff | None:
-        return Tariff.of(self._base.info(url, timeout=3), self.escrow)
+        return Tariff.agreed(self._base.info(url, timeout=3), self.escrow)
 
     # -- records ------------------------------------------------------------------------------------
     def record(self, order_id: str) -> Stream | None:
@@ -169,6 +184,8 @@ class MeteredBuyer:
             same = False
         if not same:
             raise UnusableRecord(f"the local record of order {order_id} is damaged; it was left unchanged")
+        if found.offer.escrow != self.escrow:  # this contract knows nothing of it, which must not look like "unpaid"
+            raise OtherMarket(f"order {order_id} belongs to another market or test chain; use the deployment file of that one")
         return found
 
     def ids(self) -> list[str]:

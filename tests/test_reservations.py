@@ -315,7 +315,7 @@ def test_direct_purchase_from_an_earlier_version(world, monkeypatch):
     monkeypatch.setattr(cli, "_buyer", lambda *_: world.buyer)
     real = world.buyer.info
     monkeypatch.setattr(world.buyer, "info", lambda *a, **k: {
-        key: value for key, value in real(*a, **k).items() if key != "reservations"})
+        key: value for key, value in real(*a, **k).items() if key not in ("reservations", "capabilities")})
     monkeypatch.setattr(world.buyer, "reserve", None)
     run = ["buyer", "buy", URL, "--max-spend", str(PRICE), "--prompt", "x", "--max-tokens", "16", "--yes"]
     done = CliRunner().invoke(cli.app, run)
@@ -328,7 +328,7 @@ def test_market_does_not_pay_an_earlier_version(fair, monkeypatch):  # noqa: F81
     monkeypatch.setattr(cli.httpx, "Client", lambda **_: fair.router)
     real = BuyerService.info
     monkeypatch.setattr(BuyerService, "info", lambda *a, **k: {
-        key: value for key, value in real(*a, **k).items() if key != "reservations"})
+        key: value for key, value in real(*a, **k).items() if key not in ("reservations", "capabilities")})
     done = CliRunner().invoke(cli.app, [
         "market", "buy", ref, "--revision", "1", "--max-spend", str(PRICE), "--prompt", "x", "--yes", "--home",
         str(fair.home), "--deployment", str(fair.tmp / "test.json"), "--rpc", fair.rpc])

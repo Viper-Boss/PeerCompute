@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 import requests
-from conftest import CONFIG, PRICE, START, URL
+from conftest import CONFIG, DEPLOYER, PRICE, START, URL
 from typer.testing import CliRunner
 
 from peercompute import cli, devchain
@@ -286,7 +286,7 @@ def test_paid_order_is_not_called_unpaid_after_a_chain_restart(world, ask):
         port = probe.getsockname()[1]
     fresh = devchain.start_anvil(port)
     try:
-        assert devchain.deploy(f"http://127.0.0.1:{port}") == world.deployment
+        assert devchain.deploy(f"http://127.0.0.1:{port}", deployer=DEPLOYER) == world.deployment
         view = ask(purchase.order_id, rpc=f"http://127.0.0.1:{port}")
     finally:
         devchain.stop_anvil(fresh)

@@ -20,6 +20,17 @@ class ChainError(RuntimeError):
     pass
 
 
+# Fields of a deployment file that came with each of its formats. A program refuses fields it does not know, so one of
+# an earlier version needs a file of its format: `upgrade deployment` writes it. The contracts are the same.
+FORMATS = {
+    1: ("chain_id", "escrow", "token"),
+    2: ("market", "listings", "maintenance"),
+    3: ("node_market", "nodes", "attestations"),
+    4: ("disputes",),
+    5: ("metered", "metered_market"),
+}
+
+
 @dataclass(frozen=True)
 class Deployment:
     chain_id: int
@@ -41,12 +52,20 @@ class Deployment:
 
     @classmethod
     def load(cls, path: Path) -> "Deployment":
-        return cls(**json.loads(Path(path).read_text(encoding="utf-8")))
+        said = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(said, dict) or not set(FORMATS[1]) <= set(said):
+            raise ChainError("this is no deployment file")
+        if set(said) - {name for names in FORMATS.values() for name in names}:
+            raise ChainError("the deployment file is of a newer version of this program; that version can write one for"
+                             " this one: `upgrade deployment`")
+        return cls(**said)
 
-    def save(self, path: Path) -> None:
+    def save(self, path: Path, format: int = max(FORMATS)) -> None:
         """In one step, so that nobody waiting for the file reads half of it."""
+        names = {name for number, group in FORMATS.items() if number <= format for name in group}
         temporary = Path(f"{path}.tmp")
-        temporary.write_text(json.dumps(asdict(self), indent=2) + "\n", encoding="utf-8")
+        temporary.write_text(json.dumps({k: v for k, v in asdict(self).items() if k in names}, indent=2) + "\n",
+                             encoding="utf-8")
         temporary.replace(path)
 
 

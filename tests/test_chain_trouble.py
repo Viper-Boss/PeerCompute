@@ -8,7 +8,7 @@ import threading
 from dataclasses import replace
 
 import pytest
-from conftest import PRICE, START, URL
+from conftest import DEPLOYER, PRICE, START, URL
 from fastapi.testclient import TestClient
 from test_capacity import BUSY, LOCKED, OK, UNPAID, places
 from test_capacity import ask as quote_status
@@ -31,7 +31,7 @@ def empty_chain(world):
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     process = devchain.start_anvil(port)
-    assert devchain.deploy(f"http://127.0.0.1:{port}") == world.deployment
+    assert devchain.deploy(f"http://127.0.0.1:{port}", deployer=DEPLOYER) == world.deployment
     yield f"http://127.0.0.1:{port}"
     devchain.stop_anvil(process)
 

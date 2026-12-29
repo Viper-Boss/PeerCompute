@@ -1,0 +1,149 @@
+{
+  "scope": "one computer, loopback only, test tokens, no real model; programs of both versions are from this repository",
+  "earlier_version": "af4d387",
+  "price": 250000,
+  "fee_percent": 1,
+  "passed": true,
+  "error": null,
+  "scenarios": [
+    {
+      "name": "four pairs, fixed price",
+      "passed": true,
+      "checks": {
+        "new-buyer got the answer of old-direct": true,
+        "old-buyer got the answer of old-seller": true,
+        "old-buyer got the answer of new-seller": true,
+        "new-buyer got the answer of new-direct": true,
+        "old-buyer got the answer of old-direct": true,
+        "new-buyer got the answer of old-seller": true,
+        "old-buyer got the answer of new-direct": true,
+        "new-buyer got the answer of new-seller": true,
+        "settled in the records of old-buyer": true,
+        "settled in the records of new-buyer": true,
+        "no order was paid twice": true,
+        "payments": true,
+        "inferences": true,
+        "balance changes": true
+      },
+      "balance_changes": {
+        "old-seller": 495000,
+        "new-seller": 495000,
+        "old-direct": 500000,
+        "new-direct": 500000,
+        "old-buyer": -1000000,
+        "new-buyer": -1000000,
+        "maintenance": 10000
+      },
+      "payments": 8,
+      "inferences": 8,
+      "seconds": 14.8
+    },
+    {
+      "name": "versions and paying by use",
+      "passed": true,
+      "checks": {
+        "the earlier seller announces no versions": true,
+        "this seller announces its versions": true,
+        "the earlier version has no command to buy by use": true,
+        "the earlier version stops at a deployment file of this one": true,
+        "by use from the earlier seller: refused": true,
+        "and nothing was paid": true,
+        "by use from this seller": true,
+        "a fixed price only if either is fine, and it says why": true,
+        "no order was paid twice": true,
+        "payments": true,
+        "inferences": true,
+        "balance changes": true
+      },
+      "balance_changes": {
+        "old-seller": 247500,
+        "new-seller": 10890,
+        "new-buyer": -261000,
+        "maintenance": 2610
+      },
+      "payments": 2,
+      "inferences": 2,
+      "seconds": 11.8
+    },
+    {
+      "name": "upgrade with open orders",
+      "passed": true,
+      "checks": {
+        "four orders are under way, one of them a quote": true,
+        "money of the seller as before": true,
+        "rehearsal of the seller": true,
+        "money of the buyer as before": true,
+        "rehearsal of the buyer": true,
+        "orders of the seller": true,
+        "orders of the buyer": true,
+        "a second run changes nothing": true,
+        "work that was interrupted is not repeated but refunded": true,
+        "answer for the order paid before": true,
+        "answer for the order quoted before": true,
+        "every order ended as it should": true,
+        "nothing is locked any more": true,
+        "no order was paid twice": true,
+        "payments": true,
+        "inferences": true,
+        "balance changes": true
+      },
+      "balance_changes": {
+        "old-seller": 866250,
+        "old-buyer": -875000,
+        "maintenance": 8750
+      },
+      "payments": 5,
+      "inferences": 5,
+      "seconds": 41.2
+    },
+    {
+      "name": "back to the earlier version",
+      "passed": true,
+      "checks": {
+        "no way back with an open order by use": true,
+        "and no file for the earlier version": true,
+        "then it is possible, with all orders": true,
+        "the file is the one that the earlier version had": true,
+        "the buyer's earlier program reads what this one wrote": true,
+        "the earlier program knows the orders made meanwhile": true,
+        "no order was paid twice": true,
+        "payments": true,
+        "inferences": true,
+        "balance changes": true
+      },
+      "balance_changes": {
+        "old-seller": 258390,
+        "new-buyer": -261000,
+        "maintenance": 2610
+      },
+      "payments": 2,
+      "inferences": 2,
+      "seconds": 23.6
+    },
+    {
+      "name": "forward again",
+      "passed": true,
+      "checks": {
+        "done by the program itself": true,
+        "all orders are there": true,
+        "each of them was paid once": true,
+        "the seller's balance is what its orders brought": true,
+        "the backups can be deleted": true,
+        "no order was paid twice": true,
+        "payments": true,
+        "inferences": true,
+        "balance changes": true
+      },
+      "balance_changes": {},
+      "payments": 0,
+      "inferences": 0,
+      "seconds": 6.5
+    }
+  ],
+  "logs_are_clean": true,
+  "cleanup": {
+    "programs_that_had_to_be_killed": 0,
+    "ports_still_open": 0,
+    "temporary_folder_removed": true
+  }
+}

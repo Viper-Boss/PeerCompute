@@ -26,6 +26,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # the upgrade runs use the real programs of earlier versions
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -57,6 +58,8 @@ jobs:
           CERTIFIED_REPORT: certified-report.json
           HALL_REPORT: hall-report.json
           STREAMING_REPORT: streaming-report.json
+          UPGRADE_REPORT: upgrade-report
+          INTEROP_REPORT: interop-report.json
       - name: Report of the two-node acceptance run
         if: always()
         shell: bash
@@ -77,6 +80,14 @@ jobs:
         if: always()
         shell: bash
         run: cat streaming-report.json
+      - name: Reports of the acceptance runs of an upgrade and the way back
+        if: always()
+        shell: bash
+        run: cat upgrade-report.709e59c.json upgrade-report.af4d387.json
+      - name: Report of the acceptance run of a separate client and two markets
+        if: always()
+        shell: bash
+        run: cat interop-report.json
       - name: Comparison page and load report, offline
         run: |
           node tests/test_comparison_ui.cjs

@@ -7,6 +7,7 @@ Nothing here switches by itself: a replacement is a new purchase, with a new quo
 the order folder, so two pages, two programs or two clicks cannot both pass it.
 """
 
+import copy
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +30,7 @@ WORDS = {
     "refund_due": "order {} is paid and overdue; get the refund first",
     "undecided": "order {} was delivered; accept or reject it first",
     "same_question": "the same question is still with the seller of order {}",
+    "other_market": "the same question is still open in the other market, order {}",
     "already_switched": "order {} was already replaced by another purchase",
     "same_seller": "order {} was with this very seller",
     "no_record": "there is no record of order {} here",
@@ -78,10 +80,14 @@ def _of(chain: Chain, order_id: str, purchase: Purchase | None, path: Path, now:
                 return _closed_or_open(order_id, contract.order(order_id), now)
         left = int(path.stat().st_mtime) + LONGEST_QUOTE - now
         return Standing(order_id, "never_paid", "None") if left < 0 else Standing(order_id, "unreadable", "None", wait=left)
-    contract, quote = chain.settling(purchase.offer.escrow), purchase.offer.quote
+    contract = chain.settling(purchase.offer.escrow)
     if contract is None:
         return None
-    order = contract.order(order_id)
+    return _at(contract, order_id, purchase, now)
+
+
+def _at(contract: Chain, order_id: str, purchase: Purchase, now: int) -> Standing:
+    quote, order = purchase.offer.quote, contract.order(order_id)
     if order.state != "None":
         return _closed_or_open(order_id, order, now)
     about = (order_id, "None", quote.seller, quote.amount)
@@ -90,6 +96,16 @@ def _of(chain: Chain, order_id: str, purchase: Purchase | None, path: Path, now:
     if over and not contract.sending():  # an authorisation without an answer is unclear, too
         return Standing(about[0], "never_paid", *about[1:])
     return Standing(about[0], "maybe_paid", *about[1:], wait=max(0, quote.expiresAt - now) + 1)
+
+
+def elsewhere_open(chain: Chain, purchase: Purchase | None, now: int) -> bool:
+    """Whether an order of another market on this chain may still cost something or bring an answer. All contracts for a
+    fixed price answer this in the same way. Nothing can be said about a contract that is not on this chain."""
+    if purchase is None or not chain.w3.eth.get_code(purchase.offer.escrow):
+        return False
+    other = copy.copy(chain)
+    other.escrow = chain.w3.eth.contract(address=purchase.offer.escrow, abi=chain.escrow.abi)
+    return not _at(other, purchase.order_id, purchase, now).ended
 
 
 def _closed_or_open(order_id: str, order, now: int) -> Standing:
@@ -144,6 +160,8 @@ def guard(chain: Chain, home: Path, question: str, seller: str, new_order: str, 
             if old is None:
                 if order_id == instead_of:
                     raise Blocked("no_record", order_id)
+                if purchase and same_question(purchase.sent.prompt, question) and elsewhere_open(chain, purchase, now):
+                    raise Blocked("other_market", order_id)
                 continue
             if not old.ended:
                 if old.code in UNCLEAR or order_id == instead_of:

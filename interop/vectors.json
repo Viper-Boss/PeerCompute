@@ -1,0 +1,349 @@
+{
+ "keys_are_derived_from": [
+  "PeerCompute example seller",
+  "PeerCompute example buyer"
+ ],
+ "accounts": {
+  "buyer": "0x1cb2be137d8a2d8b6d4a836ea5d58d7914bb8158",
+  "seller": "0x9c9deca5f4698d85cb829d42f15110be061941e8"
+ },
+ "markets": {
+  "first": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+  "second": "0xb2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+ },
+ "canonical_terms": "{\"backend\":\"simulated\",\"license\":\"none\",\"max_output_tokens\":64,\"max_prompt_chars\":100,\"model\":\"\\u793a\\u4f8b\\u6a21\\u578b \\u00e9\",\"quantization\":\"none\",\"revision\":\"none\",\"weights_sha256\":\"none\"}",
+ "terms": {
+  "model": "示例模型 é",
+  "revision": "none",
+  "weights_sha256": "none",
+  "quantization": "none",
+  "license": "none",
+  "backend": "simulated",
+  "max_prompt_chars": 100,
+  "max_output_tokens": 64
+ },
+ "terms_hash": "0x056b02c12c4ca01dd008a5646ac1bb5c3a79ec72f290f91fda7dd69f2e60a60b",
+ "binding": {
+  "node": "0x2121212121212121212121212121212121212121212121212121212121212121",
+  "version": 3
+ },
+ "bound_terms_hash": "0x7c9e294e408acd241e381ab1474148c6bf4fb24e0385aee5bca70ec1d68f99a1",
+ "unit": "0x65d44089dd21d30d8c6b4eea3956cfad72111a7db7a3d2f051cdab48706d39aa",
+ "texts": [
+  {
+   "text": "hello",
+   "salt": "0x3333333333333333333333333333333333333333333333333333333333333333",
+   "units": 5,
+   "digest": "0x16615c32eaa1ca2be60316bddd7c70af2ed1e4aa26539f712e3e2c11dcbb7956"
+  },
+  {
+   "text": "你好，世界 🙂!",
+   "salt": "0x3333333333333333333333333333333333333333333333333333333333333333",
+   "units": 8,
+   "digest": "0x2817934a2868e996637c19ffbef6d1d16c3503295e80130de084d1d0221b8703"
+  },
+  {
+   "text": "é",
+   "salt": "0x3333333333333333333333333333333333333333333333333333333333333333",
+   "units": 2,
+   "digest": "0xd6f9580b61996d85cdf97d65d0bfc890ecfccdb4f553a03c2c32b776e2fc886d"
+  },
+  {
+   "text": "",
+   "salt": "0x3333333333333333333333333333333333333333333333333333333333333333",
+   "units": 0,
+   "digest": "0x02cc96397d444c8ebdd3c75f2c53fc945bed8aab1e8da3f22ecca96cd45f8c57"
+  }
+ ],
+ "messages": [
+  {
+   "name": "Quote",
+   "signed_by": "seller",
+   "value": {
+    "buyer": "0x1cb2be137d8a2d8b6d4a836ea5d58d7914bb8158",
+    "seller": "0x9c9deca5f4698d85cb829d42f15110be061941e8",
+    "token": "0x7070707070707070707070707070707070707070",
+    "amount": 250001,
+    "termsHash": "0x056b02c12c4ca01dd008a5646ac1bb5c3a79ec72f290f91fda7dd69f2e60a60b",
+    "expiresAt": 1800000300,
+    "deliveryWindow": 600,
+    "reviewWindow": 600,
+    "nonce": "0x4444444444444444444444444444444444444444444444444444444444444444"
+   },
+   "digests": {
+    "first": "0xd30d0b241ea5c03be03418e0faef86f5a05239c41275d4061161de31cc54a95d",
+    "second": "0x9beb7b4b74a0232c5834a64666a3a760e3d6635e192a33fd44d2a9e6386811c3"
+   },
+   "signatures": {
+    "first": "0x732e6e7f2ffc6a30218ceb676410675449c5c72ac4c783e1e4b1ea4dfa4e76954cc3690466bcf993a93587e49dd76a29455703eac9f96b4cff4228c85d6503881b",
+    "second": "0xe812eb9d052bb0b9d0c208680f558da7a028566ea4b220a098af0f249b1ad12b07c7fd66fe8e69af04acecdfb98cb5fd4168e982f0130efd37743ce0a994bb5b1c"
+   }
+  },
+  {
+   "name": "SlotRequest",
+   "signed_by": "buyer",
+   "value": {
+    "orderId": "0xd30d0b241ea5c03be03418e0faef86f5a05239c41275d4061161de31cc54a95d",
+    "release": 0,
+    "issuedAt": 1800000000
+   },
+   "digests": {
+    "first": "0xa1552a02d46c9b011e036b0a1452270e63c5f9923b7eaf41c5cf5446ebe3ed01",
+    "second": "0xaf58375f79361d4ea2f0a198fcff5e26f2415306f04e1eeb52b925cd92a3a83d"
+   },
+   "signatures": {
+    "first": "0x33a1fbb780b5e90a915cfb841d252b2bb5093c5f7dafac57c17c638d0f3cae3b00a917ef7292233f9b818361121189823d80169a866720b83944cfcd8b72dca51b",
+    "second": "0xfd04d48ec30394c8b8cc3a5899e7fd110b24d6fde176575634bf65e9e1b8ef682a293073208e40b1844ea2fadd9b0f50cfaa94f18d7d33c75220b0e0f2425a191c"
+   }
+  },
+  {
+   "name": "Reservation",
+   "signed_by": "seller",
+   "value": {
+    "orderId": "0xd30d0b241ea5c03be03418e0faef86f5a05239c41275d4061161de31cc54a95d",
+    "buyer": "0x1cb2be137d8a2d8b6d4a836ea5d58d7914bb8158",
+    "node": "0x0000000000000000000000000000000000000000000000000000000000000000",
+    "version": 0,
+    "pool": "0x0000000000000000000000000000000000000000000000000000000000000000",
+    "expiresAt": 1800000060
+   },
+   "digests": {
+    "first": "0x49b0ab8b3d7fc2b9a9255f926c95602328d7b81f10355afac4d4233ec041d06d",
+    "second": "0x53b18aeb4fbbf157b1cfd23d45d3f50e0d5d3a1e1a4a751c063a6f506ac2fedb"
+   },
+   "signatures": {
+    "first": "0xb3b033d3d893064d8bc6092c7fb02f9272b3a105aa691e10b674b9caf32f3d507467c4234be3707aa61f166a784b6842582f8287482f4e500aafcf4d88345e5e1c",
+    "second": "0x6ba8f655f8302e3332a4e2759e0f47bd8e22629a87c6c15e079d6f4098362e182788d88ae4fcd16057d28f470b7c172bb912027cc46fff6bb46dbd8212bbc3e61c"
+   }
+  },
+  {
+   "name": "InferenceRequest",
+   "signed_by": "buyer",
+   "value": {
+    "orderId": "0xd30d0b241ea5c03be03418e0faef86f5a05239c41275d4061161de31cc54a95d",
+    "promptDigest": "0x16615c32eaa1ca2be60316bddd7c70af2ed1e4aa26539f712e3e2c11dcbb7956",
+    "maxTokens": 32,
+    "temperatureMilli": 700,
+    "seed": 7
+   },
+   "digests": {
+    "first": "0xd72ec5e3951c7df3e197d8ce6d0bbfa38c3a14db6221aa742be0b71b8727eb63",
+    "second": "0x22d39e4a143d3368f5cb90be286c9014bc7e48af3221594793ef3d5f9d46d940"
+   },
+   "signatures": {
+    "first": "0x66c35bcc868297c8332fd9af20ef6454a23baa6c2d69b434da604bf59770e7eb6b56440428c31da9e1e42c75a4dc86172e9d157dce24461b7307f91d820daa8e1c",
+    "second": "0x274e95c888f1ad34fb03d111abc8d8048aa2edc45c62822d2c74aa4a399c19816768928473b0da66bacf1d53dc3826f2e2c9e055c727931c0da9e0c886879de51c"
+   }
+  },
+  {
+   "name": "Receipt",
+   "signed_by": "seller",
+   "value": {
+    "orderId": "0xd30d0b241ea5c03be03418e0faef86f5a05239c41275d4061161de31cc54a95d",
+    "requestDigest": "0xd72ec5e3951c7df3e197d8ce6d0bbfa38c3a14db6221aa742be0b71b8727eb63",
+    "termsHash": "0x056b02c12c4ca01dd008a5646ac1bb5c3a79ec72f290f91fda7dd69f2e60a60b",
+    "outputDigest": "0x2817934a2868e996637c19ffbef6d1d16c3503295e80130de084d1d0221b8703",
+    "promptTokens": 2,
+    "completionTokens": 4,
+    "completedAt": 1800000100
+   },
+   "digests": {
+    "first": "0xf14f232baccf74c66d192e041875b5af6333a68b9fd7325888d5cd21736e0c7b",
+    "second": "0xde76026e1064b9f6ea93ae82f760a533f855cf17c4faa6d4d5356fa6a605dfd1"
+   },
+   "signatures": {
+    "first": "0xd96cdfa28dca8124ad6e0e6518e1bbb2b51eae4d824b39e5dab2b8bc01a0c02d105fd4833ea7ee1aeb63268572ccbcb95373366bd7c69567ff918d80de852a4f1c",
+    "second": "0x434a36d855d234d529c1a65d855d34cfed176c2705d1be27f298a05f0b68669e53f327639217c6ecdf3bfc9e4c1151dd33ac51104630971362ea038ec82b37e31c"
+   }
+  },
+  {
+   "name": "ResultFetch",
+   "signed_by": "buyer",
+   "value": {
+    "orderId": "0xd30d0b241ea5c03be03418e0faef86f5a05239c41275d4061161de31cc54a95d",
+    "issuedAt": 1800000101
+   },
+   "digests": {
+    "first": "0x7ca385edb4ac99af3e705ee0d90d8b26882ecc7206b0ba0ed855031215fba660",
+    "second": "0x19422d3af8572dfb0f387445d2409593abf087439a985e2f46b4026cfc1fea36"
+   },
+   "signatures": {
+    "first": "0xac998d7416d243c695bf4686b0fceb5f6c535c94eec03c9da81dde5757cd4ea351530ffa3e6fe0d9271c39b4edfdd285b7cafa9f7709fb9d0d2e0ee3ddf806211c",
+    "second": "0x16b00ded6b4c1163c12451a322a6b6bdf031e89c6cdb5a0a6b35c0377fa68bcd1a0c4f199c913f4ee30b7672cdbdc6ca33de636966690cf37ff8c200d00c77d11c"
+   }
+  },
+  {
+   "name": "QuoteRequest",
+   "signed_by": "buyer",
+   "value": {
+    "buyer": "0x1cb2be137d8a2d8b6d4a836ea5d58d7914bb8158",
+    "maxInput": 5,
+    "maxOutput": 50,
+    "issuedAt": 1800000000,
+    "nonce": "0x5555555555555555555555555555555555555555555555555555555555555555"
+   },
+   "digests": {
+    "first": "0x3bc13574197071abb62b2b895a62959ffa10175e42a92daaa3923f75105d8afe",
+    "second": "0xc13456c6aadb77b2cdf0a59cb8d1df4e9f323d6c7efc7d0bc27162962682e498"
+   },
+   "signatures": {
+    "first": "0xb553ad30a08e18db7ec2a3b46f13c08706310f6c1fe1d7b93463bbac67af6e3d68c1332516317caa9987676a59b2467901c367cb04626a8f3eb41a98bcb14a461b",
+    "second": "0xa0a4f21a711be391447b8d6afed6ee6cfb4a94b8154dd6af77152294a4e01dd92f814a241db26ae839b7debb1c6024a4e963851b2e44aba0f048e700def277b61b"
+   }
+  },
+  {
+   "name": "MeteredQuote",
+   "signed_by": "seller",
+   "value": {
+    "buyer": "0x1cb2be137d8a2d8b6d4a836ea5d58d7914bb8158",
+    "seller": "0x9c9deca5f4698d85cb829d42f15110be061941e8",
+    "token": "0x7070707070707070707070707070707070707070",
+    "unit": "0x65d44089dd21d30d8c6b4eea3956cfad72111a7db7a3d2f051cdab48706d39aa",
+    "inputPrice": 100000,
+    "outputPrice": 400000,
+    "maxInput": 5,
+    "maxOutput": 50,
+    "termsHash": "0x7c9e294e408acd241e381ab1474148c6bf4fb24e0385aee5bca70ec1d68f99a1",
+    "expiresAt": 1800000300,
+    "deliveryWindow": 600,
+    "reviewWindow": 600,
+    "nonce": "0x6666666666666666666666666666666666666666666666666666666666666666"
+   },
+   "digests": {
+    "first": "0xf7679dba224b720493652b2c1c253b8906f8b6e9c6238e4c1aed8744e7f1e30a",
+    "second": "0xac2e6287c7f5021994cf3e9b65d5205219fa4fa1065c5a0351a902e6b0c70a1b"
+   },
+   "signatures": {
+    "first": "0x76f28244661aac4e0304e2d23abaca36752b634cbcc74bd9117c59f9e9b72e584b1838fc44e3d58e9d2fb0cddf5070d8f03468a0b207661d5e10a47e0e7b6abc1c",
+    "second": "0xa0135fe1db20f8d94016b60acd6049ec30cd1f671687c934ed55378003264e78654bd82cdac3cf36164ee06782138fd4eb231567e9b09b72abe99615eea5e5531c"
+   }
+  },
+  {
+   "name": "StreamRequest",
+   "signed_by": "buyer",
+   "value": {
+    "orderId": "0xf7679dba224b720493652b2c1c253b8906f8b6e9c6238e4c1aed8744e7f1e30a",
+    "promptDigest": "0x16615c32eaa1ca2be60316bddd7c70af2ed1e4aa26539f712e3e2c11dcbb7956",
+    "temperatureMilli": 0,
+    "seed": 0
+   },
+   "digests": {
+    "first": "0x886182aaae87bbd945d9ac56d839e756df6dec56cbc99f8878ddca89b93c1331",
+    "second": "0x814c0d14a1179cd1037ccf57ea0fe00b7ffaddc700fff9b1b7e2b4bda863945a"
+   },
+   "signatures": {
+    "first": "0x260264bfb59c13b063a52c9fce281e8e1d2b4688ec87816cbce0f99c62a12822492580ab117d9517fd2f7a145b49d557e6f9f901ca4ea273aeb9c2fc2317638f1c",
+    "second": "0x9ebccbdfe8bd37e47ba8632708e0afaf4ce93e5293ca427959fa1458fc563e3067d9af4160b3e3f22ed141e058c9bb84a47852d9b4cd3d38adf45bdccaea20f71c"
+   }
+  },
+  {
+   "name": "StreamRead",
+   "signed_by": "buyer",
+   "value": {
+    "orderId": "0xf7679dba224b720493652b2c1c253b8906f8b6e9c6238e4c1aed8744e7f1e30a",
+    "offset": 3,
+    "issuedAt": 1800000050
+   },
+   "digests": {
+    "first": "0xf4fdde44e46aba13cb4fc92cf8edffd399eee45427d6804277ef1faff9dac242",
+    "second": "0x49a8b47024ebd3058b2d028b18f787030c5efd88de29e09aeb78a3b504af8e64"
+   },
+   "signatures": {
+    "first": "0xd7a8899967be89ebfd506d2745a555a835f10515d3d76c07eac448528a44d74b0e91eb23b7ef4e873843afb9d9d07c01785c7c0d32cc5e6bca553586d1114b571c",
+    "second": "0x0135ce89a5e9f4879ee09f710e7a99626d2765c90af2dc65154b8066f0a564c34d544f6e9a2b35d886f4e193ce0838482ae47ae4f61765b38112cbcdb4c586cb1b"
+   }
+  },
+  {
+   "name": "StreamStop",
+   "signed_by": "buyer",
+   "value": {
+    "orderId": "0xf7679dba224b720493652b2c1c253b8906f8b6e9c6238e4c1aed8744e7f1e30a",
+    "issuedAt": 1800000051
+   },
+   "digests": {
+    "first": "0x017527a13f19cc27ef55f57d605e7c36a0ff95818f677d050cf8d5cd7d953dde",
+    "second": "0x77208c5409ed50ecb28ce9fe43755863fed778e154aa058c4313e54369ff1f94"
+   },
+   "signatures": {
+    "first": "0xf779414c0de6924facb0f66d73035d445b46020cd3d72fe2f5f3ff4e6c8ea2c3450ab491109d719a2bc4b534043d881d8baff87d5db33bb6285fffd56ae931351c",
+    "second": "0xe61d667663da1ea4e7f597829f90fef77805ba04f4ceefd77fb2c495eae2316646f6f57a82687c2724159cec3ec94c6fd9f638d2a25755f6ea2362a2142bc8071c"
+   }
+  },
+  {
+   "name": "UsageReceipt",
+   "signed_by": "seller",
+   "value": {
+    "orderId": "0xf7679dba224b720493652b2c1c253b8906f8b6e9c6238e4c1aed8744e7f1e30a",
+    "requestDigest": "0x886182aaae87bbd945d9ac56d839e756df6dec56cbc99f8878ddca89b93c1331",
+    "termsHash": "0x7c9e294e408acd241e381ab1474148c6bf4fb24e0385aee5bca70ec1d68f99a1",
+    "outputDigest": "0x2817934a2868e996637c19ffbef6d1d16c3503295e80130de084d1d0221b8703",
+    "inputUnits": 5,
+    "outputUnits": 8,
+    "finish": 0,
+    "completedAt": 1800000100
+   },
+   "digests": {
+    "first": "0xdc27e62d182f4e4c1f08f8ce3eb5e2c714b069868a4ff38fddd8c5cae178ff7f",
+    "second": "0xf332d9ded1a8a6afa9cb643656e029861cd8ed0ff07021b89b08e2bb56fcd051"
+   },
+   "signatures": {
+    "first": "0xb045837aec4b6ede502c67ecace64115b4cd0ebf5cc243ed739b2fee895b00c7715b18246ec7fc29bbe5ef79b257010a7e07ff3ba73f0bafd1965e2bd09c26ea1b",
+    "second": "0x32cae1efac7f7242ac0360f5bbb71f626b82f1d0d9097e5a9639e22c8743c5830c6076fda6089faafcb1fd0faa2bc0a97622cb3f3c181b9885bf2d3a727fccdc1c"
+   }
+  }
+ ],
+ "charges": [
+  {
+   "inputPrice": 333,
+   "outputPrice": 100001,
+   "input": 5,
+   "output": 8,
+   "charge": "801",
+   "fee": "8",
+   "rejected": "400",
+   "fee_if_rejected": "4"
+  },
+  {
+   "inputPrice": 333,
+   "outputPrice": 100001,
+   "input": 5,
+   "output": 50,
+   "charge": "5001",
+   "fee": "50",
+   "rejected": "2500",
+   "fee_if_rejected": "25"
+  },
+  {
+   "inputPrice": 333,
+   "outputPrice": 100001,
+   "input": 0,
+   "output": 1,
+   "charge": "100",
+   "fee": "1",
+   "rejected": "50",
+   "fee_if_rejected": "0"
+  },
+  {
+   "inputPrice": 333,
+   "outputPrice": 100001,
+   "input": 3,
+   "output": 7,
+   "charge": "701",
+   "fee": "7",
+   "rejected": "350",
+   "fee_if_rejected": "3"
+  }
+ ],
+ "fixed": {
+  "amount": 250001,
+  "settled": {
+   "fee": "2500",
+   "seller": "247501"
+  },
+  "rejected": {
+   "buyer": "125001",
+   "fee": "1250",
+   "seller": "123750"
+  }
+ }
+}

@@ -10,7 +10,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import nodes
+from . import compat, nodes
 from .backends import Backend, BackendError
 from .chain import UNREACHABLE, Chain, ChainError, Order
 from .config import ProviderConfig
@@ -134,10 +134,14 @@ class ProviderService:
             raise
 
     def _require_own_contract(self) -> None:
-        """This run could neither deliver nor settle orders of the other of the two contracts."""
+        """This run could neither deliver nor settle orders of another contract. It would even take them for unpaid."""
         known = self.chain.deployment
-        others = {known.market, known.node_market, self.chain.base_escrow} - {self.escrow, None}
-        if any(json.loads(offer)["escrow"] in others for offer in self.store.open_offers()):
+        others = {json.loads(offer)["escrow"] for offer in self.store.open_offers()} - {self.escrow}
+        if others - {known.market, known.node_market, self.chain.base_escrow}:
+            self.store.close()
+            raise ChainError("this folder has open orders of another market or of another test chain; run it with the deployment"
+                             " file of that one until they are finished, or use another --home")
+        if others:
             self.store.close()
             raise ChainError("this folder has open orders made the other way (direct, through the market, or for a node);"
                              " run it that way until they are finished, or use another --home")
@@ -326,6 +330,7 @@ class ProviderService:
         return {
             **extra,
             "protocol": PROTOCOL,
+            "capabilities": compat.announce(priced=self.rule is not None, metered="metered" in extra),
             "chain_id": CHAIN_ID,
             "escrow": self.escrow,
             "token": self.chain.deployment.token,

@@ -1,0 +1,79 @@
+{
+  "about": "What a program has to know to trade with PeerCompute 0.1 on the local test chain. See docs/interop.zh-CN.md. Test tokens only.",
+  "protocol": "peercompute/0.1",
+  "metered_protocol": "peercompute-metered/1",
+  "capabilities": {
+    "quote": [1],
+    "reservation": [1],
+    "metered": [1]
+  },
+  "domain": {
+    "name": "PeerCompute",
+    "version": "0.1",
+    "chainId": 31337
+  },
+  "messages": {
+    "Quote": [["buyer", "address"], ["seller", "address"], ["token", "address"], ["amount", "uint256"], ["termsHash", "bytes32"], ["expiresAt", "uint64"], ["deliveryWindow", "uint64"], ["reviewWindow", "uint64"], ["nonce", "bytes32"]],
+    "SlotRequest": [["orderId", "bytes32"], ["release", "uint64"], ["issuedAt", "uint64"]],
+    "Reservation": [["orderId", "bytes32"], ["buyer", "address"], ["node", "bytes32"], ["version", "uint64"], ["pool", "bytes32"], ["expiresAt", "uint64"]],
+    "InferenceRequest": [["orderId", "bytes32"], ["promptDigest", "bytes32"], ["maxTokens", "uint64"], ["temperatureMilli", "uint64"], ["seed", "uint64"]],
+    "Receipt": [["orderId", "bytes32"], ["requestDigest", "bytes32"], ["termsHash", "bytes32"], ["outputDigest", "bytes32"], ["promptTokens", "uint64"], ["completionTokens", "uint64"], ["completedAt", "uint64"]],
+    "ResultFetch": [["orderId", "bytes32"], ["issuedAt", "uint64"]],
+    "QuoteRequest": [["buyer", "address"], ["maxInput", "uint64"], ["maxOutput", "uint64"], ["issuedAt", "uint64"], ["nonce", "bytes32"]],
+    "MeteredQuote": [["buyer", "address"], ["seller", "address"], ["token", "address"], ["unit", "bytes32"], ["inputPrice", "uint64"], ["outputPrice", "uint64"], ["maxInput", "uint64"], ["maxOutput", "uint64"], ["termsHash", "bytes32"], ["expiresAt", "uint64"], ["deliveryWindow", "uint64"], ["reviewWindow", "uint64"], ["nonce", "bytes32"]],
+    "StreamRequest": [["orderId", "bytes32"], ["promptDigest", "bytes32"], ["temperatureMilli", "uint64"], ["seed", "uint64"]],
+    "StreamRead": [["orderId", "bytes32"], ["offset", "uint64"], ["issuedAt", "uint64"]],
+    "StreamStop": [["orderId", "bytes32"], ["issuedAt", "uint64"]],
+    "UsageReceipt": [["orderId", "bytes32"], ["requestDigest", "bytes32"], ["termsHash", "bytes32"], ["outputDigest", "bytes32"], ["inputUnits", "uint64"], ["outputUnits", "uint64"], ["finish", "uint64"], ["completedAt", "uint64"]]
+  },
+  "hashes": {
+    "order_id": "EIP-712 digest of Quote or MeteredQuote",
+    "terms": "keccak256 of the terms as JSON: keys sorted, no spaces, everything outside printable ASCII as \\uXXXX (UTF-16)",
+    "bound_terms": "BoundTerms(bytes32 terms,bytes32 node,uint64 version)",
+    "text": "keccak256(32 bytes of salt, then the text as UTF-8)",
+    "unit": "PeerCompute unit 1: Unicode code points of the prompt and of the answer"
+  },
+  "numbers": "whole JSON numbers; a reader that cannot represent one exactly must refuse it",
+  "priced_units": 1000,
+  "market_fee_bps": 100,
+  "states": ["None", "Funded", "Delivered", "Settled", "Refunded", "Rejected"],
+  "finish": ["complete", "limit", "stopped"],
+  "contracts": {
+    "fixed": {
+      "address": {
+        "direct": "escrow",
+        "market": "market"
+      },
+      "fund": "fund((address,address,address,uint256,bytes32,uint64,uint64,uint64,bytes32),bytes)",
+      "order": [["buyer", "address"], ["seller", "address"], ["amount", "uint256"], ["deliverBy", "uint64"], ["reviewWindow", "uint64"], ["reviewBy", "uint64"], ["state", "uint8"], ["outputDigest", "bytes32"]],
+      "decisions": ["confirm(bytes32)", "reject(bytes32)", "refund(bytes32)"]
+    },
+    "metered": {
+      "address": {
+        "direct": "metered",
+        "market": "metered_market"
+      },
+      "fund": "fund((address,address,address,bytes32,uint64,uint64,uint64,uint64,bytes32,uint64,uint64,uint64,bytes32),bytes)",
+      "order": [["buyer", "address"], ["seller", "address"], ["amount", "uint256"], ["deliverBy", "uint64"], ["reviewWindow", "uint64"], ["reviewBy", "uint64"], ["state", "uint8"], ["outputDigest", "bytes32"], ["inputPrice", "uint64"], ["outputPrice", "uint64"], ["maxInput", "uint64"], ["maxOutput", "uint64"], ["inputUnits", "uint64"], ["outputUnits", "uint64"]],
+      "decisions": ["confirm(bytes32)", "dispute(bytes32,uint64,uint64)", "refund(bytes32)"]
+    },
+    "listings": {
+      "address": "listings",
+      "listed": "Listed(address,bytes32,uint64,uint64,bytes)",
+      "service": "keccak256 of the name",
+      "data": "JSON: version, name, url, market, price, capacity, delivery_window, review_window, terms"
+    }
+  },
+  "http": {
+    "GET /v0/info": "capabilities, terms, addresses",
+    "POST /v0/quotes/{buyer}": "no body; returns {protocol, chain_id, escrow, terms, quote, signature, binding?}",
+    "POST /v0/reservations": "{request: SlotRequest, signature}; returns {reservation, signature}",
+    "POST /v0/inference": "{request: InferenceRequest, prompt, prompt_salt, signature}; returns {output, output_salt, receipt, signature, deliver_tx}",
+    "POST /v0/result": "{fetch: ResultFetch, signature}; returns the same",
+    "POST /v0/metered/quotes": "{request: QuoteRequest, signature}; returns an offer with a MeteredQuote",
+    "POST /v0/metered/start": "{request: StreamRequest, prompt, prompt_salt, signature}",
+    "POST /v0/metered/read": "{request: StreamRead, signature}; lines of JSON: {at, text}, {waiting}, {failed}, {end: {receipt, output_salt, signature, deliver_tx}}",
+    "POST /v0/metered/stop": "{request: StreamStop, signature}",
+    "errors": "status 4xx or 5xx with {error, message}"
+  }
+}

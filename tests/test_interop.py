@@ -1,0 +1,146 @@
+"""The public format, seen from a program that shares no code with this one, and from this one.
+
+`interop/vectors.json` is written by `interop/client.mjs`, which first has to reproduce published examples of the
+standards it implements. Nothing in it was computed by the code under test.
+"""
+
+import copy
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import interop_nodes
+import pytest
+from eth_account import Account
+from eth_utils import keccak
+from test_two_nodes import finish, start
+
+from peercompute import compat, protocol
+from peercompute.chain import load_artifact
+from peercompute.market import Listing
+from peercompute.protocol import Binding, MeteredOffer, Offer, Terms, digest, fee_on, require_signer, salted_digest, sign, units
+
+HERE = Path(__file__).resolve().parents[1] / "interop"
+FORMAT, VECTORS = (json.loads((HERE / f"{name}.json").read_text(encoding="utf-8")) for name in ("format", "vectors"))
+
+
+def client(command: str, options: dict | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(["node", str(HERE / "client.mjs"), command], input=json.dumps(options or {}), capture_output=True,
+                          encoding="utf-8", timeout=60)
+
+
+def test_client_reproduces_published_examples_and_its_own_vectors():
+    done = client("selftest")
+    assert done.returncode == 0, done.stderr
+    assert json.loads(client("vectors").stdout) == VECTORS
+
+
+def test_client_shares_no_code():
+    text = (HERE / "client.mjs").read_text(encoding="utf-8")
+    imported = [line.split(" from ")[1] for line in text.splitlines() if line.startswith("import ")]
+    assert imported == ['"node:crypto";', '"node:fs";', '"node:url";']
+    assert "child_process" not in text and "import(" not in text and "require(" not in text
+
+
+@pytest.mark.parametrize("case", VECTORS["messages"], ids=lambda c: c["name"])
+def test_messages(case):
+    """Digest and signature of every message, in either market, and none of them fits the other market."""
+    message = getattr(protocol, case["name"]).model_validate(case["value"])
+    who = VECTORS["accounts"][case["signed_by"]]
+    account = Account.from_key(keccak(text=VECTORS["keys_are_derived_from"][case["signed_by"] == "buyer"]))
+    assert account.address.lower() == who
+    for market, other in (("first", "second"), ("second", "first")):
+        escrow = VECTORS["markets"][market]
+        assert digest(message, escrow) == case["digests"][market]
+        assert sign(message, escrow, account) == case["signatures"][market]  # RFC 6979: the same to the last byte
+        require_signer(message, escrow, case["signatures"][market], account.address)
+        with pytest.raises(protocol.ProtocolError):
+            require_signer(message, escrow, case["signatures"][other], account.address)
+    assert case["digests"]["first"] != case["digests"]["second"]
+
+
+def test_hashes_counts_and_prices():
+    terms, binding = Terms.model_validate(VECTORS["terms"]), Binding.model_validate(VECTORS["binding"])
+    assert protocol._canonical(terms.model_dump()).decode() == VECTORS["canonical_terms"]
+    assert terms.hash() == VECTORS["terms_hash"]
+    assert Offer.model_construct(terms=terms, binding=binding).terms_hash() == VECTORS["bound_terms_hash"]
+    assert protocol.UNIT == VECTORS["unit"]
+    for t in VECTORS["texts"]:
+        assert (units(t["text"]), salted_digest(t["salt"], t["text"])) == (t["units"], t["digest"])
+    for c in VECTORS["charges"]:
+        quote = protocol.MeteredQuote.model_construct(inputPrice=c["inputPrice"], outputPrice=c["outputPrice"], maxInput=100, maxOutput=100)
+        whole = protocol.charge(quote, c["input"], c["output"])
+        _, half = protocol.split_use(quote, (c["input"], c["output"]), (0, 0))
+        assert [str(n) for n in (whole, fee_on(whole, 100), half, fee_on(half, 100))] == [
+            c["charge"], c["fee"], c["rejected"], c["fee_if_rejected"]]
+
+
+def test_contracts_know_the_same_types():
+    """The type hash in the contracts is the one that follows from the public format."""
+    for name, artifact in (("Quote", "PeerComputeMarket"), ("MeteredQuote", "PeerComputeMetered")):
+        text = f"{name}({','.join(f'{t} {n}' for n, t in FORMAT['messages'][name])})"
+        assert keccak(text=text).hex() in load_artifact(artifact)["bytecode"]
+
+
+def test_format_is_the_one_of_this_version():
+    for name, fields in FORMAT["messages"].items():
+        assert [list(f) for f in protocol._TYPES[getattr(protocol, name)]] == fields
+    assert FORMAT["domain"] == {"name": "PeerCompute", "version": "0.1", "chainId": protocol.CHAIN_ID}
+    assert (FORMAT["protocol"], FORMAT["priced_units"], FORMAT["market_fee_bps"]) == (
+        protocol.PROTOCOL, protocol.PRICED_UNITS, protocol.FEE_BPS)
+    assert (tuple(FORMAT["states"]), tuple(FORMAT["finish"])) == (protocol.STATES, protocol.FINISH)
+    assert FORMAT["metered_protocol"] == MeteredOffer.model_fields["protocol"].default
+    for name, versions in FORMAT["capabilities"].items():
+        assert set(versions) <= set(compat.KNOWN[name])
+    assert keccak(text=FORMAT["hashes"]["unit"]).hex() == protocol.UNIT[2:]
+    assert all(f in Listing.model_fields for f in FORMAT["contracts"]["listings"]["data"][6:].split(", "))
+    for kind, artifact in (("fixed", "PeerComputeMarket"), ("metered", "PeerComputeMetered")):
+        abi = {e["name"]: e for e in load_artifact(artifact)["abi"] if e["type"] == "function"}
+        order = [[c["name"], c["type"]] for c in abi["getOrder"]["outputs"][0]["components"]]
+        assert order == FORMAT["contracts"][kind]["order"]
+        for signature in FORMAT["contracts"][kind]["decisions"]:
+            name, types = signature[:-1].split("(")
+            assert [i["type"] for i in abi[name]["inputs"]] == types.split(",")
+
+
+def evidence() -> dict:
+    """What a buyer holds after an order paid by use, put together from the vectors."""
+    by_name = {m["name"]: m for m in VECTORS["messages"]}
+    receipt = by_name["UsageReceipt"]
+    answer = VECTORS["texts"][1]
+    return {"kind": "UsageReceipt", "contract": VECTORS["markets"]["first"], "id": by_name["MeteredQuote"]["digests"]["first"],
+            "offer": {"quote": by_name["MeteredQuote"]["value"]}, "request": by_name["StreamRequest"]["value"], "prompt": "hello",
+            "output": answer["text"], "salt": answer["salt"], "receipt": receipt["value"], "signature": receipt["signatures"]["first"]}
+
+
+def test_client_checks_receipts():
+    good = evidence()
+    assert client("check", good).returncode == 0
+    other = VECTORS["markets"]["second"]
+    for change, reason in (
+        ({"contract": other}, "not signed"), ({"output": good["output"] + "!"}, "answer"), ({"prompt": "hello!"}, "count"),
+        ({"id": "0x" + "00" * 32}, "order"), ({"request": good["request"] | {"seed": 1}}, "question"),
+        ({"receipt": good["receipt"] | {"outputUnits": 1}}, "not signed"),
+        ({"offer": {"quote": good["offer"]["quote"] | {"termsHash": "0x" + "11" * 32}}}, "terms"),
+    ):
+        done = client("check", copy.deepcopy(good) | change)
+        assert done.returncode == 1 and reason in done.stderr, (change, done.stderr)
+    # A receipt that the seller did sign, with one character too many in it.
+    seller = Account.from_key(keccak(text=VECTORS["keys_are_derived_from"][0]))
+    more = good["receipt"] | {"outputUnits": good["receipt"]["outputUnits"] + 1}
+    signature = sign(protocol.UsageReceipt.model_validate(more), good["contract"], seller)
+    assert "count" in client("check", good | {"receipt": more, "signature": signature}).stderr
+
+
+def test_nothing_private_in_the_examples():
+    text = json.dumps([VECTORS, FORMAT])
+    keys = [keccak(text=t).hex() for t in VECTORS["keys_are_derived_from"]]
+    assert not any(k in text for k in keys)
+
+
+def test_run_with_two_markets(tmp_path):
+    report = finish(start(tmp_path, Path(interop_nodes.__file__), "--timeout", 280), tmp_path, 320)
+    if path := os.environ.get("INTEROP_REPORT"):
+        Path(path).write_text(json.dumps(report, indent=2), encoding="utf-8")
+    assert report["passed"], json.dumps(report, indent=2)

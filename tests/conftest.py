@@ -16,6 +16,7 @@ from peercompute.store import Store
 URL = "http://127.0.0.1"
 PRICE = 250_001  # odd, so the rejection split is visible
 START = 5_000_000
+DEPLOYER = "0x" + "de" * 20  # a chain started again with this one has the same contracts, and no orders
 CONFIG = {
     "server": {"requests_per_minute": 1000},
     "offer": {
@@ -60,7 +61,7 @@ def rpc():
 @pytest.fixture
 def world(rpc, tmp_path):
     """One provider and one buyer, each with its own key, sharing a fresh chain."""
-    deployment = devchain.deploy(rpc)
+    deployment = devchain.deploy(rpc, deployer=DEPLOYER)
     seller_home, buyer_home = tmp_path / "seller", tmp_path / "buyer"
     seller_key, buyer_key = load_or_create_key(seller_home), load_or_create_key(buyer_home)
     devchain.faucet(rpc, deployment, seller_key.address, 0)
