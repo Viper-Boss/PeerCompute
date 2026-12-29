@@ -167,6 +167,7 @@ class Hall:
         self._pool = ThreadPoolExecutor(workers, thread_name_prefix="hall")
         self._look_lock, self._seen = threading.Lock(), None
         self._check_lock = threading.Lock()
+        self._closed_at: dict[tuple[str, str], int] = {}
         self.relay = relay  # the simulated passing on of listings, if it is switched on
         self.streams = Requests(chain, home, client=client, trust=trust, evidence=evidence, relay=relay)
 
@@ -567,7 +568,24 @@ class Hall:
             actions = [a for a in actions if a != "fetch"]
         return view | {
             "state": order.state, "actions": actions, "deliver_in": max(0, order.deliver_by - now) if order.deliver_by else None,
-            "review_in": max(0, order.review_by - now) if order.review_by else None}
+            "review_in": max(0, order.review_by - now) if order.review_by else None,
+            "times": self._times(service, order_id, order, quote.deliveryWindow)}
+
+    def _times(self, service: BuyerService, order_id: str, order, window: int) -> dict:
+        """When each step of an order happened, by the clock of the chain."""
+        times = {"locked": order.deliver_by - window if order.deliver_by else None, "deliver_by": order.deliver_by or None,
+                 "delivered": order.review_by - order.review_window if order.review_by else None, "review_by": order.review_by or None}
+        if order.state in DONE.values():
+            known = order_id, order.state
+            if known not in self._closed_at:
+                chain = service.chain
+                try:
+                    logs = chain.escrow.events.Closed.get_logs(argument_filters={"orderId": order_id}, from_block=0)
+                    self._closed_at[known] = chain.w3.eth.get_block(logs[-1]["blockNumber"])["timestamp"]
+                except (IndexError, *UNREACHABLE):  # the time is an extra: without it the order is shown all the same
+                    pass
+            times["closed"] = self._closed_at.get(known)
+        return times
 
     def fetch(self, order_id: str) -> dict:
         """After a disconnect or a restart. Never pays, and the order runs at most once."""
@@ -619,7 +637,7 @@ class Hall:
 def hall_app(hall: Hall) -> FastAPI:
     app = new_app({"/": "hall.html", "/static/ui.css": "ui.css", "/static/ui.js": "ui.js", "/static/hall.js": "hall.js",
                    "/static/fees.js": "fees.js", "/static/checks.js": "checks.js", "/static/stream.js": "stream.js",
-                   "/static/market.js": "market.js"})
+                   "/static/market.js": "market.js", "/static/orders.js": "orders.js"})
 
     @app.get("/api/state")
     def state():
