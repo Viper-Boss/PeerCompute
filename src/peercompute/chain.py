@@ -154,7 +154,10 @@ def connect(rpc_url: str) -> Web3:
     except Exception as error:
         parts = urlsplit(rpc_url)
         host = f"{parts.hostname}:{parts.port}" if parts.port else parts.hostname
-        raise ChainError(f"cannot reach test chain at {host}") from None
+        # The number tells a refused connection from a system that has run out of something. The rest may quote the url.
+        number = re.search(r"\[(?:Errno|WinError) \d+\]", str(error))
+        why = type(error).__name__ + (" " + number[0] if number else "")
+        raise ChainError(f"cannot reach test chain at {host} ({why})") from None
     if actual != CHAIN_ID:
         raise ChainError(f"refusing chain id {actual}: only the local test chain {CHAIN_ID} is allowed")
     return w3
