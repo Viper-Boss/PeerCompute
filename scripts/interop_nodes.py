@@ -40,6 +40,7 @@ class InteropRun(Run):
         done = subprocess.run(["node", str(CLIENT), command], input=json.dumps(options), cwd=self.nodes["client"], env=self.env,
                               capture_output=True, encoding="utf-8", timeout=self.left("client"))
         if done.returncode != code:
+            print("client:", done.stderr.strip()[-200:], file=sys.stderr)  # its own words, not for the report
             raise Failed("wrong exit code", "client", exit_code=done.returncode, expected=code)
         return done.stderr if code else json.loads(done.stdout)
 
@@ -125,6 +126,12 @@ class InteropRun(Run):
             self.sold(check, said, state, cost, cost // 100)
         self.sold(check, self.trade(way="direct", metered=True, url=self.url_of("direct"), seller=self.parties["direct"]), "Settled", BY_USE, 0)
 
+    def gas_prices(self) -> list[int]:
+        """What the client offered for each of its transactions."""
+        w3, me = self.markets["a"].w3, self.parties["client"]
+        blocks = (w3.eth.get_block(n, True) for n in range(w3.eth.block_number + 1))
+        return [t["gasPrice"] for b in blocks for t in b["transactions"] if t["from"] == me]
+
     def never_mixed(self, check) -> None:
         """The client has the contracts of market B and is sent to the seller of market A, and so on."""
         before = self.payments()
@@ -155,6 +162,8 @@ class InteropRun(Run):
             check(f"its fee went to its own address ({name})", self.markets[name].balance(self.markets[name].maintenance) == expected[name])
         ids = [{r["order"] for r in said["rows"] if r["way"] != "direct" and "without" not in r["way"] and r["booked"] != "0"} for said in (a, b)]
         check("no order is in both", not ids[0] & ids[1] and (len(ids[0]), len(ids[1])) == (3, 2))
+        # A client that raises the price which the chain suggests raises the next suggestion with it.
+        check("the client's price for gas does not climb", max(self.gas_prices()) <= 3 * 10**9)
         lists = self.together(*(lambda n=n: json.loads(self.cli(f"seller-{n}", "market", "list").stdout)["listings"] for n in "ab"))
         check("each market lists its own seller", [[e["listing"] for e in found] for found in lists] == [
             [f"{self.parties['seller-a']}/chat"], [f"{self.parties['seller-b']}/chat"]])
