@@ -45,6 +45,7 @@ from .procs import interrupt_on_termination
 from .protocol import NOT_PROOF, Objection, ProtocolError, new_salt, salted_digest, sign
 from .provider import BodyLimit, ProviderService, admin_app, public_app
 from .relay import Relay
+from .relaynode import cli as relay_cli
 from .store import NewerFormat, Store
 from .tape import Tape
 
@@ -79,6 +80,7 @@ app.add_typer(verifier_cli, name="verifier")
 app.add_typer(meter_cli, name="meter")
 app.add_typer(dispute_cli, name="dispute")
 app.add_typer(check_cli, name="check")
+app.add_typer(relay_cli, name="relay")
 
 Rpc = Annotated[str, typer.Option("--rpc", envvar="PEERCOMPUTE_RPC", help="Test chain RPC url.")]
 Deployed = Annotated[Path, typer.Option("--deployment", envvar="PEERCOMPUTE_DEPLOYMENT", help="Contract addresses.")]
