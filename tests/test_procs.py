@@ -7,6 +7,8 @@ import sys
 
 import pytest
 
+from peercompute.procs import spawn, stop
+
 PROGRAM = """
 import signal, sys, time
 from peercompute.procs import interrupt_on_termination
@@ -33,3 +35,15 @@ def test_a_request_to_terminate_runs_the_cleaning_up(started):
         assert program.communicate(timeout=20)[0] == "asked to end\ncleaned up\n" and program.returncode == 0
     finally:
         program.kill()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows starts and stops groups in another way")
+def test_what_a_background_program_starts_can_be_stopped_too():
+    before = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        program = spawn([sys.executable, "-c", PROGRAM, "foreground"], stdout=subprocess.PIPE, text=True)
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert program.stdout.readline() == "ready\n"
+    assert stop(program), "it had to be killed"
+    assert program.stdout.read() == "asked to end\ncleaned up\n"
