@@ -43,7 +43,18 @@ jobs:
       - name: Committed contract artifacts are current
         run: uv run --locked python scripts/sync_artifacts.py --check
       - name: Python tests
-        run: uv run --locked pytest -ra --durations=10
+        # Every file, in two halves side by side: one after the other they come close to the limit of the job on Windows.
+        shell: bash
+        run: |
+          ls tests/test_*.py | awk 'NR % 2' > first-half.txt
+          ls tests/test_*.py | awk 'NR % 2 == 0' > second-half.txt
+          uv run --locked pytest -ra --durations=10 $(cat second-half.txt) > second-half.log 2>&1 &
+          other=$!
+          failed=0
+          uv run --locked pytest -ra --durations=10 $(cat first-half.txt) || failed=1
+          wait $other || failed=1
+          cat second-half.log
+          exit $failed
         env:
           TWO_NODES_REPORT: two-nodes-report.json
           MARKET_REPORT: market-report.json
