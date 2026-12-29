@@ -208,6 +208,16 @@ class Objection(Message):
     issuedAt: UInt
 
 
+class Independence(Message):
+    """A reviewer says whether a customer is independent of a seller, see counterparties.py. A later one replaces it."""
+
+    reviewer: Address
+    seller: Address
+    pair: Bytes32  # of the two addresses
+    independent: UInt = Field(le=1)
+    issuedAt: UInt
+
+
 class PriceTag(Message):
     """Signed by the seller together with a quote whose price follows a rule: what the price was computed from.
 
@@ -550,6 +560,8 @@ _TYPES: dict[type[Message], list[tuple[str, str]]] = {
                       ("issuedAt", "uint64")],
     Objection: [("seller", "address"), ("kind", "uint64"), ("about", "bytes32"), ("reason", "uint64"), ("text", "bytes32"),
                 ("issuedAt", "uint64")],
+    Independence: [("reviewer", "address"), ("seller", "address"), ("pair", "bytes32"), ("independent", "uint64"),
+                   ("issuedAt", "uint64")],
     PriceTag: [
         ("orderId", "bytes32"),
         ("rule", "bytes32"),

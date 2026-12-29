@@ -5,11 +5,11 @@ import time
 import unicodedata
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from importlib.resources import files
 from math import isfinite
 
-from . import disputes, market, metering, nodes, worldid
+from . import counterparties, disputes, market, metering, nodes, worldid
 from .buyer import BuyerError
 from .compat import Incompatible
 from .evidence import HOUR, pool_report, trade_signals
@@ -155,9 +155,11 @@ class History:
     Orders paid by use count if they were confirmed in steps; those of the earlier rule never did. A rejection of such
     an order is left out once the buyer took it back or `reviewers`, whom this reader trusts, contradict it. However
     many entries there are about an order, it counts once at most.
+
+    Orders of customers who are linked to the seller are marked, and then do not raise its score.
     """
 
-    def __init__(self, chain, block, reviewers=()):
+    def __init__(self, chain, block, reviewers=(), evidence=()):
         self.trades, self.events = defaultdict(list), defaultdict(list)
         self.without_node, self.time = {}, None
         for contract in chain.markets():
@@ -182,10 +184,12 @@ class History:
             self.without_node = {**self.without_node, **{
                 seller: self.without_node.get(seller, []) + [t for t in found if t.key not in with_node]
                 for seller, found in trades.items() if seller not in known}}
+        self.links = counterparties.Links(chain, block, self.time, self.trades, evidence, reviewers)
 
     def of(self, entry):
         """What a listing is judged by. A seller cannot hide a node's history by listing without the node."""
-        return self.trades[entry.node or entry.seller], self.events[entry.node or entry.seller]
+        owner, linked = entry.node or entry.seller, self.links.counted(entry.seller)
+        return [replace(t, linked=True) if t.buyer in linked else t for t in self.trades[owner]], self.events[owner]
 
     def countable(self, entry):
         """Orders whose volume may be shown: those of a node, or those without one. As these never overlap,
@@ -326,7 +330,9 @@ def _row(
         "identity_expires_at": None,
         "signals": [],
         "score": credit["score"],
+        "score_rule": credit["rule"],
         "raw": credit["raw"],
+        "range": [round(n * credit["risk"]["factor"], 1) for n in credit["range"]],
         "performance": credit["performance"],
         "sparse": credit["sparse"],
         "missing": credit["missing"],
@@ -356,7 +362,7 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, eviden
     """
     block = chain.height()
     anchor = chain.w3.eth.get_block(block)
-    history = History(chain, block, trust.reviewers if trust else ())
+    history = History(chain, block, trust.reviewers if trust else (), evidence)
     now = history.time
     bound = chain.node_market() if chain.deployment.node_market else None
     capacity = Capacity(bound, block, now, files=evidence, trust=trust, reviewed=reviewed)
