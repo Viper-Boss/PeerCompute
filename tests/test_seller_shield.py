@@ -186,7 +186,7 @@ def test_too_late_to_finish_even_at_worst(staged):
     w = staged()  # 60 s; needed: 5 for the model, 10 for the delivery, 2 x 3 for the buyer
     buyer = w.buyer()
     stream = w.buy(buyer)
-    w.advance(60 - 21 + 1)
+    w.advance(60 - 21 + 5)
     with pytest.raises(Refused, match="not enough time"):
         w.streams.start(stream.sent)
     assert w.backend.calls == 0 and books(w, buyer) == [START, 0, 0, 0]
@@ -253,7 +253,7 @@ def test_buyer_who_is_as_slow_as_it_may_be(staged, monkeypatch, slow, ends):
     if ends == "reject":
         buyer.reject(stream)
     else:  # nothing is heard of it any more: the seller collects alone
-        w.advance(61)
+        w.advance(65)
         w.streams.sweep(buyer.chain.block_time())
         assert buyer.chain.w3.eth.get_transaction_count(buyer.address) == own
     due, whole = price(stream, kept), price(stream, made)
@@ -271,7 +271,7 @@ def test_buyer_who_is_gone_after_reading(staged, after):
     own = buyer.chain.w3.eth.get_transaction_count(buyer.address)
     w.streams.sweep(buyer.chain.block_time())
     assert state(w, stream.order_id) == "done"  # not before the time for an objection is over
-    w.advance(61)
+    w.advance(65)
     for _ in range(2):
         w.streams.sweep(buyer.chain.block_time())
     cost = price(stream, after * SIZE + SIZE)
