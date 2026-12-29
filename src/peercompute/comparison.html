@@ -261,7 +261,7 @@ function status(r, now) {
   if (!Number.isFinite(r.expires_at)) return "unknown";
   const fresh = time => Number.isFinite(time) && time >= now - 15 && time <= now + 2;
   if (!fresh(r.observed_at) || (r.load.reported_at != null && !fresh(r.load.reported_at))) return "stale";
-  if (r.state === "queue" || (r.load.slots && r.load.running >= r.load.slots)) return "busy";
+  if (r.state === "queue" || (r.load.slots && r.load.running + (r.load.reserved || 0) >= r.load.slots)) return "busy";
   return r.state;
 }
 function describe(r, now) {
@@ -340,7 +340,7 @@ function overview({r,state,id,flagged}) {
   }
   if (!demo) {
     const notice = state === "available"
-      ? "探测时可开工，尚未预留。付款前请复核挂牌版本、费用、有效期与空闲容量。"
+      ? "探测时可开工，尚未预留。你确认购买后、付款前，程序会先预留名额并复核挂牌。"
       : states[state] + "，无法确认立即开工。请重新探测，付款前复核挂牌版本、费用与容量。";
     box(root, "note" + (state === "available" ? "" : " amber"), notice);
     el("small", "hint", "挂牌有效期至 " + timeLabel(r.expires_at), root);
@@ -375,12 +375,15 @@ function timing({r,state,load,wait,finish,late}) {
   }
   tile("运行 / 并发上限", load.slots ? load.running + " / " + load.slots : "未知");
   if (load.pool) tile("共用资源池", load.pool.running + " / " + load.pool.slots);
+  if (!demo) tile("已为买家预留", load.slots ? (load.reserved || 0) + " 个名额" : "未知");
   tile(demo ? "前方等待" : "排队状态", demo ? (load.queued ?? "未知") + " 单" : "不提供排队");
-  tile(demo ? "预计开工" : "预计重试", !demo && state === "available" ? "无需重试" : wait);
-  tile("预计完成", finish);
+  tile(demo ? "预计开工" : "预计重试（估计）", !demo && state === "available" ? "无需重试" : wait);
+  tile("预计完成（估计）", finish);
   if (late) box(panel, "note red", demo ? "偏慢情况下预计超过 30 秒，请留出余量。" : "预计有超时风险，请核对交付窗口。");
   if (!demo && state === "busy") {
-    box(panel, "note amber", "槽位已满，当前请求未排队。重试时间仅为估算，无法保证届时有空位。");
+    box(panel, "note amber", "槽位已满，当前请求未排队，也未为你预留。" +
+      (load.free_within_s ? "最迟约 " + load.free_within_s + " 秒后有一个名额到期或释放，但可能被别人抢先。" : "") +
+      "重试时间仅为估算，无法保证届时有空位。");
   }
   if (!demo && load.reference_tokens && load.sample_state === "estimated") {
     el("small", "", "按 " + load.reference_tokens + " 个输出 token 估算", panel);
@@ -390,9 +393,15 @@ function timing({r,state,load,wait,finish,late}) {
     el("small", "", "暂无有效负载数据。", panel);
     return;
   }
+  el("strong", "small", demo ? "模拟历史" : "卖家自报的实测值", panel);
+  line(panel, "实际等待名额 P50", fmt(load.wait_seconds_p50," s"));
+  line(panel, "端到端 P50（含等待与上链）", fmt(load.end_to_end_seconds_p50," s"));
   line(panel, "单请求中位速度", fmt(load.request_output_tokens_per_s_p50," token/s"));
   line(panel, "整机完成吞吐", fmt(load.completed_output_tokens_per_s," token/s"));
-  line(panel, "后端耗时 P50 / P95", fmt(load.backend_seconds_p50," s") + " / " + fmt(load.backend_seconds_p95," s"));
+  line(panel, "推理耗时 P50 / P95", fmt(load.backend_seconds_p50," s") + " / " + fmt(load.backend_seconds_p95," s"));
+  line(panel, "首 token 延迟", "未知，无流式数据");
+  line(panel, "样本量", load.samples_at_least ? "至少 " + load.samples_at_least + " 次，取自完整的一分钟" : "不足 20 次，不公布");
+  if (load.sampled_until) line(panel, "数据截至", timeLabel(load.sampled_until));
   if (!demo && load.sample_state === "descriptive") {
     el("small", "", "仅展示历史速度，同工况样本不足以估算完成时间。", panel);
   } else if (!demo && load.request_output_tokens_per_s_p50 == null) {

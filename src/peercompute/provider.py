@@ -87,6 +87,9 @@ class ProviderService:
             if not self._slots.reserve(kept["order_id"], kept["until"]):
                 log.warning("cannot keep the slot reserved for order=%s", kept["order_id"])
         self.performance = Performance()
+        self._asked: dict[str, float] = {}
+        self._inference: dict[str, float] = {}
+        self._times: dict[str, dict] = {}
         self._payments_seen = -1  # last block whose payments are in the journal; starts over with each run
 
     def _require_own_contract(self) -> None:
@@ -349,18 +352,53 @@ class ProviderService:
 
         self._check_funding(order_id, offer.quote)
         self._require_open(order_id, offer)
-        ticket = self._slots.acquire(request.maxTokens, offer.quote.termsHash, order_id)
+        asked = self._asked_first(order_id)
+        waited = time.monotonic() - asked
+        ticket = self._slots.acquire(request.maxTokens, offer.quote.termsHash, order_id, waited)
         if ticket is None:
             raise self._busy("all slots are in use; retry before the delivery deadline")
         try:
             if self.store.start(order_id, request_digest):
-                return self._run(order_id, offer, sent, request_digest, ticket)
+                delivery = self._run(order_id, offer, sent, request_digest, ticket)
+                self._answered(order_id, waited, time.monotonic() - asked)
+                return delivery
         finally:
             self._slots.release(ticket)
         if self._row(order_id)["state"] == "quoted":  # a pause was stored after the check above
             self._require_open(order_id, offer)
             raise Refused(503, "busy", "provider is just pausing or resuming; retry")
         return self._existing(order_id)
+
+    # Times of the latest orders, by this program's clock and in its memory only.
+    def _asked_first(self, order_id: str) -> float:
+        with self._reserving:
+            while len(self._asked) >= 1000:
+                self._asked.pop(next(iter(self._asked)))
+            return self._asked.setdefault(order_id, time.monotonic())
+
+    def _answered(self, order_id: str, waited: float, total: float) -> None:
+        self.performance.answered(waited, total)
+        with self._reserving:
+            self._asked.pop(order_id, None)
+            while len(self._times) >= 1000:
+                self._times.pop(next(iter(self._times)))
+            self._times[order_id] = {
+                "waited_s": round(waited, 3), "inference_s": self._inference.pop(order_id, None),
+                "end_to_end_s": round(total, 3), "ttft_ms": None, "measured_at": int(time.time())}
+
+    def timing(self, sent: SignedFetch) -> dict:
+        """What this seller measured for one order, for its buyer only."""
+        order_id = sent.fetch.orderId
+        self._require_fetch(sent)
+        if (known := self._times.get(order_id)) is None:
+            raise Refused(404, "not_measured", "no times are kept for this order")
+        return known
+
+    def _require_fetch(self, sent: SignedFetch) -> None:
+        offer = Offer.model_validate_json(self._row(sent.fetch.orderId)["offer"])
+        self._require(sent.fetch, sent.signature, offer.quote.buyer)
+        if abs(self.chain.now() - sent.fetch.issuedAt) > FETCH_MAX_AGE:
+            raise Refused(401, "stale", "signed fetch is too old")
 
     def _require_open(self, order_id: str, offer: Offer) -> None:
         """Friendly early answer for a paid order. What actually prevents a start is `Store.start`."""
@@ -371,12 +409,8 @@ class ProviderService:
             raise Refused(503, "busy", "provider is just resuming; retry")
 
     def result(self, sent: SignedFetch) -> Delivery:
-        order_id = sent.fetch.orderId
-        offer = Offer.model_validate_json(self._row(order_id)["offer"])
-        self._require(sent.fetch, sent.signature, offer.quote.buyer)
-        if abs(self.chain.now() - sent.fetch.issuedAt) > FETCH_MAX_AGE:
-            raise Refused(401, "stale", "signed fetch is too old")
-        return self._existing(order_id)
+        self._require_fetch(sent)
+        return self._existing(sent.fetch.orderId)
 
     def _run(self, order_id: str, offer: Offer, sent: SignedInference, request_digest: str, ticket) -> Delivery:
         request = sent.request
@@ -410,6 +444,9 @@ class ProviderService:
             log.warning("inference failed order=%s error=%s", order_id, type(error).__name__)
             self._give_back(order_id, "running")
             raise Refused(502, "inference_failed", "inference failed; the order is being refunded") from None
+        if len(self._inference) >= 1000:  # answers that never got on the chain
+            self._inference.clear()
+        self._inference[order_id] = round(duration, 3)
         self.performance.completed(duration, made.completion_tokens)
         self._slots.completed(ticket, duration, made.completion_tokens)
         if not in_time:
@@ -667,6 +704,10 @@ def public_app(service: ProviderService) -> FastAPI:
     @app.post("/v0/result", dependencies=[limit])
     def result(sent: SignedFetch) -> Delivery:
         return service.result(sent)
+
+    @app.post("/v0/timing", dependencies=[limit])
+    def timing(sent: SignedFetch) -> dict:
+        return service.timing(sent)
 
     return app
 

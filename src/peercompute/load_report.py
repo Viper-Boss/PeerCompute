@@ -25,6 +25,7 @@ class _Run:
     lease: object = None
     ended: bool = False
     sample: tuple[float, int, bool] | None = None
+    waited: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,7 @@ class _Sample:
     tokens: int
     held: float
     full: bool
+    waited: float = 0.0
 
 
 def _tokens(n):
@@ -42,6 +44,11 @@ def _tokens(n):
 
 def _seconds(n):
     return type(n) in (float, int) and 0 < n <= 86400 and isfinite(n)
+
+
+def _at_least(count):
+    """How many samples, but only roughly: exact numbers of every minute would add up to a seller's sales."""
+    return max(n for n in (MIN_SAMPLES, 50, 100, 200, 500, 1000, 2000, 5000) if n <= count)
 
 
 def _percentile(values, p):
@@ -70,6 +77,7 @@ class LoadReport:
         self._minute = 0
         self._current: list[_Sample] = []
         self._published: tuple[_Sample, ...] = ()
+        self._published_at = None
 
     @property
     def used(self):
@@ -120,14 +128,17 @@ class LoadReport:
     def next_free(self) -> int | None:
         """Seconds until a slot is free at the latest, unless somebody else takes it. None if unknown."""
         with self._lock:
-            now, ends = self._wall(), []
-            if len(self._active) + self._reserved() >= self.limit:
-                ends = list(self._holds.values())
-                if self._timeout:
-                    ends += [now + self._timeout - (self._clock() - run.started) for run in self._active.values()]
-            elif self.pool:
-                ends = [at for at in self.pool.state()[2:] if at is not None]
-            return max(1, ceil(min(ends) - now)) if ends else None
+            return self._next_free()
+
+    def _next_free(self):
+        now, ends = self._wall(), []
+        if len(self._active) + self._reserved() >= self.limit:
+            ends = list(self._holds.values())
+            if self._timeout:
+                ends += [now + self._timeout - (self._clock() - run.started) for run in self._active.values()]
+        elif self.pool:
+            ends = [at for at in self.pool.state()[2:] if at is not None]
+        return max(1, ceil(min(ends) - now)) if ends else None
 
     def _advance(self):
         """Called under the mutex, before changing any slot's state."""
@@ -136,6 +147,7 @@ class LoadReport:
         if minute != self._minute:
             complete = minute == self._minute + 1 and len(self._current) <= MAX_SAMPLES
             self._published = tuple(self._current) if complete else ()
+            self._published_at = int(self._wall() - (now - self._origin) % WINDOW)
             self._minute, self._current = minute, []
         if len(self._active) == self.limit:
             profile = next(iter(self._active.values())).profile
@@ -144,7 +156,7 @@ class LoadReport:
         self._last = now
         return now
 
-    def acquire(self, maximum=None, profile=None, key=None):
+    def acquire(self, maximum=None, profile=None, key=None, waited=0.0):
         """Return a unique ticket or None if busy. A no-argument hold is unmeasured.
 
         Slots kept for others count as taken. The one kept for `key` is used up by success only.
@@ -163,7 +175,7 @@ class LoadReport:
             self._holds.pop(key, None)
             now = self._advance()
             ticket = object()
-            self._active[ticket] = _Run(now, self._full_seconds, maximum, profile, lease)
+            self._active[ticket] = _Run(now, self._full_seconds, maximum, profile, lease, waited=waited)
             return ticket
 
     def completed(self, ticket, elapsed, tokens):
@@ -203,7 +215,7 @@ class LoadReport:
             if run.sample and len(self._current) <= MAX_SAMPLES:
                 elapsed, tokens, full = run.sample
                 held = max(elapsed, now - run.started)
-                self._current.append(_Sample(run.profile, elapsed, tokens, held, full))
+                self._current.append(_Sample(run.profile, elapsed, tokens, held, full, run.waited))
             return True
 
     def report(self, *, profile, output_tokens, deadline, timeout, accepting):
@@ -212,7 +224,8 @@ class LoadReport:
             now = self._advance()
             observed_at = int(self._wall())
             active = [(r.profile, r.maximum, now - r.started, r.ended) for r in self._active.values()]
-            samples = self._published
+            samples, sampled_at = self._published, self._published_at
+            latest = self._next_free()
             reserved, shared = self._reserved(), None
             if self.pool:
                 running, kept, _ = self.pool.state()
@@ -230,6 +243,8 @@ class LoadReport:
             "source": "provider report",
             "observed_at": observed_at,
             "estimated_wait_s": None,
+            "free_within_s": latest if busy and accepting else None,  # a bound, not an estimate
+            "ttft_ms": None,
             "reference_tokens": output_tokens if _tokens(output_tokens) else None,
             "retry_after_s": None,
             "slow_retry_after_s": None,
@@ -250,6 +265,10 @@ class LoadReport:
                 _percentile([s.tokens / s.backend for s in matched], 50), 1
             ),
             completed_output_tokens_per_s=round(sum(s.tokens for s in matched) / WINDOW, 1),
+            wait_seconds_p50=round(_percentile([s.waited for s in matched], 50), 3),
+            end_to_end_seconds_p50=round(_percentile([s.waited + s.held for s in matched], 50), 3),
+            samples_at_least=_at_least(len(matched)),
+            sampled_until=sampled_at,
             sample_state="descriptive",
         )
         # Nobody here knows what the others in a shared pool are doing, so there is no estimate for it.

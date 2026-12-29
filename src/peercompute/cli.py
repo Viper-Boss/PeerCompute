@@ -329,7 +329,7 @@ def _options(service: BuyerService, order_id: str, erased: bool = False) -> str:
                 + (f"\n  {saved}" if saved else ""))
 
 
-def _deliver(service: BuyerService, purchase, wait: float, *, resume: bool = False) -> None:
+def _deliver(service: BuyerService, purchase, wait: float, *, resume: bool = False, agreed: float | None = None) -> None:
     start = time.monotonic()
     try:
         verdict = service.collect(purchase, wait)
@@ -352,7 +352,14 @@ def _deliver(service: BuyerService, purchase, wait: float, *, resume: bool = Fal
           "effective_reported_output_tokens_per_s": (
               round(receipt.completionTokens / elapsed, 3) if elapsed > 0 and not resume else None),
           "ttft_ms": None, "decode_tokens_per_s": None,
-          "measurement": "includes retries and verification, non-streaming" if not resume else "retrieval only"})
+          "measurement": "includes retries and verification, non-streaming" if not resume else "retrieval only",
+          **({} if resume else {
+              "measured_by_you": {
+                  "waited_for_a_slot_s": round(purchase.busy_seconds, 3), "inference_s": None,
+                  "end_to_end_s": agreed and round(start + elapsed - agreed, 3), "samples": 1},
+              "reported_by_seller": service.seller_times(purchase),
+              "measured_at": moment(int(time.time())),
+              "why_unknown": "ttft_ms needs a streaming answer; only the seller sees when inference begins and ends"})})
 
 
 @buyer.command("buy")
@@ -376,10 +383,12 @@ def buyer_buy(
     text = prompt_file.read_text(encoding="utf-8-sig") if prompt_file else prompt
     service = _buyer(rpc, deployment, home)
     offer = service.request_offer(url, max_spend, seller, weights)
-    can_reserve = isinstance(service.info(url).get("reservations"), dict)
+    info = service.info(url)
+    can_reserve = isinstance(info.get("reservations"), dict)
     if not can_reserve:
         typer.echo("this seller runs an earlier version and cannot reserve a slot: a paid order may have to wait")
-    _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wait, reserve=can_reserve)
+    _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wait, reserve=can_reserve,
+              schedule=comparison.schedule(info, int(time.time())))
 
 
 def _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wait, *, entry=None, reserve=True, **costs) -> None:
@@ -390,11 +399,12 @@ def _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wai
     typer.echo(LIMITS + " The provider can read your prompt.")
     if not yes:
         typer.confirm(f"Lock {offer.quote.amount} base units of test mUSD?", abort=True)
+    agreed = time.monotonic()
     guard = (lambda: trading.recheck(service, entry, offer)) if entry else None
     purchase = service.fund(url, offer, text, max_tokens, round(temperature * 1000), seed,
                             before_payment=guard, reserve=reserve)
     typer.echo(f"order {purchase.order_id}\nfunded in {purchase.fund_tx}")
-    _deliver(service, purchase, wait)
+    _deliver(service, purchase, wait, agreed=agreed)
     if yes or typer.confirm("Confirm delivery and pay the seller?"):
         typer.echo(f"settled in {_send(service, 'confirm', purchase.order_id)}")
     else:
@@ -962,8 +972,10 @@ def market_quote(listing: str, verifiers: Verifiers = None, rpc: Rpc = RPC, depl
     entry = trading.find(trading.read_board(chain)[0], listing)
     known = nodes.read_nodes(chain.node_market()) if chain.deployment.node_market else {}
     chain = chain.settling(entry.listing.market)
+    state, info, _ = comparison._probe(_asker(chain), entry)
     typer.echo(_plain_json({
-        "listing": entry.ref, "revision": entry.revision, "now": trading.availability(_asker(chain), entry),
+        "listing": entry.ref, "revision": entry.revision, "now": state,
+        "schedule": comparison.schedule(info, int(time.time())) if info else None,
         "estimate": trading.costs(chain, entry.listing.price), "terms": entry.listing.terms.model_dump(),
         "deliver_within_s": entry.listing.delivery_window, "review_within_s": entry.listing.review_window,
         **_trust_view(entry, _checked(chain, verifiers), comparison.History(chain, chain.height()), known),
@@ -999,7 +1011,8 @@ def market_buy(
     trading.check_against_listing(offer, entry)
     typer.echo(FEE_RULE)
     _purchase(service, entry.listing.url, offer, text, max_tokens, temperature, seed, yes, wait,
-              entry=entry, costs=trading.costs(chain, offer.quote.amount))
+              entry=entry, costs=trading.costs(chain, offer.quote.amount),
+              schedule=comparison.schedule(service.info(entry.listing.url), int(time.time())))
 
 
 @market.command("ledger")

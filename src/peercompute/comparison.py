@@ -52,6 +52,9 @@ def workload(info, now, capacity):
                 or (info.get("can_start") is True and busy + held == limit)):
             return {}
         result["pool"] = {"slots": limit, "running": busy, "reserved": held}
+    bound = data.get("free_within_s")
+    if type(bound) is int and 0 < bound <= 86400 and info.get("can_start") is not True:
+        result["free_within_s"] = bound
     sample = data.get("sample_state")
     if sample in ("insufficient", "descriptive", "estimated"):
         result["sample_state"] = sample
@@ -72,11 +75,43 @@ def workload(info, now, capacity):
         "backend_seconds_p95",
         "request_output_tokens_per_s_p50",
         "completed_output_tokens_per_s",
+        "wait_seconds_p50",
+        "end_to_end_seconds_p50",
     ):
         v = data.get(key)
-        if type(v) in (int, float) and 0 < v < 1e9 and isfinite(v):
+        if type(v) in (int, float) and (0 < v or key == "wait_seconds_p50" and v == 0) and v < 1e9 and isfinite(v):
             result[key] = v
+    count, until = data.get("samples_at_least"), data.get("sampled_until")
+    if type(count) is int and 20 <= count <= 10_000 and type(until) is int and now - 125 <= until <= now + 2:
+        result.update(samples_at_least=count, sampled_until=until)
     return result
+
+
+def schedule(info, now):
+    """For somebody about to buy: what is known about the start and the end of an order, and how it is known."""
+    raw = info.get("load") if isinstance(info.get("load"), dict) else {}
+    load = workload(info, now, raw.get("slots"))
+    can_reserve = isinstance(info.get("reservations"), dict)
+    start = {True: "a slot is free now", False: "no slot is free now"}.get(info.get("can_start"), "unknown")
+    if load:
+        busy = load["running"] + load["reserved"] >= load["slots"]
+        start = "no slot is free now" if busy or start.startswith("no") else "a slot is free now"
+    estimated = load.get("sample_state") == "estimated"
+    return {
+        "start": start,
+        "reserved_for_you": "not yet; after you agree and before anything is paid" if can_reserve
+                            else "no: this seller runs an earlier version",
+        "slots": {k: load[k] for k in ("slots", "running", "reserved")} if load else None,
+        "free_within_s": load.get("free_within_s"),
+        "estimate": {"retry_after_s": load.get("retry_after_s"), "finish_s": load.get("estimated_finish_s"),
+                     "slow_finish_s": load.get("slow_finish_s")} if estimated else None,
+        "measured_by_seller": {
+            **{k: load.get(k) for k in ("wait_seconds_p50", "backend_seconds_p50", "end_to_end_seconds_p50",
+                                        "request_output_tokens_per_s_p50", "samples_at_least", "sampled_until")},
+        } if "samples_at_least" in load else None,
+        "ttft_ms": None,
+        "reported_at": load.get("reported_at"),
+    }
 
 
 class History:
@@ -335,6 +370,11 @@ def demo():
             "queued": behind,
             "request_output_tokens_per_s_p50": speed,
             "completed_output_tokens_per_s": round(speed * running * 0.92, 1),
+            "reserved": 0,
+            "wait_seconds_p50": round(behind * 1.4, 1),
+            "end_to_end_seconds_p50": round(behind * 1.4 + 512 / speed + 1.1, 2),
+            "samples_at_least": 20,
+            "sampled_until": now,
             "backend_seconds_p50": round(512 / speed + 0.6, 2),
             "backend_seconds_p95": round(512 / speed * 1.5 + 1, 2),
         }

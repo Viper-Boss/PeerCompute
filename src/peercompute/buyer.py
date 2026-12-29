@@ -70,6 +70,8 @@ class Purchase:
     # Whether `delivery` passed every check, the one against the chain included, when it was received.
     # None in records of earlier versions, which kept a first delivery whether it had passed or not.
     delivery_ok: bool | None = None
+    # How long the seller said "busy" to this program after the payment. Not stored.
+    busy_seconds: float = 0.0
 
     @property
     def order_id(self) -> str:
@@ -354,16 +356,16 @@ class BuyerService:
         that it still can be. After anything unclear (a timeout, a limit, trouble with the chain) the seller is
         asked for the result first, because the order may have started. "busy" is clear: it was not.
         """
-        stop, unstarted = time.monotonic() + wait, False
+        stop, unstarted, refused_at = time.monotonic() + wait, False, None
         while True:
             try:
                 if unstarted:
                     path, body = "/v0/inference", purchase.sent.model_dump()
                 else:
-                    fetch = ResultFetch(orderId=purchase.order_id, issuedAt=self.chain.now())
-                    signature = sign(fetch, self.escrow, self.chain.account)
-                    path, body = "/v0/result", SignedFetch(fetch=fetch, signature=signature).model_dump()
+                    path, body = "/v0/result", self._fetch(purchase.order_id)
                 asked, unstarted = unstarted, False
+                if asked and refused_at is not None:  # still waiting for a slot until this request got one
+                    purchase.busy_seconds = time.monotonic() - refused_at
                 raw = self._call("POST", purchase.url + path, body, timeout=max(1, stop - time.monotonic()))
                 break
             except ProviderRefused as error:
@@ -376,6 +378,8 @@ class BuyerService:
                 if error.code not in RETRY or time.monotonic() + 1 > stop:
                     raise
                 unstarted = asked and error.code == "busy"
+                if unstarted and refused_at is None:
+                    refused_at = time.monotonic()
             except ConnectionError:
                 if time.monotonic() + 1 > stop:
                     raise
@@ -389,6 +393,20 @@ class BuyerService:
         purchase.delivery, purchase.delivery_ok = delivery, verdict.ok
         self._record(purchase, keep_old=not verdict.ok)
         return verdict
+
+    def _fetch(self, order_id: str) -> dict:
+        fetch = ResultFetch(orderId=order_id, issuedAt=self.chain.now())
+        return SignedFetch(fetch=fetch, signature=sign(fetch, self.escrow, self.chain.account)).model_dump()
+
+    def seller_times(self, purchase: Purchase) -> dict | None:
+        """What the seller says it measured for this order. None if it does not say or says nonsense."""
+        try:
+            raw = self._call("POST", purchase.url + "/v0/timing", self._fetch(purchase.order_id), timeout=5)
+        except (BuyerError, ConnectionError, ChainError, *UNREACHABLE):
+            return None
+        times = {name: raw.get(name) for name in ("waited_s", "inference_s", "end_to_end_s")}
+        good = all(type(t) in (int, float) and 0 <= t < 1e6 for t in times.values())
+        return times if good and max(times["waited_s"], times["inference_s"]) <= times["end_to_end_s"] + 0.01 else None
 
     def _require_startable(self, purchase: Purchase) -> None:
         """The seller says that the order has not begun. Is it still this order, paid and in time?"""

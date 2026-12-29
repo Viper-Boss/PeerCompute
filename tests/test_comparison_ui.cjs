@@ -150,6 +150,15 @@ function report(...rows) {return {rows,timestamp:now,block:21,demo:false};}
   busy.advance(16);
   assert.match(busy.detail.all,/数据过期/);
   assert.doesNotMatch(busy.detail.all,/24–41 秒|14 token\/s|32 token\/s/);
+  const held = show(report(row("Held", {state:"busy",load:{slots:1,running:0,reserved:1,queued:0,reported_at:now,
+    free_within_s:39,sample_state:"descriptive",samples_at_least:20,sampled_until:now-5,wait_seconds_p50:0,
+    backend_seconds_p50:1.5,backend_seconds_p95:2,end_to_end_seconds_p50:2.5}})));
+  for (const term of ["槽位满载","1 个名额","也未为你预留","39 秒","至少 20 次","数据截至","首 token 延迟 未知","卖家自报的实测值",
+      "实际等待名额 P50 0 s","端到端","2.5 s","预计重试（估计） 未知"]) {
+    assert.ok(held.detail.all.replace(/\s+/g," ").includes(term),term);
+  }
+  const claimed = show(report(row("Claimed", {load:{slots:1,running:0,reserved:1,reported_at:now}})));
+  assert.doesNotMatch(claimed.list.all,/可开工/);
   const weak=show(report(row("Low coverage", {state:"busy",load:{
     slots:1,running:1,queued:0,reported_at:now,sample_state:"descriptive",
     retry_after_s:2,slow_retry_after_s:9,estimated_finish_s:24,slow_finish_s:41,deadline_risk:true

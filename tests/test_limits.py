@@ -57,6 +57,7 @@ def test_public_surface_is_fixed(world):
 
     assert paths(public_app(world.provider)) == [
         "/v0/inference", "/v0/info", "/v0/quotes/{buyer}", "/v0/reservations", "/v0/result",
+        "/v0/timing",
     ]
     for path in ("/status", "/pause", "/docs", "/openapi.json", "/v1/chat/completions"):
         assert world.http.get(path).status_code == 404
