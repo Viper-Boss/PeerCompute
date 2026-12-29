@@ -1,11 +1,20 @@
 "use strict";
 // Answers that are read while they are written, and paid by use. Both sides count characters.
 let streamTimer = null, streamSeller = null, streamKey = null, watching = null, openTexts = new Set();
-const FINISHED = {complete: "已写完", limit: "达到长度上限", stopped: "由你停止"};
+const FINISHED = {complete: "已写完", limit: "达到长度上限", stopped: "由你停止", unconfirmed: "等不到确认，提前结束"};
 const unitPrice = m => "每千字符 输入 " + money(m.input_price) + "，输出 " + money(m.output_price) + " mUSD";
 const highest = (m, asked, most) => (BigInt(m.input_price) * BigInt(asked) + BigInt(m.output_price) * BigInt(most)) / 1000n;
 const letters = text => Array.from(text).length;  // as the contract counts: characters, not halves of them
-const RULE = "以字符计数，标点、空格和换行都算。最高支出先锁进合约，只按实际用量付款，其余退回。双方计数不同时，先付双方都认可的部分，差额各担一半。";
+const COUNTED = "以字符计数，标点、空格和换行都算。最高支出先锁进合约，只按实际用量付款，其余退回。";
+const ruleOf = m => COUNTED + (m.step ? "本机每收到一段就自动确认字数。已确认的部分必须付款，拒收也不退；没确认的最多 " + m.step + " 字符，有分歧时差额各担一半。确认只表示收到，不代表认可质量。" + m.patience + " 秒等不到确认，回答就此结束。"
+  : "这个卖家用的是旧规则，不能分段确认：双方计数不同时，先付双方都认可的部分，差额各担一半。");
+const least = (a, b) => a < b ? a : b;
+// The most either side can lose by what the other one says, as the contract splits it.
+function stakes(m, asked, cap) {
+  if (!m.step) return null;
+  const later = least((BigInt(m.output_price) * BigInt(m.step) + 999n) / 1000n, cap), first = least(highest(m, asked, m.step), cap);
+  return [["确认前争议，各方最多损失", usd((first + 1n) / 2n)], ["确认后争议，各方最多损失", usd((later + 1n) / 2n)], ["不按时提出异议，最多多付", usd(first)]];
+}
 
 async function loadStreams() {
   const sellers = rows.some(r => r.metered) ? rows : (await api("pick", {fresh: false})).rows;
@@ -28,7 +37,7 @@ function showStreamForm(sellers) {
   most.inputMode = "numeric"; most.value = "500"; most.id = "s-most";
   const text = el("textarea", "", null, el("label", "", "你的问题（卖家能看到，请勿填写隐私内容）", box));
   text.id = "s-text"; text.value = kept;
-  const sum = el("div", "", null, box), chosen = () => sellers.find(r => r.node === pick.value);
+  const sum = el("div", "", null, box), rule = el("p", "note", null, box), chosen = () => sellers.find(r => r.node === pick.value);
   const count = () => {
     const m = chosen().metered, n = /^[1-9]\d{0,8}$/.test(most.value.trim()) ? Number(most.value) : 0, asked = letters(text.value);
     const bad = !n || n > m.max_output ? "回答长度须为 1 到 " + m.max_output + " 字符。" : !asked ? "请先写问题。" : asked > m.max_input ? "问题最多 " + m.max_input + " 字符。" : null;
@@ -37,20 +46,20 @@ function showStreamForm(sellers) {
   const show = () => {
     const c = count();
     sum.replaceChildren();
-    pairs(sum, [["单价", unitPrice(c.m)], ["问题", c.asked + " 字符"], ["最高支出", c.cap == null ? "—" : usd(c.cap), "big"]]);
+    pairs(sum, [["单价", unitPrice(c.m)], ["问题", c.asked + " 字符"], ["最高支出", c.cap == null ? "—" : usd(c.cap), "big"], ...(c.cap == null || !c.asked ? [] : stakes(c.m, c.asked, c.cap) || [])]);
+    rule.textContent = ruleOf(c.m);
   };
   for (const node of [pick, most, text]) node.addEventListener("input", () => { streamKey = null; show(); });
   show();
-  note(box, RULE);
   button(box, "核对并开始", "do", async () => {
     const c = count(), r = chosen();
     if (c.bad) throw new Error(c.bad);
     if (c.cap < 1n) throw new Error("金额太小，无法下单。");
-    if (!await ask({title: "锁定最高支出并开始", yes: "付款并开始", agree: "我同意这个计量单位、最高支出和争议规则。", warn: RULE + "验收期内不操作，视为接受卖家的计数。",
-      lines: [["卖家", r.name + " · " + brief(r.seller)], ["单价", unitPrice(c.m)], ["问题", c.asked + " 字符"], ["回答最多", c.n + " 字符"], ["最高支出", usd(c.cap)], ["维护费", "从卖家收入中扣 1%，你不多付"]]})) return;
+    if (!await ask({title: "锁定最高支出并开始", yes: "付款并开始", agree: "我同意这个计量单位、最高支出和争议规则。", warn: ruleOf(c.m) + "验收期内不操作，视为接受卖家的计数。",
+      lines: [["卖家", r.name + " · " + brief(r.seller)], ["单价", unitPrice(c.m)], ["问题", c.asked + " 字符"], ["回答最多", c.n + " 字符"], ["最高支出", usd(c.cap)], ...(stakes(c.m, c.asked, c.cap) || []), ["维护费", "从卖家收入中扣 1%，你不多付"]]})) return;
     streamKey ||= crypto.randomUUID();  // kept until it worked: a second try finds the same order
     const key = streamKey;
-    await api("streams", {key, listing: r.node, prompt: text.value, max_chars: c.n, max_spend: String(c.cap), agreed: true});
+    await api("streams", {key, listing: r.node, prompt: text.value, max_chars: c.n, max_spend: String(c.cap), step: c.m.step || 0, agreed: true});
     streamKey = null; watching = key;
     $("toast").hidden = true;
     $("s-live").replaceChildren();
@@ -103,7 +112,9 @@ async function decide(v, action) {
   if (action === "refund") lines.push(["退给你", usd(v.cap)]);
   if (split) lines.push(["退给你", usd(split.back)], ["卖家净得", usd(split.seller_net)], ["维护费", usd(split.fee)]);
   const warn = action === "confirm" && v.answer !== "ready" ? "你还没有收到完整、通过校验的回答。现在付款后不能再退。" : action === "confirm" && v.count_differs ? "卖家的计数比本机多。按本机计数结算可以少付。" : null;
-  if (action !== "fetch" && !await ask({...DECIDE[action], lines, warn})) return;
+  const words = {...DECIDE[action]};
+  if (action === "reject" && v.confirmed) words.agree = "已确认的 " + v.confirmed.output + " 字符照付，其余应付金额退回一半，之后不能更改。";
+  if (action !== "fetch" && !await ask({...words, lines, warn})) return;
   const said = await api("streams/" + v.order + "/" + action, {agreed: true, ...(action === "confirm" ? {cost: v.cost} : {})});
   await Promise.all([loadStreamList(), loadState()]);
   toast(said.already ? "之前已经完成，没有重复操作。" : {stop: "已要求停止。", fetch: "正在接着读取。"}[action] || "已完成。");
@@ -121,7 +132,7 @@ async function loadStreamList() {
     if (!v.counted) { note(card, v.trouble, "red"); continue; }
     meters(card, v);
     const both = c => c ? "输入 " + c.input + " + 输出 " + c.output + " 字符，" + usd(c.cost) : "还没有";
-    pairs(card, [["本机计数", both(v.counted)], ["卖家计数", both(v.reported)], ["结束原因", FINISHED[v.finish]], ["断线重连", v.reconnects ? v.reconnects + " 次" : null],
+    pairs(card, [["本机计数", both(v.counted)], ["卖家计数", both(v.reported)], ["已确认收到", v.confirmed ? both(v.confirmed) : "旧规则，不分段确认"], ["争议时最多损失", v.at_risk && v.actions.length ? usd(v.at_risk[v.confirmed.output ? "after_a_confirmation" : "before_first_confirmation"].seller) : null], ["结束原因", FINISHED[v.finish]], ["断线重连", v.reconnects ? v.reconnects + " 次" : null],
       ["验收期还剩", v.state === "Delivered" ? span(v.review_in) : null], ["退给你", v.actions.length ? null : usd(v.back)], ["其中维护费", v.actions.length ? null : usd(v.fee)]]);
     if (v.count_differs) note(card, "双方计数不同。你可以按本机计数结算，差额各担一半。", "amber");
     if (v.answer === "bad") note(card, "收到的内容没有通过校验，请谨慎使用。", "red");
@@ -134,6 +145,11 @@ async function loadStreamList() {
       see.textContent = openTexts.has(v.order) ? "收起内容" : "查看内容";
     });
     if (openTexts.has(v.order)) reveal().catch(e => toast(e.message, true));
+    if (v.state === "Rejected" && v.confirmed) {
+      const box = el("div", "", null, card), closed = () => { openCases.delete(v.order); box.className = ""; box.replaceChildren(); };
+      button(row, "争议与更正", "plain", () => openCases.has(v.order) ? closed() : showCase(v, box));
+      if (openCases.has(v.order)) showCase(v, box).catch(e => toast(e.message, true));
+    }
     if (v.writing) continue;
     const names = {fetch: ["接着读取（不再付款）", "do"], confirm: ["验收并付款", v.count_differs ? "plain" : "do"], dispute: ["按本机计数结算", "do"], reject: ["拒收", "danger"], stop: ["取消", "danger"], refund: ["全额退款", "do"]};
     for (const a of v.actions) button(row, ...names[a], () => decide(v, a));

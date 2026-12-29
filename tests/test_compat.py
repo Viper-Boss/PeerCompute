@@ -83,16 +83,19 @@ def _as(monkeypatch, w, change):
     monkeypatch.setattr(w.service, "info", lambda: change(info()))
 
 
+# `n`: the name of the newest rule for paying by use that this seller offers, "staged" or "metered".
 @pytest.mark.parametrize("change", [
-    lambda i: i | {"capabilities": i["capabilities"] | {"metered": [7]}},
-    lambda i: i | {"capabilities": {k: v for k, v in i["capabilities"].items() if k != "metered"}},
-    lambda i: i | {"metered": i["metered"] | {"escrow": "0x" + "cd" * 20}},
-    lambda i: i | {"protocol": "peercompute/9"},
+    lambda i, n: i | {"capabilities": i["capabilities"] | {n: [7]}},
+    lambda i, n: i | {"capabilities": {k: v for k, v in i["capabilities"].items() if k != n}},
+    lambda i, n: i | {n: i[n] | {"escrow": "0x" + "cd" * 20}},
+    lambda i, n: i | {"protocol": "peercompute/9"},
+    lambda i, n: i | {n: {k: v for k, v in i[n].items() if k != ("step" if n == "staged" else "max_input")}},
+    lambda i, n: i | {n: i[n] | {"step" if n == "staged" else "max_input": "200"}},
 ])
 @pytest.mark.parametrize("billing", ["auto", "metered"])
 def test_no_quiet_change_to_a_fixed_price(desk, monkeypatch, change, billing):  # noqa: F811
     d = desk()
-    _as(monkeypatch, d.w, change)
+    _as(monkeypatch, d.w, lambda info: change(info, d.w.rule))
     said = d.ask(peercompute={"billing": billing, "max_output_chars": None})
     assert said.status_code >= 400 and said.json()["error"]["code"] == "other_version"
     assert d.funded() == 0 and d.spent() == 0 and d.requests.used()["held"] == "0"

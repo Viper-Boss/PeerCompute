@@ -12,6 +12,10 @@ What both sides agree on before any money is locked, all of it in the signed quo
   Failed for whatever reason on the seller's side: everything back, and it is never run again.
 
 Writing does not depend on the connection. Whoever loses it reads on from the last character; nothing runs twice.
+
+`Streams` sells by this rule, and `StagedStreams` by one under which the buyer confirms what has arrived while it reads.
+There the answer never gets further than one step beyond the last confirmation, and only that step can be disputed.
+Both sides sign the size of the step before anything is paid. Each kind has its own contract, table and addresses.
 """
 
 import asyncio
@@ -28,19 +32,24 @@ from .fleet import SeatProof
 from .protocol import (
     CHAIN_ID,
     FINISH,
+    NOWHERE,
     UNIT,
     MeteredOffer,
     MeteredQuote,
     ProtocolError,
     SignedFetch,
+    SignedProgress,
     SignedQuoteRequest,
     SignedRead,
     SignedStop,
     SignedStream,
+    StagedOffer,
+    StagedQuote,
     StreamEnd,
     UsageReceipt,
     charge,
     digest,
+    exposure,
     fee_on,
     new_salt,
     require_signer,
@@ -56,13 +65,14 @@ MARGIN = 10  # seconds kept free for the delivery transaction
 START_TIME = 30  # seconds the slot is kept after the last moment to pay
 UNPAID_LIMIT, UNPAID_WINDOW = 3, 600
 READERS = 4  # connections that read one answer at the same time
+ASK_AGAIN = 1  # seconds after which a missing confirmation is asked for again
 BEAT = 5  # seconds without news after which the reader hears that nothing is lost
 
 # quoted -> running -> done -> closed;  quoted | running | done -> failed -> refunded
 # quoted -> cancelled (given back, but it could still be paid) -> expired;  quoted -> expired
 OPEN = "state NOT IN ('closed', 'refunded', 'expired')"
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS streams (
+CREATE TABLE IF NOT EXISTS {table} (
   id TEXT PRIMARY KEY, asked TEXT NOT NULL UNIQUE, buyer TEXT NOT NULL, offer TEXT NOT NULL, made_at INTEGER NOT NULL,
   pay_by INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'quoted', deliver_by INTEGER, request_digest TEXT,
   input_units INTEGER, output TEXT, ended TEXT, first_ms INTEGER, seconds REAL, erase_after INTEGER)
@@ -75,6 +85,9 @@ class Live:
     def __init__(self, input_units: int):
         self.input_units, self.text, self.over, self.stop = input_units, "", False, threading.Event()
         self.began, self.first, self.last = time.monotonic(), None, None
+        self.waited = 0.0  # seconds for the buyer, which are not the model's
+        # Characters the buyer has confirmed, and up to where a confirmation is needed now.
+        self.confirmed, self.wanted, self.salt, self.news = 0, 0, "", threading.Condition()
 
     def add(self, piece: str) -> None:
         self.last = time.monotonic()
@@ -91,6 +104,8 @@ class Live:
 
 
 class Streams:
+    table, name, offer_type = "streams", "metered", MeteredOffer
+
     def __init__(self, service, chain: MeteredChain, rules: MeteredConfig | None):
         """Without `rules` nothing new is sold, but open orders are finished."""
         self.service, self.chain, self.rules, self.store = service, chain, rules, service.store
@@ -98,32 +113,32 @@ class Streams:
         self.live: dict[str, Live] = {}
         self._readers: dict[str, int] = {}
         self._threads: list[threading.Thread] = []
-        self._lock = threading.Lock()
-        for row in self._rows(f"SELECT offer FROM streams WHERE {OPEN}"):
+        self._lock = service.by_use_lock
+        for row in self._rows(f"SELECT offer FROM {self.table} WHERE {OPEN}"):
             if json.loads(row["offer"])["escrow"] != self.escrow:
                 raise ChainError("this folder has open orders paid by use that were made the other way (direct or through"
                                  " the market); run it that way until they are finished, or use another --home")
-        self.store._run("UPDATE streams SET state='failed' WHERE state='running'")  # interrupted: never run again
-        for row in self._rows("SELECT id, pay_by FROM streams WHERE state='quoted'"):
+        self.store._run(f"UPDATE {self.table} SET state='failed' WHERE state='running'")  # interrupted: never run again
+        for row in self._rows(f"SELECT id, pay_by FROM {self.table} WHERE state='quoted'"):
             service._slots.reserve(row["id"], row["pay_by"] + START_TIME)
 
-    @staticmethod
-    def prepare(store: Store) -> bool:
+    @classmethod
+    def prepare(cls, store: Store) -> bool:
         """Creates the table. Whether there is anything to finish."""
-        store._run(SCHEMA)
-        return bool(store._all(f"SELECT 1 FROM streams WHERE {OPEN} LIMIT 1"))
+        store._run(SCHEMA.format(table=cls.table))
+        return bool(store._all(f"SELECT 1 FROM {cls.table} WHERE {OPEN} LIMIT 1"))
 
     def _rows(self, sql: str, *args):
         return self.store._all(sql, *args)
 
     def _row(self, order_id: str):
-        rows = self._rows("SELECT * FROM streams WHERE id=?", order_id)
+        rows = self._rows(f"SELECT * FROM {self.table} WHERE id=?", order_id)
         if not rows:
             raise self._refused(404, "unknown_order", "unknown order")
         return rows[0]
 
     def _move(self, order_id: str, old: str, new: str) -> bool:
-        return 1 == self.store._run("UPDATE streams SET state=? WHERE id=? AND state=?", new, order_id, old)
+        return 1 == self.store._run(f"UPDATE {self.table} SET state=? WHERE id=? AND state=?", new, order_id, old)
 
     @staticmethod
     def _refused(status: int, code: str, message: str, retry_after: int | None = None):
@@ -141,17 +156,20 @@ class Streams:
 
     def announce(self) -> dict | None:
         rules, config = self.rules, self.service.config
-        return rules and {
+        return self._sells() and {
             "escrow": self.escrow, "unit": UNIT, "input_price": str(rules.input_price), "output_price": str(rules.output_price),
             "max_input": config.terms.max_prompt_chars, "max_output": rules.max_output_chars,
             "delivery_window": config.offer.delivery_window, "review_window": config.offer.review_window}
+
+    def _sells(self) -> MeteredConfig | None:
+        return self.rules if self.rules and self.rules.earlier_rule else None
 
     # -- before the payment -------------------------------------------------------------------------
     def quote(self, sent: SignedQuoteRequest) -> MeteredOffer:
         """A quote together with a slot, for a buyer who could pay. Asking again with the same words gets the same."""
         asked, service, rules, config = sent.request, self.service, self.rules, self.service.config
         self._require(asked, sent.signature, asked.buyer, asked.issuedAt)
-        if rules is None:
+        if self._sells() is None:
             raise self._refused(404, "not_metered", "this seller sells nothing by use")
         if asked.buyer == service.address:
             raise self._refused(400, "bad_buyer", "buyer and seller must differ")
@@ -162,9 +180,9 @@ class Streams:
             raise self._refused(503, "paused", "provider is not accepting orders")
         named, now = digest(asked, self.escrow), int(time.time())
         with self._lock:
-            if known := self._rows("SELECT * FROM streams WHERE asked=?", named):
+            if known := self._rows(f"SELECT * FROM {self.table} WHERE asked=?", named):
                 if known[0]["state"] == "quoted" and known[0]["pay_by"] > now:
-                    return MeteredOffer.model_validate_json(known[0]["offer"])
+                    return self.offer_type.model_validate_json(known[0]["offer"])
                 raise self._refused(409, "expired", "this quote is used or over; ask for a new one")
             self._limit_unpaid(asked.buyer, now)
             offer = self._offer(asked.buyer, asked.maxInput, asked.maxOutput)
@@ -174,7 +192,7 @@ class Streams:
             if self.chain.balance(asked.buyer) < offer.cap:
                 raise self._refused(402, "insufficient_balance", "a slot is kept only for buyers who could pay")
             limit = config.offer.max_open_orders - self.store.open_count()
-            if self._count() >= limit:
+            if sum(kind._count() for kind in service.by_use) >= limit:
                 raise self._refused(503, "busy", "too many open orders; try again later")
             if not service._slots.reserve(order_id, quote.expiresAt + START_TIME):
                 raise service._busy("no free slot; nothing was reserved")
@@ -182,7 +200,7 @@ class Streams:
                 with service._reserving:  # the sweeper must not find a seat without its order
                     service._take_seat(order_id, quote)
                     stored = self.store._run(
-                        f"INSERT INTO streams (id, asked, buyer, offer, made_at, pay_by) SELECT ?,?,?,?,?,? WHERE {NOT_PAUSED}",
+                        f"INSERT INTO {self.table} (id, asked, buyer, offer, made_at, pay_by) SELECT ?,?,?,?,?,? WHERE {NOT_PAUSED}",
                         order_id, named, asked.buyer, offer.model_dump_json(), now, quote.expiresAt)
                 if not stored:
                     raise self._refused(503, "paused", "provider is not accepting orders")
@@ -195,20 +213,23 @@ class Streams:
     def _offer(self, buyer: str, max_input: int, max_output: int) -> MeteredOffer:
         service, rules, offer = self.service, self.rules, self.service.config.offer
         draft = MeteredOffer.model_construct(terms=service.config.terms, binding=service.binding)
-        quote = MeteredQuote(
+        quote = self._quote_type(
             buyer=buyer, seller=service.address, token=self.chain.deployment.token, unit=UNIT, inputPrice=rules.input_price,
             outputPrice=rules.output_price, maxInput=max_input, maxOutput=max_output, termsHash=draft.terms_hash(),
             expiresAt=self.chain.now() + rules.quote_ttl, deliveryWindow=offer.delivery_window, reviewWindow=offer.review_window,
-            nonce=new_salt())
-        return MeteredOffer(chain_id=CHAIN_ID, escrow=self.escrow, quote=quote, terms=service.config.terms,
+            nonce=new_salt(), **self._rule())
+        return self.offer_type(chain_id=CHAIN_ID, escrow=self.escrow, quote=quote, terms=service.config.terms,
                             binding=service.binding, signature=sign(quote, self.escrow, service.chain.account))
+
+    # What the other kind does differently, up to the payment.
+    _quote_type = MeteredQuote
+
+    def _rule(self) -> dict:
+        return {}
 
     def _limit_unpaid(self, buyer: str, now: int) -> None:
         """As for reservations: one unpaid quote at a time for each buyer, and few that come to nothing."""
-        recent = [r for r in self._rows(
-            "SELECT id, made_at, pay_by, state FROM streams WHERE buyer=? AND made_at > ? AND deliver_by IS NULL"
-            " AND state IN ('quoted', 'cancelled', 'expired') ORDER BY made_at", buyer, now - UNPAID_WINDOW)
-            if r["state"] == "expired" or self.chain.order(r["id"]).state == "None"]
+        recent = sorted((r for kind in self.service.by_use for r in kind._unpaid(buyer, now)), key=lambda r: r["made_at"])
         if current := [r for r in recent if r["state"] == "quoted" and r["pay_by"] > now]:
             raise self._refused(429, "too_many_reservations", "you already have a quote that is not paid",
                                 current[0]["pay_by"] - now)
@@ -216,22 +237,28 @@ class Streams:
             raise self._refused(429, "too_many_reservations", "too many quotes without a payment",
                                 recent[-UNPAID_LIMIT]["made_at"] + UNPAID_WINDOW - now)
 
+    def _unpaid(self, buyer: str, now: int) -> list:
+        return [r for r in self._rows(
+            f"SELECT id, made_at, pay_by, state FROM {self.table} WHERE buyer=? AND made_at > ? AND deliver_by IS NULL"
+            " AND state IN ('quoted', 'cancelled', 'expired')", buyer, now - UNPAID_WINDOW)
+            if r["state"] == "expired" or self.chain.order(r["id"]).state == "None"]
+
     def _count(self) -> int:
-        return self._rows(f"SELECT COUNT(*) n FROM streams WHERE {OPEN}")[0]["n"]
+        return self._rows(f"SELECT COUNT(*) n FROM {self.table} WHERE {OPEN}")[0]["n"]
 
     def _free(self, order_id: str) -> None:
         self.service._slots.cancel(order_id)
         self.service._leave_seat(order_id)
 
     def needing_seats(self) -> set[str]:
-        return {r["id"] for r in self._rows("SELECT id FROM streams WHERE state IN ('quoted', 'running')")}
+        return {r["id"] for r in self._rows(f"SELECT id FROM {self.table} WHERE state IN ('quoted', 'running')")}
 
     # -- writing ------------------------------------------------------------------------------------
     def start(self, sent: SignedStream) -> dict:
         """Begins the only run this order will ever get. Asking again only tells how it stands."""
         request, order_id, service = sent.request, sent.request.orderId, self.service
         row = self._row(order_id)
-        offer = MeteredOffer.model_validate_json(row["offer"])
+        offer = self.offer_type.model_validate_json(row["offer"])
         self._require(request, sent.signature, offer.quote.buyer)
         if request.promptDigest != salted_digest(sent.prompt_salt, sent.prompt):
             raise self._refused(400, "bad_prompt", "prompt does not match the signed digest")
@@ -250,6 +277,7 @@ class Streams:
         if ticket is None:
             raise service._busy("all slots are in use; retry before the delivery deadline")
         live = Live(units(sent.prompt))
+        live.salt = sent.prompt_salt
         began = False
         try:
             with self._lock:  # `stop` gives back the seat of an order that was not started
@@ -260,7 +288,7 @@ class Streams:
                         raise self._refused(503, "busy", getattr(error, "message", "no seat"), 5) from None
                     self.live[order_id] = live
                     began = 1 == self.store._run(
-                        "UPDATE streams SET state='running', request_digest=?, input_units=? WHERE id=? AND state='quoted'"
+                        f"UPDATE {self.table} SET state='running', request_digest=?, input_units=? WHERE id=? AND state='quoted'"
                         f" AND {NOT_PAUSED}", named, live.input_units, order_id)
                     if not began:
                         del self.live[order_id]
@@ -289,7 +317,7 @@ class Streams:
         order = self.chain.order(order_id)
         if order.state != "Funded" or order.amount != offer.cap:
             raise self._refused(402, "not_funded", f"order is {order.state} on chain, not Funded")
-        self.store._run("UPDATE streams SET deliver_by=? WHERE id=?", order.deliver_by, order_id)
+        self.store._run(f"UPDATE {self.table} SET deliver_by=? WHERE id=?", order.deliver_by, order_id)
         if order.deliver_by - self.chain.now() < self.service.config.offer.inference_timeout + MARGIN:
             self._give_back(order_id, "quoted")
             raise self._refused(409, "too_late", "not enough time left; the order is being refunded")
@@ -300,20 +328,26 @@ class Streams:
         try:
             try:
                 finish, stop_at = 0, live.began + service.config.offer.inference_timeout
+                until = time.monotonic() + self._time_for_waiting(order_id, offer)
                 source = service.backend.stream(sent.prompt, min(most, offer.terms.max_output_tokens),
                                                 request.temperatureMilli / 1000, request.seed)
                 for piece in source:
                     if live.stop.is_set():
                         finish = 2
                         break
-                    if time.monotonic() > stop_at:
+                    if time.monotonic() - live.waited > stop_at:
                         raise BackendError("the answer took too long")
                     piece.encode("utf-8")  # half of a character pair could be neither sent nor signed
-                    room = most - units(live.text)
-                    if piece[:room]:
-                        live.add(piece[:room])
-                    if units(piece) > room:
-                        finish = 1
+                    while piece and not finish:
+                        room = min(most, self._allowed(live, offer)) - units(live.text)
+                        if room > 0:
+                            live.add(piece[:room])
+                            piece = piece[room:]
+                        elif units(live.text) >= most:
+                            finish = 1
+                        else:
+                            finish = self._wait(live, offer, until)
+                    if finish:
                         break
                 if hasattr(source, "close"):
                     source.close()
@@ -326,9 +360,11 @@ class Streams:
                     finish=finish, completedAt=self.chain.now())
                 end = StreamEnd(receipt=receipt, output_salt=salt, signature=sign(receipt, self.escrow, service.chain.account))
                 in_time = 1 == self.store._run(
-                    "UPDATE streams SET state='done', output=?, ended=?, first_ms=?, seconds=? WHERE id=? AND state='running'",
+                    f"UPDATE {self.table} SET state='done', output=?, ended=?, first_ms=?, seconds=? WHERE id=? AND state='running'",
                     live.text, end.model_dump_json(), live.first_ms(), round(time.monotonic() - live.began, 3), order_id)
-                if not in_time:
+                if in_time:
+                    self._written(order_id, live, finish)
+                else:
                     log.warning("answer discarded, order was closed meanwhile order=%s", order_id)
             except Exception as error:
                 log.warning("streaming failed order=%s error=%s", order_id, type(error).__name__)
@@ -342,10 +378,29 @@ class Streams:
             service._slots.release(ticket)
             service._leave_seat(order_id)
             self.live.pop(order_id, None)
+        self._last_word(order_id, offer, live)
         try:
             self._commit(order_id)
         except Exception as error:
             log.warning("delivery pending order=%s error=%s", order_id, type(error).__name__)  # the sweeper tries again
+
+    # Nothing of this is needed if the buyer need not confirm.
+    def _allowed(self, live: Live, offer: MeteredOffer) -> int:
+        """How long the answer may be for now."""
+        return offer.quote.maxOutput
+
+    def _time_for_waiting(self, order_id: str, offer: MeteredOffer) -> float:
+        return 0
+
+    def _wait(self, live: Live, offer: MeteredOffer, until: float) -> int:
+        """Until more may be written: 0, or how the answer ends (an index of FINISH)."""
+        raise AssertionError("never needed")
+
+    def _written(self, order_id: str, live: Live, finish: int) -> None:
+        pass
+
+    def _last_word(self, order_id: str, offer: MeteredOffer, live: Live) -> None:
+        pass
 
     def wait(self, timeout: float = 30) -> None:
         """Until nothing is being written any more."""
@@ -358,14 +413,17 @@ class Streams:
             return
         receipt = end.receipt
         try:
-            tx = self.chain.deliver_use(order_id, receipt.outputDigest, receipt.inputUnits, receipt.outputUnits)
+            tx = self._deliver(order_id, receipt)
         except (ChainError, *UNREACHABLE):
             if self.chain.order(order_id).output_digest == receipt.outputDigest:
                 return  # by the sweeper at the same moment, or before a crash
             raise
-        self.store._run("UPDATE streams SET ended=? WHERE id=?", end.model_copy(update={"deliver_tx": tx}).model_dump_json(),
+        self.store._run(f"UPDATE {self.table} SET ended=? WHERE id=?", end.model_copy(update={"deliver_tx": tx}).model_dump_json(),
                         order_id)
         log.info("delivered by use order=%s", order_id)
+
+    def _deliver(self, order_id: str, receipt: UsageReceipt) -> str:
+        return self.chain.deliver_use(order_id, receipt.outputDigest, receipt.inputUnits, receipt.outputUnits)
 
     def stop(self, sent: SignedStop) -> dict:
         """The buyer wants no more. Before the start everything goes back; afterwards the rest is not written."""
@@ -377,6 +435,8 @@ class Streams:
                 self._free(order_id)
             elif live := self.live.get(order_id):
                 live.stop.set()
+                with live.news:
+                    live.news.notify_all()
         row = self._row(order_id)
         if row["state"] == "cancelled":
             self._settle(row, self.chain.block_time())
@@ -411,9 +471,13 @@ class Streams:
             return json.dumps(said, ensure_ascii=True) + "\n"
 
         try:
-            heard = time.monotonic()
+            heard, said_at, before = time.monotonic(), 0.0, None
             while True:
                 live, row = self.live.get(order_id), None
+                if (asked := self._question(order_id, at)) and (asked != before or time.monotonic() - said_at > ASK_AGAIN):
+                    yield line(confirm=asked)
+                    said_at, before = time.monotonic(), asked
+                    heard = said_at
                 text = live.text if live else None
                 if live is None:
                     row = await asyncio.to_thread(self._row, order_id)
@@ -439,12 +503,16 @@ class Streams:
                 if not self._readers[order_id]:
                     del self._readers[order_id]
 
+    def _question(self, order_id: str, at: int) -> int | None:
+        """Up to where this reader, who has `at` characters, is asked to confirm now."""
+        return None
+
     # -- for the owner --------------------------------------------------------------------------------
     def status(self) -> dict:
         """No question and no answer. Buyers appear by the start of their address only."""
         found = []
-        for row in self._rows(f"SELECT * FROM streams WHERE {OPEN} OR state='closed' ORDER BY made_at DESC LIMIT 20"):
-            offer, live = MeteredOffer.model_validate_json(row["offer"]), self.live.get(row["id"])
+        for row in self._rows(f"SELECT * FROM {self.table} WHERE {OPEN} OR state='closed' ORDER BY made_at DESC LIMIT 20"):
+            offer, live = self.offer_type.model_validate_json(row["offer"]), self.live.get(row["id"])
             end = json.loads(row["ended"])["receipt"] if row["ended"] else None
             made = units(live.text) if live else end["outputUnits"] if end else 0
             used = row["input_units"] or 0
@@ -454,19 +522,22 @@ class Streams:
                 "order": row["id"], "state": row["state"], "buyer": row["buyer"][:8], "input_units": used, "output_units": made,
                 "max_output": offer.quote.maxOutput, "charge": str(cost), "cap": str(offer.cap),
                 "fee": str(fee_on(cost, self.chain.fee_bps)), "first_ms": live.first_ms() if live else row["first_ms"],
-                "chars_per_s": speed, "finish": FINISH[end["finish"]] if end else None})
-        return {"offered": self.announce(), "orders": found, "simulated": self.service.config.terms.backend == "simulated"}
+                "chars_per_s": speed, "finish": FINISH[end["finish"]] if end else None, **self._more(row, offer, used)})
+        return {"offered": self.announce(), "rule": self.name, "orders": found, "simulated": self.service.config.terms.backend == "simulated"}
+
+    def _more(self, row, offer: MeteredOffer, used: int) -> dict:
+        return {}
 
     # -- housekeeping -------------------------------------------------------------------------------
     def sweep(self, now: int) -> None:
-        for row in self._rows(f"SELECT * FROM streams WHERE {OPEN} AND state<>'running'"):
+        for row in self._rows(f"SELECT * FROM {self.table} WHERE {OPEN} AND state<>'running'"):
             try:
                 self._settle(row, now)
             except Exception as error:
                 log.warning("sweep will retry order=%s error=%s", row["id"], type(error).__name__)
-        self.store._run("UPDATE streams SET output=NULL WHERE output IS NOT NULL AND state IN ('closed', 'refunded')"
+        self.store._run(f"UPDATE {self.table} SET output=NULL WHERE output IS NOT NULL AND state IN ('closed', 'refunded')"
                         " AND COALESCE(erase_after, 0) < ?", now)
-        self.store._run("DELETE FROM streams WHERE state='expired' AND made_at < ?", int(time.time()) - 86400)
+        self.store._run(f"DELETE FROM {self.table} WHERE state='expired' AND made_at < ?", int(time.time()) - 86400)
 
     def _settle(self, row, now: int) -> None:
         order_id, state = row["id"], row["state"]
@@ -478,7 +549,7 @@ class Streams:
             elif state == "cancelled" or order.state != "Funded" or now > order.deliver_by or self.service.paused:
                 self._give_back(order_id, state)
             else:
-                self.store._run("UPDATE streams SET deliver_by=? WHERE id=?", order.deliver_by, order_id)
+                self.store._run(f"UPDATE {self.table} SET deliver_by=? WHERE id=?", order.deliver_by, order_id)
         elif state == "failed":
             self._refund(order_id, order)
         elif state == "done":
@@ -494,7 +565,7 @@ class Streams:
                     log.info("claimed order=%s", order_id)
                 ttl = self.service.config.offer.result_ttl
                 keep = max(order.review_by, order.review_by - order.review_window + ttl)
-                self.store._run("UPDATE streams SET state='closed', erase_after=? WHERE id=? AND state='done'", keep, order_id)
+                self.store._run(f"UPDATE {self.table} SET state='closed', erase_after=? WHERE id=? AND state='done'", keep, order_id)
 
     def _give_back(self, order_id: str, state: str) -> None:
         if self._move(order_id, state, "failed"):
@@ -515,3 +586,118 @@ class Streams:
             self._move(order_id, "failed", "done")  # a delivery believed lost was mined after all
             return
         self._move(order_id, "failed", "refunded")
+
+
+class StagedStreams(Streams):
+    """Confirmed by the buyer in steps, see PeerComputeStaged.sol for what that means for the money."""
+
+    table, name, offer_type, _quote_type = "staged", "staged", StagedOffer, StagedQuote
+
+    def __init__(self, service, chain, rules: MeteredConfig | None):
+        self.ending: dict[str, Live] = {}  # written to the end, but not delivered: the last confirmation may still come
+        super().__init__(service, chain, rules)
+
+    @classmethod
+    def prepare(cls, store: Store) -> bool:
+        found = super().prepare(store)
+        if "progress" not in {r["name"] for r in store._all(f"PRAGMA table_info({cls.table})")}:
+            store._run(f"ALTER TABLE {cls.table} ADD COLUMN progress TEXT")
+        return found
+
+    def _sells(self) -> MeteredConfig | None:
+        return self.rules
+
+    def _patience(self) -> int:
+        """What the owner wants, as far as the time until the delivery allows it."""
+        offer = self.service.config.offer
+        return max(1, min(self.rules.confirm_wait, offer.delivery_window - offer.inference_timeout - MARGIN - 5))
+
+    def announce(self) -> dict | None:
+        said = super().announce()
+        return said and {**said, "step": self.rules.step_chars, "patience": self._patience()}
+
+    def _rule(self) -> dict:
+        node = self.service.binding.node if self.service.binding else NOWHERE
+        return {"step": self.rules.step_chars, "patience": self._patience(), "node": node}
+
+    # -- writing no further than agreed ---------------------------------------------------------------
+    def _allowed(self, live: Live, offer: StagedOffer) -> int:
+        return live.confirmed + offer.quote.step
+
+    def _time_for_waiting(self, order_id: str, offer: StagedOffer) -> float:
+        """Seconds from now on after which there is only time left for the last confirmation and the delivery."""
+        deadline = self._row(order_id)["deliver_by"]
+        return deadline - self.chain.now() - MARGIN - offer.quote.patience
+
+    def _wait(self, live: Live, offer: StagedOffer, until: float) -> int:
+        began = time.monotonic()
+        until = min(until, began + offer.quote.patience)
+        with live.news:
+            live.wanted = units(live.text)
+            while not live.stop.is_set() and live.confirmed + offer.quote.step <= live.wanted and time.monotonic() < until:
+                live.news.wait(max(0.0, min(1.0, until - time.monotonic())))
+            live.waited += time.monotonic() - began
+            if live.stop.is_set():
+                return 2
+            return 0 if live.confirmed + offer.quote.step > live.wanted else 3
+
+    def _written(self, order_id: str, live: Live, finish: int) -> None:
+        if finish != 3:  # whoever did not answer just now is not waited for once more
+            live.wanted = units(live.text)
+            self.ending[order_id] = live
+
+    def _last_word(self, order_id: str, offer: StagedOffer, live: Live) -> None:
+        """The slot is free again. A buyer who reads on confirms the end within moments."""
+        if order_id not in self.ending:
+            return
+        until = time.monotonic() + offer.quote.patience
+        with live.news:
+            while live.confirmed < live.wanted and time.monotonic() < until:
+                live.news.wait(max(0.0, min(1.0, until - time.monotonic())))
+        self.ending.pop(order_id, None)
+
+    def confirm(self, sent: SignedProgress) -> dict:
+        """Kept on disk before anything more is handed out. Once more, or an older one, changes nothing."""
+        said, order_id = sent.progress, sent.progress.orderId
+        row = self._row(order_id)
+        self._require(said, sent.signature, row["buyer"])
+        live = self.live.get(order_id) or self.ending.get(order_id)
+        if live is None:
+            kept = row["progress"] and SignedProgress.model_validate_json(row["progress"]).progress.outputUnits
+            return {"confirmed": kept or 0, "over": True}
+        with live.news:
+            if said.outputUnits > live.confirmed:
+                text = live.text[:said.outputUnits]
+                if (said.inputUnits, said.outputUnits, said.textDigest) != (
+                        live.input_units, units(text), salted_digest(live.salt, text)):
+                    raise self._refused(409, "other_text", "this confirms something else than was written")
+                self.store._run(f"UPDATE {self.table} SET progress=? WHERE id=?", sent.model_dump_json(), order_id)
+                live.confirmed = said.outputUnits
+                live.news.notify_all()
+            return {"confirmed": live.confirmed, "over": False}
+
+    def _question(self, order_id: str, at: int) -> int | None:
+        live = self.live.get(order_id) or self.ending.get(order_id)
+        return live.wanted if live and live.confirmed < live.wanted <= at else None
+
+    def answer(self, order_id: str) -> tuple[str, str] | None:
+        """For the owner's own statement in a dispute, as long as it is kept: the text and its salt."""
+        rows = self._rows(f"SELECT output, ended FROM {self.table} WHERE id=? AND ended IS NOT NULL", order_id)
+        return (rows[0]["output"], json.loads(rows[0]["ended"])["output_salt"]) if rows and rows[0]["output"] is not None else None
+
+    # -- delivering -----------------------------------------------------------------------------------
+    def _commit(self, order_id: str) -> None:
+        if order_id not in self.ending:  # the sweeper must not be faster than the last confirmation
+            super()._commit(order_id)
+
+    def _deliver(self, order_id: str, receipt: UsageReceipt) -> str:
+        kept = self._row(order_id)["progress"]
+        return self.chain.deliver_use(order_id, receipt.outputDigest, receipt.inputUnits, receipt.outputUnits,
+                                      kept and SignedProgress.model_validate_json(kept))
+
+    def _more(self, row, offer: StagedOffer, used: int) -> dict:
+        """What the buyer cannot take back any more, and what could be lost at most."""
+        done = SignedProgress.model_validate_json(row["progress"]).progress.outputUnits if row["progress"] else 0
+        at = exposure(offer.quote)["after_a_confirmation" if done else "before_first_confirmation"]
+        return {"step": offer.quote.step, "confirmed_units": done, "secured": str(charge(offer.quote, used, done) if done else 0),
+                "at_risk": str(at["seller"])}

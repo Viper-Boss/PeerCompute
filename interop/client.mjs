@@ -461,6 +461,8 @@ function vectors() {
   put("StreamStop", buyer, { orderId: metered, issuedAt: 1800000051 });
   put("UsageReceipt", seller, { orderId: metered, requestDigest: stream, termsHash: made.bound_terms_hash, outputDigest: made.texts[1].digest, inputUnits: 5,
     outputUnits: made.texts[1].units, finish: 0, completedAt: 1800000100 });
+  const staged = put("StagedQuote", seller, { ...byUse, step: 20, patience: 30, node: binding.node });
+  put("Progress", buyer, { orderId: staged, inputUnits: 5, outputUnits: made.texts[1].units, textDigest: made.texts[1].digest });
   made.charges = [[5, 8], [5, 50], [0, 1], [3, 7]].map(([input, output]) => {
     const q = { inputPrice: 333, outputPrice: 100001 }, whole_ = charge(q, input, output);
     return { ...q, input, output, charge: String(whole_), fee: String(feeOn(whole_)), rejected: String(whole_ / 2n), fee_if_rejected: String(feeOn(whole_ / 2n)) };

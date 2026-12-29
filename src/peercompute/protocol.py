@@ -361,6 +361,46 @@ class MeteredOffer(Message):
         return charge(self.quote, self.quote.maxInput, self.quote.maxOutput)
 
 
+class StagedQuote(Message):
+    """Like `MeteredQuote`, with the rule for confirming in steps: see PeerComputeStaged.sol."""
+
+    buyer: Address
+    seller: Address
+    token: Address
+    unit: Bytes32
+    inputPrice: UInt
+    outputPrice: UInt
+    maxInput: UInt
+    maxOutput: UInt
+    step: UInt  # most characters of the answer beyond the buyer's last confirmation
+    patience: UInt  # seconds the seller waits for a confirmation before the answer ends there
+    node: Bytes32  # that the order counts for; zero without one
+    termsHash: Bytes32
+    expiresAt: UInt
+    deliveryWindow: UInt
+    reviewWindow: UInt
+    nonce: Bytes32
+
+
+class StagedOffer(MeteredOffer):
+    protocol: Literal["peercompute-staged/1"] = "peercompute-staged/1"
+    quote: StagedQuote
+
+
+class Progress(Message):
+    """The buyer confirms that so much has arrived. The next one replaces it. It says nothing about the quality."""
+
+    orderId: Bytes32
+    inputUnits: UInt
+    outputUnits: UInt
+    textDigest: Bytes32  # of the answer up to here, with the salt of the question, which both sides have
+
+
+class SignedProgress(Message):
+    progress: Progress
+    signature: Signature
+
+
 class QuoteRequest(Message):
     """Signed by a buyer who wants a quote together with a slot. It names sizes only, not the question."""
 
@@ -420,11 +460,12 @@ class UsageReceipt(Message):
     outputDigest: Bytes32
     inputUnits: UInt
     outputUnits: UInt
-    finish: UInt = Field(le=2)  # an index of FINISH
+    finish: UInt = Field(le=3)  # an index of FINISH
     completedAt: UInt
 
 
-FINISH = ("complete", "limit", "stopped")
+# "unconfirmed": the buyer did not confirm in time what had arrived, so nothing more was written.
+FINISH = ("complete", "limit", "stopped", "unconfirmed")
 
 
 class StreamEnd(Message):
@@ -446,11 +487,24 @@ def charge(quote: MeteredQuote, input_units: int, output_units: int) -> int:
     return (quote.inputPrice * input_units + quote.outputPrice * output_units) // PRICED_UNITS
 
 
-def split_use(quote: MeteredQuote, reported: tuple[int, int], counted: tuple[int, int]) -> tuple[int, int]:
+def split_use(quote: MeteredQuote | StagedQuote, reported: tuple[int, int], counted: tuple[int, int]) -> tuple[int, int]:
     """(back to the buyer, for the seller before the fee) if the buyer counted less than the seller reported."""
     whole, common = charge(quote, *reported), charge(quote, *counted)
     gross = common + (whole - common) // 2
     return charge(quote, quote.maxInput, quote.maxOutput) - gross, gross
+
+
+def exposure(quote: StagedQuote) -> dict[str, dict[str, int]]:
+    """The most that each side can lose by what the other one says or leaves out, once the answer was delivered.
+
+    buyer: pays more than for what arrived, although it objects in time. buyer_silent: the same without an objection.
+    seller: gets less than for what it wrote. Before the first confirmation the question is at stake, too."""
+    found = {}
+    for name, worth in (("before_first_confirmation", charge(quote, quote.maxInput, quote.step)),
+                        ("after_a_confirmation", -(-quote.outputPrice * quote.step // PRICED_UNITS))):
+        worth = min(worth, charge(quote, quote.maxInput, quote.maxOutput))
+        found[name] = {"buyer": worth // 2, "buyer_silent": worth, "seller": worth - worth // 2}
+    return found
 
 
 _TYPES: dict[type[Message], list[tuple[str, str]]] = {
@@ -553,6 +607,25 @@ _TYPES: dict[type[Message], list[tuple[str, str]]] = {
         ("reviewWindow", "uint64"),
         ("nonce", "bytes32"),
     ],
+    StagedQuote: [
+        ("buyer", "address"),
+        ("seller", "address"),
+        ("token", "address"),
+        ("unit", "bytes32"),
+        ("inputPrice", "uint64"),
+        ("outputPrice", "uint64"),
+        ("maxInput", "uint64"),
+        ("maxOutput", "uint64"),
+        ("step", "uint64"),
+        ("patience", "uint64"),
+        ("node", "bytes32"),
+        ("termsHash", "bytes32"),
+        ("expiresAt", "uint64"),
+        ("deliveryWindow", "uint64"),
+        ("reviewWindow", "uint64"),
+        ("nonce", "bytes32"),
+    ],
+    Progress: [("orderId", "bytes32"), ("inputUnits", "uint64"), ("outputUnits", "uint64"), ("textDigest", "bytes32")],
     QuoteRequest: [("buyer", "address"), ("maxInput", "uint64"), ("maxOutput", "uint64"), ("issuedAt", "uint64"),
                    ("nonce", "bytes32")],
     StreamRequest: [("orderId", "bytes32"), ("promptDigest", "bytes32"), ("temperatureMilli", "uint64"), ("seed", "uint64")],

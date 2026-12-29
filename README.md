@@ -69,7 +69,7 @@ The commands work like the first trade: a temporary test chain, disposable accou
 | **Reasons.** Why an offer was chosen or left out, how to change sellers after an order ended, and where a score comes from and how it is corrected. | [Choosing and changing](docs/picking.zh-CN.md) · [scores](docs/review.zh-CN.md) |
 | **Spot checks and appeals.** Simulated checks with their error rates, which prove no model, and appeals that move no money. | [Spot checks](docs/sampling.zh-CN.md) · [disputes](docs/disputes.zh-CN.md) · [in stages](docs/adaptive.zh-CN.md)<br>`uv run python scripts/dispute_nodes.py` |
 | **Capacity across machines.** Two simulated network segments that never sell a place twice, also while cut apart. | [Discovery and capacity](docs/discovery.zh-CN.md)<br>`uv run python scripts/segments_demo.py` |
-| **Streaming, paid by use.** Answers read while they are written, paid up to an agreed limit, and one local API for programs. A trial. | [Streaming](docs/streaming.zh-CN.md)<br>`uv run python scripts/streaming_nodes.py` |
+| **Streaming, paid by use.** Answers read while they are written, paid up to an agreed limit, and one local API for programs. A trial. | [Streaming](docs/streaming.zh-CN.md) · [confirmed in steps, disputes](docs/metered-disputes.zh-CN.md)<br>`uv run python scripts/streaming_nodes.py` |
 | **Upgrade and go back** with open orders, tried with the real programs of two earlier versions. | [Upgrades](docs/upgrade-lab.zh-CN.md)<br>`uv run python scripts/upgrade_nodes.py` |
 | **Open format.** A small separate client, and two markets that never mix. We wrote the client ourselves. No third-party implementation exists yet. | [Interoperability](docs/interop.zh-CN.md)<br>`uv run python scripts/interop_nodes.py` |
 

@@ -162,8 +162,8 @@ def test_pinned_market_height(fair, monkeypatch):
     f.alice.publish()
     original = view.snapshot
 
-    def publish_after(chain, block):
-        result = original(chain, block)
+    def publish_after(chain, block, *more):
+        result = original(chain, block, *more)
         f.bob.publish()
         return result
 

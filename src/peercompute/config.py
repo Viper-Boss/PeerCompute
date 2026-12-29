@@ -131,6 +131,10 @@ class MeteredConfig(Strict):
     output_price: int = Field(gt=0, lt=2**64, description="the same for the answer")
     max_output_chars: int = Field(4000, ge=1, le=1_000_000)
     quote_ttl: int = Field(60, ge=20, le=300, description="the slot is kept for so long, too")
+    # For buyers whose program confirms while it reads. Earlier programs cannot, and are served by the earlier rule.
+    step_chars: int = Field(200, ge=1, le=1_000_000, description="most characters beyond the last confirmation")
+    confirm_wait: int = Field(30, ge=1, le=600, description="seconds to wait for a confirmation before the answer ends")
+    earlier_rule: bool = Field(True, description="also sell to programs that cannot confirm; there half of all is at stake")
 
 
 class ProviderConfig(Strict):

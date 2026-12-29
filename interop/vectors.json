@@ -290,6 +290,54 @@
     "first": "0xb045837aec4b6ede502c67ecace64115b4cd0ebf5cc243ed739b2fee895b00c7715b18246ec7fc29bbe5ef79b257010a7e07ff3ba73f0bafd1965e2bd09c26ea1b",
     "second": "0x32cae1efac7f7242ac0360f5bbb71f626b82f1d0d9097e5a9639e22c8743c5830c6076fda6089faafcb1fd0faa2bc0a97622cb3f3c181b9885bf2d3a727fccdc1c"
    }
+  },
+  {
+   "name": "StagedQuote",
+   "signed_by": "seller",
+   "value": {
+    "buyer": "0x1cb2be137d8a2d8b6d4a836ea5d58d7914bb8158",
+    "seller": "0x9c9deca5f4698d85cb829d42f15110be061941e8",
+    "token": "0x7070707070707070707070707070707070707070",
+    "unit": "0x65d44089dd21d30d8c6b4eea3956cfad72111a7db7a3d2f051cdab48706d39aa",
+    "inputPrice": 100000,
+    "outputPrice": 400000,
+    "maxInput": 5,
+    "maxOutput": 50,
+    "termsHash": "0x7c9e294e408acd241e381ab1474148c6bf4fb24e0385aee5bca70ec1d68f99a1",
+    "expiresAt": 1800000300,
+    "deliveryWindow": 600,
+    "reviewWindow": 600,
+    "nonce": "0x6666666666666666666666666666666666666666666666666666666666666666",
+    "step": 20,
+    "patience": 30,
+    "node": "0x2121212121212121212121212121212121212121212121212121212121212121"
+   },
+   "digests": {
+    "first": "0x9597f9b291a24571e627f154d14a3d41ee237815e5748d0cc6a7163af8cefa42",
+    "second": "0x49ede648eec720295282215bea18acda4b3c98a2447a3b82ed3a7655d116d106"
+   },
+   "signatures": {
+    "first": "0x0c01b2aa2e03c90354c15126cc25180c3dede708fccc7978ac836ebd71e7c49c264929c53b3012b1e80893a6cac452cf0b3bedd915b2b0c3c1970b6f026dc9761c",
+    "second": "0x9d3a8b8c86367cb62ffd6644bc3fa9cb44c05cb2f7a3aa5fd5cbeadb820e17a658b06f02ec855820fa074528328dd910f8f77f695e4f4afbb9f81f395eaa713e1c"
+   }
+  },
+  {
+   "name": "Progress",
+   "signed_by": "buyer",
+   "value": {
+    "orderId": "0x9597f9b291a24571e627f154d14a3d41ee237815e5748d0cc6a7163af8cefa42",
+    "inputUnits": 5,
+    "outputUnits": 8,
+    "textDigest": "0x2817934a2868e996637c19ffbef6d1d16c3503295e80130de084d1d0221b8703"
+   },
+   "digests": {
+    "first": "0x6526ca8f55bfdebb71f3bbd7cbc09fe089b0e6bc692a284e6d93356769512f22",
+    "second": "0xefc9089d5bfc0313845726adcc5ab75cd767ff824d808bad1fe86c5e52d358a3"
+   },
+   "signatures": {
+    "first": "0x364697cea7bc52e0877c1a15147e7a2783ff2a08c8a9b8ac1ef618e5e31a444c5391f034b965b2678315d3609554f6a930c4e34dc3a6e2a67a094e764033b5731c",
+    "second": "0x5303ffe4e6890c12d1fca9d2c909792d8bfd7843dac84de6bc674d618a06aea8339ad09335ee3bcec85d4d9dc44dcf0880ddd942a7e32e1dfe7e712e2bd073a91c"
+   }
   }
  ],
  "charges": [

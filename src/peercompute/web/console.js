@@ -16,7 +16,7 @@ async function refresh(forms) {
     const {status, owner} = await api("state");
     $("who").textContent = "余额 " + usd(status.balance) + " · 卖家地址 " + brief(status.seller);
     showLive(status, owner);
-    working = Boolean(status.metered && status.metered.orders.some(x => x.state === "running"));
+    working = [status.metered, status.staged].some(k => k && k.orders.some(x => x.state === "running"));
     showListings(owner);
     if (forms || shown === null) {
       version = shown = owner.version;
@@ -34,7 +34,7 @@ const send = (path, body) => api(path, body || {});
 
 let liveText = "";
 function showLive(s, o) {
-  const text = JSON.stringify([s.paused, s.quotes, s.capacity, s.fleet && {...s.fleet, as_of: Math.floor(s.fleet.as_of / 20)}, s.idle && [s.idle.open, s.idle.reasons], s.price.price, s.metered, o.orders.map(x => ({...x, until: null}))]);
+  const text = JSON.stringify([s.paused, s.quotes, s.capacity, s.fleet && {...s.fleet, as_of: Math.floor(s.fleet.as_of / 20)}, s.idle && [s.idle.open, s.idle.reasons], s.price.price, s.metered, s.staged, o.orders.map(x => ({...x, until: null}))]);
   if (text === liveText) return;
   liveText = text;
   const root = $("live"), c = s.capacity;
@@ -74,15 +74,23 @@ function showLive(s, o) {
     pairs(box, seatLines(f));
     if (!f.confirmed) note(box, "联系不到超过半数的机器，不能确认空位，所以拒接新单。已占好位的订单照常完成。", "amber");
   }
-  if (s.metered) {
+  if (s.staged) {
     el("h3", "", "按量订单", box);
+    const m = s.staged.offered;
+    note(box, m ? "每千字符 输入 " + money(m.input_price) + "，输出 " + money(m.output_price) + " mUSD。买家边收边确认，未确认的内容最多 " + m.step + " 字符；等 " + m.patience + " 秒没有确认就停止写。" : "已停止按量接单，未结订单继续处理。");
+    if (s.staged.orders.length) table(box, [{name: "订单"}, {name: "状态"}, {name: "买家"}, {name: "输出 / 上限", right: true}, {name: "买家已确认", right: true}, {name: "已保住", right: true}, {name: "争议最多少收", right: true}, {name: "字符/秒", right: true}, {name: "已用 / 最高", right: true}],
+      s.staged.orders.map(x => [brief(x.order), pill(...(METERED[x.state] || ["未知", ""])), x.buyer + "…", x.output_units + " / " + x.max_output, x.confirmed_units, money(x.secured), money(x.at_risk),
+        x.chars_per_s ?? "—", money(x.charge) + " / " + money(x.cap)]));
+  }
+  if (s.metered && (!s.staged || s.metered.orders.length)) {
+    el("h3", "", s.staged ? "按量订单（旧规则）" : "按量订单", box);
     const m = s.metered.offered;
-    note(box, m ? "每千字符 输入 " + money(m.input_price) + "，输出 " + money(m.output_price) + " mUSD。以字符计数，不超过买家锁定的最高支出。" : "已停止按量接单，未结订单继续处理。");
+    note(box, m ? "每千字符 输入 " + money(m.input_price) + "，输出 " + money(m.output_price) + " mUSD。以字符计数，不超过买家锁定的最高支出。" + (s.staged ? "只用于不能分段确认的旧版买家，拒收时最多少收一半。" : "") : "已停止按量接单，未结订单继续处理。");
     if (s.metered.orders.length) table(box, [{name: "订单"}, {name: "状态"}, {name: "买家"}, {name: "输出 / 上限", right: true}, {name: "首字延迟", right: true}, {name: "字符/秒", right: true}, {name: "已用 / 最高", right: true}, {name: "维护费", right: true}],
       s.metered.orders.map(x => [brief(x.order), pill(...(METERED[x.state] || ["未知", ""])), x.buyer + "…", x.output_units + " / " + x.max_output,
         quick(x.first_ms), x.chars_per_s ?? "—", money(x.charge) + " / " + money(x.cap), money(x.fee)]));
   }
-  el("h3", "", s.metered ? "固定价在途订单" : "在途订单", box);
+  el("h3", "", s.metered || s.staged ? "固定价在途订单" : "在途订单", box);
   if (o.orders.length) table(box, [{name: "订单"}, {name: "状态"}, {name: "买家"}, {name: "金额", right: true}, {name: "维护费", right: true}, {name: "预计净得", right: true}, {name: "截止时间"}],
     o.orders.map(x => [brief(x.order), pill(...(ORDER[x.state] || ["未知", ""])), x.buyer + "…", money(x.amount), money(x.fee), money(x.net), x.until ? moment(x.until) : "—"]));
   else note(box, "没有在途订单。");
@@ -210,7 +218,7 @@ async function loadCases() {
   el("h2", "", "被拒收的订单与申诉（演练）", top);
   button(top, "刷新", "plain", loadCases);
   if (!found.orders) { note(box, "这条测试链没有争议登记合约，不能登记申诉。"); return; }
-  note(box, "申诉只公开订单号和摘要，正文留在本机。它不会改变已分配的款项，也不会直接改变评分。");
+  note(box, "申诉只公开订单号和摘要，正文留在本机。它不会改变已分配的款项。单方面申诉不影响评分；按量订单的拒收被买家更正，或被评分方信任的复核方否定后，不再计入评分。");
   if (!found.orders.length) { note(box, "没有被拒收的订单。"); return; }
   const enter = async (o, entry, words) => {
     const said = await ask({...words, lines: [["订单号", brief(o.order)], ["金额", usd(o.amount)], ["款项", "不变"]]});
@@ -225,7 +233,7 @@ async function loadCases() {
       extra: "把交付的结果一起存进本机文件，便于以后交给复核方", warn: "每单只能申诉一次。申诉不会退回款项，也不判定谁有错。"}));
     else if (has("appeal") && !has("appeal-withdrawal")) button(row, "撤回申诉", "danger", () => enter(o, "appeal-withdrawal", {title: "撤回申诉", write: "撤回原因（只留在本机）", yes: "确认撤回", danger: true,
       agree: "撤回后不能再次申诉。"}));
-    return [brief(o.order), money(o.amount), pill(...STATUS[o.status]), o.entries.map(e => ENTRIES[e.entry]).join("、") || "—", row];
+    return [brief(o.order) + (o.by_use ? " · 按量，已确认 " + o.by_use.confirmed + " / 上报 " + o.by_use.reported + " 字符" : ""), money(o.amount), pill(...STATUS[o.status]), o.entries.map(e => ENTRIES[e.entry]).join("、") || "—", row];
   }));
   if (found.total > found.orders.length) el("p", "dim small", "只显示最近 " + found.orders.length + " 单，共 " + found.total + " 单。", box);
 }

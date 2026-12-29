@@ -20,7 +20,7 @@ async function loadFees() {
   el("h2", "", "逐单核对", orders);
   el("p", "dim small", "验收按全额收 1%，拒收按卖家得到的部分收 1%，退款和直连不收。按量订单只按实际用量收，锁定时的预计按最高支出算。不足 1 个最小单位的部分舍去。", orders);
   if (f.rows.length) table(orders, [{name: "订单"}, {name: "方式"}, {name: "状态"}, {name: "订单金额", right: true}, {name: "预计", right: true}, {name: "已入账", right: true}, {name: "核对"}],
-    f.rows.map(r => [brief(r.order), {market: "市场", direct: "直连", metered: "市场，按量", "direct metered": "直连，按量"}[r.way], WAYS[r.state], money(r.amount), r.estimate == null ? "—" : money(r.estimate),
+    f.rows.map(r => [brief(r.order), {market: "市场", direct: "直连", metered: "市场，按量（旧规则）", "direct metered": "直连，按量（旧规则）", staged: "市场，按量", "direct staged": "直连，按量"}[r.way], WAYS[r.state], money(r.amount), r.estimate == null ? "—" : money(r.estimate),
       r.booked == null ? "—" : money(r.booked), pill(r.agrees ? "✓ 相符" : "✗ 不符", r.agrees ? "green" : "red")]));
   else note(orders, "还没有订单。");
   if (f.rows_total > f.rows.length) el("p", "dim small", "只显示最近 " + f.rows.length + " 单，合计包含全部 " + f.rows_total + " 单。", orders);

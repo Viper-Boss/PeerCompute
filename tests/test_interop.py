@@ -78,7 +78,8 @@ def test_hashes_counts_and_prices():
 
 def test_contracts_know_the_same_types():
     """The type hash in the contracts is the one that follows from the public format."""
-    for name, artifact in (("Quote", "PeerComputeMarket"), ("MeteredQuote", "PeerComputeMetered")):
+    for name, artifact in (("Quote", "PeerComputeMarket"), ("MeteredQuote", "PeerComputeMetered"),
+                           ("StagedQuote", "PeerComputeStaged"), ("Progress", "PeerComputeStaged")):
         text = f"{name}({','.join(f'{t} {n}' for n, t in FORMAT['messages'][name])})"
         assert keccak(text=text).hex() in load_artifact(artifact)["bytecode"]
 
@@ -91,11 +92,12 @@ def test_format_is_the_one_of_this_version():
         protocol.PROTOCOL, protocol.PRICED_UNITS, protocol.FEE_BPS)
     assert (tuple(FORMAT["states"]), tuple(FORMAT["finish"])) == (protocol.STATES, protocol.FINISH)
     assert FORMAT["metered_protocol"] == MeteredOffer.model_fields["protocol"].default
+    assert FORMAT["staged_protocol"] == protocol.StagedOffer.model_fields["protocol"].default
     for name, versions in FORMAT["capabilities"].items():
         assert set(versions) <= set(compat.KNOWN[name])
     assert keccak(text=FORMAT["hashes"]["unit"]).hex() == protocol.UNIT[2:]
     assert all(f in Listing.model_fields for f in FORMAT["contracts"]["listings"]["data"][6:].split(", "))
-    for kind, artifact in (("fixed", "PeerComputeMarket"), ("metered", "PeerComputeMetered")):
+    for kind, artifact in (("fixed", "PeerComputeMarket"), ("metered", "PeerComputeMetered"), ("staged", "PeerComputeStaged")):
         abi = {e["name"]: e for e in load_artifact(artifact)["abi"] if e["type"] == "function"}
         order = [[c["name"], c["type"]] for c in abi["getOrder"]["outputs"][0]["components"]]
         assert order == FORMAT["contracts"][kind]["order"]

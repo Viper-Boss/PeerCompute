@@ -244,6 +244,8 @@ def test_provider_publication_opt_in_and_comparison_view():
         balance=lambda _: 0,
         deployment=SimpleNamespace(escrow="market", market="market", node_market=None, token="test"),
         bound=False,
+        metered=lambda: None,
+        staged=lambda: None,
         fee_bps=100,
         base_escrow="direct",
     )

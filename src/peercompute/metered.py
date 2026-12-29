@@ -25,21 +25,26 @@ from .protocol import (
     CHAIN_ID,
     FINISH,
     UNIT,
+    NOWHERE,
     MeteredOffer,
+    Progress,
     ProtocolError,
     QuoteRequest,
     ResultFetch,
     SignedFetch,
+    SignedProgress,
     SignedQuoteRequest,
     SignedRead,
     SignedStop,
     SignedStream,
+    StagedOffer,
     StreamEnd,
     StreamRead,
     StreamRequest,
     StreamStop,
     charge,
     digest,
+    exposure,
     fee_on,
     new_salt,
     require_signer,
@@ -64,15 +69,19 @@ class Tariff:
     max_output: int
     delivery_window: int
     review_window: int
+    # Only where the buyer confirms in steps: see PeerComputeStaged.sol.
+    step: int | None = None
+    patience: int | None = None
 
     @classmethod
-    def of(cls, info: dict, escrow: str) -> "Tariff | None":
-        said = info.get("metered")
+    def of(cls, info: dict, escrow: str, kind: str = "metered") -> "Tariff | None":
+        said = info.get(kind)
         if not isinstance(said, dict) or said.get("unit") != UNIT or said.get("escrow") != escrow:
             return None
         try:
             prices = [int(said[k]) for k in ("input_price", "output_price") if re.fullmatch(r"\d{1,19}", said[k])]
-            limits = [said[k] for k in ("max_input", "max_output", "delivery_window", "review_window")]
+            limits = [said[k] for k in ("max_input", "max_output", "delivery_window", "review_window",
+                                        *(("step", "patience") if kind == "staged" else ()))]
         except (KeyError, TypeError):
             return None
         if len(prices) != 2 or any(type(n) is not int or not 0 < n < 2**32 for n in limits):
@@ -80,14 +89,22 @@ class Tariff:
         return cls(escrow, *prices, *limits)
 
     @classmethod
-    def agreed(cls, info: dict, escrow: str) -> "Tariff | None":
+    def agreed(cls, info: dict, escrow: str, kind: str = "metered") -> "Tariff | None":
         """None only if the seller says that it sells nothing by use. Terms that are there but cannot be used are an
         error: an order that should be paid by use must never quietly become one with a fixed price."""
-        if agree(info, "metered") is None:
+        if agree(info, kind) is None:
             return None
-        if (found := cls.of(info, escrow)) is None:
+        if (found := cls.of(info, escrow, kind)) is None:
             raise Incompatible("the seller's terms for paying by use are unreadable, in another unit, or for another market")
         return found
+
+    @classmethod
+    def best(cls, info: dict, deployment) -> "Tariff | None":
+        """For the market: confirmed in steps if both sides can do that, else by the earlier rule."""
+        for kind, escrow in (("staged", deployment.staged_market), ("metered", deployment.metered_market)):
+            if escrow and (found := cls.agreed(info, escrow, kind)):
+                return found
+        return None
 
     def cost(self, input_units: int, output_units: int) -> int:
         return (self.input_price * input_units + self.output_price * output_units) // 1000
@@ -137,23 +154,39 @@ class Stream:
     def speed(self) -> float | None:
         return round(units(self.text) / self.seconds, 1) if self.seconds > 0 else None
 
+    KINDS = {"url": str, "key": str | None, "listing": str | None, "payment_sent": bool, "fund_tx": str | None,
+             "started": bool, "text": str, "problems": list | None, "first_ms": int | None, "seconds": float | int,
+             "reconnects": int}
+    OFFER = MeteredOffer
+
     def to_json(self) -> str:
-        return json.dumps({
+        return json.dumps(self._fields())
+
+    def _fields(self) -> dict:
+        return {
             "url": self.url, "offer": self.offer.model_dump(), "sent": self.sent.model_dump(), "key": self.key,
             "listing": self.listing, "payment_sent": self.payment_sent, "fund_tx": self.fund_tx, "started": self.started,
             "text": self.text, "end": self.end and self.end.model_dump(), "problems": self.problems,
-            "first_ms": self.first_ms, "seconds": self.seconds, "reconnects": self.reconnects})
+            "first_ms": self.first_ms, "seconds": self.seconds, "reconnects": self.reconnects}
 
     @classmethod
     def from_json(cls, text: str) -> "Stream":
         raw = json.loads(text)
-        kinds = {"url": str, "key": str | None, "listing": str | None, "payment_sent": bool, "fund_tx": str | None,
-                 "started": bool, "text": str, "problems": list | None, "first_ms": int | None, "seconds": float | int,
-                 "reconnects": int}
-        if set(raw) != {*kinds, "offer", "sent", "end"} or not all(isinstance(raw[k], t) for k, t in kinds.items()):
+        if set(raw) != {*cls.KINDS, "offer", "sent", "end"} or not all(isinstance(raw[k], t) for k, t in cls.KINDS.items()):
             raise ValueError("fields")
-        return cls(**{**raw, "offer": MeteredOffer.model_validate(raw["offer"]), "sent": SignedStream.model_validate(raw["sent"]),
+        return cls(**{**raw, "offer": cls.OFFER.model_validate(raw["offer"]), "sent": SignedStream.model_validate(raw["sent"]),
                       "end": raw["end"] and StreamEnd.model_validate(raw["end"])})
+
+
+@dataclass
+class StagedStream(Stream):
+    confirmed: int = 0  # characters of the answer that the seller knows to be confirmed
+
+    KINDS = {**Stream.KINDS, "confirmed": int}
+    OFFER = StagedOffer
+
+    def _fields(self) -> dict:
+        return {**super()._fields(), "confirmed": self.confirmed}
 
 
 class OtherMarket(BuyerError):
@@ -163,20 +196,22 @@ class OtherMarket(BuyerError):
 class MeteredBuyer:
     """`chain`: of the contract for orders paid by use. Records are kept apart from those with a fixed price."""
 
+    name, folder, stream_type = "metered", "streams", Stream
+
     def __init__(self, chain: MeteredChain, home: Path, client=None):
         self._base = BuyerService(chain, home, client=client)  # for its careful way to call a seller
         self.chain, self.address, self.escrow = chain, self._base.address, chain.deployment.escrow
-        self.orders, self._writing = home / "streams", threading.Lock()
+        self.orders, self._writing = home / self.folder, threading.Lock()
 
     def tariff(self, url: str) -> Tariff | None:
-        return Tariff.agreed(self._base.info(url, timeout=3), self.escrow)
+        return Tariff.agreed(self._base.info(url, timeout=3), self.escrow, self.name)
 
     # -- records ------------------------------------------------------------------------------------
     def record(self, order_id: str) -> Stream | None:
         if not re.fullmatch(ORDER_ID, order_id):
             raise BuyerError("not an order id")
         try:
-            found = Stream.from_json(read_private(self.orders / f"{order_id}.json"))
+            found = self.stream_type.from_json(read_private(self.orders / f"{order_id}.json"))
             same = {order_id} == {found.order_id, digest(found.offer.quote, found.offer.escrow)}
         except FileNotFoundError:
             return None
@@ -188,12 +223,14 @@ class MeteredBuyer:
             raise OtherMarket(f"order {order_id} belongs to another market or test chain; use the deployment file of that one")
         return found
 
+    def dated(self) -> list[tuple[float, str]]:
+        """The orders on record, each with the time of its last change."""
+        found = self.orders.glob("0x*.json") if self.orders.exists() else ()
+        return [(p.stat().st_mtime, p.stem) for p in found if re.fullmatch(ORDER_ID, p.stem)]
+
     def ids(self) -> list[str]:
         """Newest first."""
-        if not self.orders.exists():
-            return []
-        found = [p for p in self.orders.glob("0x*.json") if re.fullmatch(ORDER_ID, p.stem)]
-        return [p.stem for p in sorted(found, key=lambda p: p.stat().st_mtime, reverse=True)]
+        return [order_id for _, order_id in sorted(self.dated(), reverse=True)]
 
     def _save(self, stream: Stream) -> None:
         with self._writing:
@@ -204,10 +241,10 @@ class MeteredBuyer:
         """A signed quote with a slot that is kept for a short time. Nothing is paid."""
         asked = QuoteRequest(buyer=self.address, maxInput=max_input, maxOutput=max_output, issuedAt=int(time.time()),
                              nonce=new_salt())
-        raw = self._base._call("POST", check_url(url) + "/v0/metered/quotes", SignedQuoteRequest(
+        raw = self._base._call("POST", check_url(url) + f"/v0/{self.name}/quotes", SignedQuoteRequest(
             request=asked, signature=sign(asked, self.escrow, self.chain.account)).model_dump())
         try:
-            offer = MeteredOffer.model_validate(raw)
+            offer = self.stream_type.OFFER.model_validate(raw)
         except ValidationError as error:
             raise ProtocolError("malformed offer") from error
         quote, now = offer.quote, self.chain.now()
@@ -225,12 +262,16 @@ class MeteredBuyer:
             ("quote has expired", quote.expiresAt <= now),
             ("quote is valid for suspiciously long", quote.expiresAt > now + LONGEST_QUOTE),
             (f"price {offer.cap} is above the limit {max_spend}", offer.cap > max_spend),
+            *self._own_rules(offer),
         ):
             if bad:
                 raise ProtocolError(problem)
         require_signer(quote, self.escrow, offer.signature, quote.seller)
         self._check_binding(offer)
         return offer
+
+    def _own_rules(self, offer: MeteredOffer) -> tuple[tuple[str, bool], ...]:
+        return ()
 
     def _check_binding(self, offer: MeteredOffer) -> None:
         """The contract does not know nodes, so this is all that ties an order paid by use to one."""
@@ -257,7 +298,7 @@ class MeteredBuyer:
                                         temperatureMilli=temperature_milli, seed=seed)
                 sent = SignedStream(request=request, prompt=prompt, prompt_salt=salt,
                                     signature=sign(request, self.escrow, self.chain.account))
-                stream = Stream(check_url(url), offer, sent, key, listing)
+                stream = self.stream_type(check_url(url), offer, sent, key, listing)
                 self._save(stream)  # before any money moves
             elif (stream.sent.prompt, stream.offer) != (prompt, offer):
                 raise BuyerError(f"order {order_id} already has a different request; it was left unchanged")
@@ -302,7 +343,7 @@ class MeteredBuyer:
 
     def _check_seat(self, stream: Stream, seats: str) -> None:
         fetch = ResultFetch(orderId=stream.order_id, issuedAt=self.chain.now())
-        raw = self._base._call("POST", stream.url + "/v0/metered/seat", SignedFetch(
+        raw = self._base._call("POST", stream.url + f"/v0/{self.name}/seat", SignedFetch(
             fetch=fetch, signature=sign(fetch, self.escrow, self.chain.account)).model_dump())
         try:
             proof = SeatProof.model_validate(raw)
@@ -349,7 +390,7 @@ class MeteredBuyer:
         order = self.chain.order(stream.order_id)
         if order.state not in ("Funded", "Delivered"):
             raise ProviderRefused("not_funded", f"the order is {order.state} on the chain; the question was not sent")
-        self._base._call("POST", stream.url + "/v0/metered/start", stream.sent.model_dump())
+        self._base._call("POST", stream.url + f"/v0/{self.name}/start", stream.sent.model_dump())
         stream.started = True
         self._save(stream)
 
@@ -360,7 +401,7 @@ class MeteredBuyer:
         body = SignedRead(request=request, signature=sign(request, self.escrow, self.chain.account)).model_dump()
         rest = b""
         try:
-            with self._base.http.stream("POST", stream.url + "/v0/metered/read", json=body, timeout=SILENCE) as response:
+            with self._base.http.stream("POST", stream.url + f"/v0/{self.name}/read", json=body, timeout=SILENCE) as response:
                 if response.status_code != 200:
                     said = json.loads(response.read())
                     raise ProviderRefused(str(said.get("error")), str(said.get("message", "")))
@@ -386,6 +427,9 @@ class MeteredBuyer:
                             stream.text += piece
                             if on_text:
                                 on_text(piece)
+                            self._received(stream)
+                        elif "confirm" in said:
+                            self._received(stream, asked=True)
                         elif "end" in said:
                             return StreamEnd.model_validate(said["end"])
                         elif said.get("failed"):
@@ -399,6 +443,9 @@ class MeteredBuyer:
                 raise
             raise ProtocolError("the seller sent something that is not a stream") from error
         return None
+
+    def _received(self, stream: Stream, asked: bool = False) -> None:
+        """More has arrived, or the seller asks how much has."""
 
     def _finish(self, stream: Stream, end: StreamEnd) -> None:
         """Problems make the answer unusable. A count that differs does not: it is what `dispute` is for."""
@@ -423,7 +470,7 @@ class MeteredBuyer:
     # -- what the buyer decides ---------------------------------------------------------------------
     def stop(self, stream: Stream) -> dict:
         request = StreamStop(orderId=stream.order_id, issuedAt=int(time.time()))
-        return self._base._call("POST", stream.url + "/v0/metered/stop", SignedStop(
+        return self._base._call("POST", stream.url + f"/v0/{self.name}/stop", SignedStop(
             request=request, signature=sign(request, self.escrow, self.chain.account)).model_dump(), timeout=30)
 
     def dispute(self, stream: Stream, counted: tuple[int, int] | None = None) -> str:
@@ -463,7 +510,7 @@ class MeteredBuyer:
         }
         if order.state == "Delivered":
             result["if"] = {}
-            for name, count in (("dispute", counted), ("reject", (0, 0))):
+            for name, count in (("dispute", counted), ("reject", self._due(order))):
                 if name == "dispute" and not result["count_differs"]:
                     continue
                 low = tuple(min(a, b) for a, b in zip(count, reported, strict=True))
@@ -477,4 +524,62 @@ class MeteredBuyer:
             [log] = self.chain.escrow.events.Closed.get_logs(argument_filters={"orderId": stream.order_id}, from_block=0)
             gross = stream.offer.cap - log["args"]["toBuyer"]
             result |= {"cost": str(gross), "fee": str(gross - log["args"]["toSeller"]), "back": str(log["args"]["toBuyer"])}
-        return result
+        return result | self._rule(stream, order, delivered)
+
+    def _due(self, order) -> tuple[int, int]:
+        """What is owed even if the buyer rejects the answer."""
+        return 0, 0
+
+    def reject(self, stream: Stream) -> str:
+        return self.chain.dispute(stream.order_id, 0, 0)
+
+    def _rule(self, stream: Stream, order, delivered: bool) -> dict:
+        return {"rule": self.name}
+
+
+class StagedBuyer(MeteredBuyer):
+    """Confirms what has arrived while it reads, and nothing else: see PeerComputeStaged.sol.
+
+    A confirmation is cumulative and names the text, so a lost one is simply made again, and none can count twice.
+    What was confirmed is owed. It is not a word about the quality, and not the acceptance of the answer."""
+
+    name, folder, stream_type = "staged", "staged", StagedStream
+
+    def _own_rules(self, offer: StagedOffer) -> tuple[tuple[str, bool], ...]:
+        quote = offer.quote
+        return (
+            ("quote names no size of a step", quote.step < 1),
+            ("quote gives no time, or too much, for a confirmation", not 0 < quote.patience < quote.deliveryWindow),
+            ("quote counts for another node", quote.node != (offer.binding.node if offer.binding else NOWHERE)),
+        )
+
+    def _received(self, stream: StagedStream, asked: bool = False) -> None:
+        """At half a step already, so that nobody has to wait as long as all goes well."""
+        have = units(stream.text)
+        if have == stream.confirmed or not asked and 2 * (have - stream.confirmed) < stream.offer.quote.step:
+            return
+        said = Progress(orderId=stream.order_id, inputUnits=units(stream.sent.prompt), outputUnits=have,
+                        textDigest=salted_digest(stream.sent.prompt_salt, stream.text))
+        with suppress(ConnectionError, ProviderRefused):  # the seller asks again
+            answer = self._base._call("POST", stream.url + "/v0/staged/confirm", SignedProgress(
+                progress=said, signature=sign(said, self.escrow, self.chain.account)).model_dump(), timeout=10)
+            if answer.get("confirmed") == have:
+                stream.confirmed = have
+        self._save(stream)
+
+    def _due(self, order) -> tuple[int, int]:
+        return order.confirmed_input, order.confirmed_output
+
+    def reject(self, stream: Stream) -> str:
+        return self.chain.close("reject", stream.order_id)
+
+    def dispute(self, stream: Stream, counted: tuple[int, int] | None = None) -> str:
+        counted, due = counted or stream.counted, self._due(self.chain.order(stream.order_id))
+        return self.chain.dispute(stream.order_id, *(max(a, b) for a, b in zip(counted, due, strict=True)))
+
+    def _rule(self, stream: StagedStream, order, delivered: bool) -> dict:
+        quote = stream.offer.quote
+        due = self._due(order) if delivered else (stream.counted[0], stream.confirmed) if stream.confirmed else (0, 0)
+        return {"rule": self.name, "step": quote.step, "patience": quote.patience,
+                "confirmed": {"input": due[0], "output": due[1], "cost": str(charge(quote, *due))},
+                "at_risk": {when: {who: str(n) for who, n in said.items()} for when, said in exposure(quote).items()}}

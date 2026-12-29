@@ -12,7 +12,7 @@ const AHEAD = {certified:"有有效的自愿认证", measured:"有实测时延",
 const FINDINGS = {no_history:"没有成交记录，47.5 是中性起始分，不是好评", little_history:"成交太少，评分还不可靠",
   concentrated:"近一周成交集中在一个地址，值得复核", reciprocal:"近一周与多个地址互相买卖，值得复核",
   rejections:"有拒收记录。拒收由买家单方面决定，不能证明卖家有错", above_capacity:"独立计量显示产出多次超过保守产能，评分已下调",
-  contradicted:"有计量声明互相矛盾，矛盾的小时不计入", corrected:"计量方更正过自己的声明，评分已重算"};
+  contradicted:"有计量声明互相矛盾，矛盾的小时不计入", corrected:"计量方更正过自己的声明，评分已重算", rejection_corrected:"有按量订单的拒收已经更正，不再计入评分，记录仍保留"};
 const REASONS = {"wrong benchmark":"基准速度用错", "output counted twice":"重复计量", "cached output counted":"误计缓存结果",
   "wrong pool":"设备池认错", "other mistake":"其他错误", "the measurement is wrong":"认为计量有误",
   "other hardware or pool":"认为硬件或设备池不符", "the answer was as agreed":"认为已按约定交付", other:"其他"};
@@ -89,7 +89,7 @@ function showMarket() {
       ["卖家身份", !r.verified ? "无认证（自愿项）" : r.identity_mode === "verified" ? "World ID 已验证" : "模拟认证"],
       ["预计耗时", timeSource(r.pick.time)],
       ["产能计量", capacitySource(from.capacity)],
-      ["拒收／退款", r.rejections + " ／ " + r.refunds],
+      ["拒收／退款", r.rejections + " ／ " + r.refunds + (r.corrected ? "，另有 " + r.corrected + " 次拒收已更正" : "")],
       ["名额", r.load.slots ? "占用 " + (r.load.running + (r.load.reserved || 0)) + " / " + r.load.slots + "（卖家自报）" : "未知"],
       ...seatLines(r.fleet),
       ["按量计费", r.metered ? unitPrice(r.metered) : null],
@@ -142,6 +142,7 @@ function explainScore(root, v) {
     ["关联交易", l.status === "insufficient" ? "样本不足，不作判断" : l.in_both_directions || l.mostly_one_address ? "有值得复核的迹象，不影响评分" : "未见异常"],
     ["关联时段", between(l.period) + "，" + l.orders + " 单"],
     ["拒收", r.count + " 次" + (r.count ? "；不计拒收时为 " + r.score_if_not_counted.toFixed(1) + " 分" : "")],
+    ["已更正的拒收", r.corrected.count ? r.corrected.count + " 次按量订单，不再扣分，记录保留（区块 " + r.corrected.events.map(e => e.block).join("、") + "）" : null],
     ["争议登记", r.count && r.disputes ? Object.entries(r.disputes.states).map(([k, n]) => STATUS[k][0] + " " + n).join("，") : null],
     ["更正后重算", r.disputes && r.disputes.left_out ? r.disputes.score_of_second_count.toFixed(1) + " 分（成交部分，仅供对照，不改变评分和排序）" : null],
     ["计量时段", v.scope === "node" ? between(c.period) : "挂牌没有绑定节点，无法计量"],
@@ -305,8 +306,9 @@ async function showCase(o, root) {
     ...c.original_events.map(e => [original[e.event], "原订单", "区块 " + e.block + " · " + e.index]),
     ...c.entries.map(e => [ENTRIES[e.entry] + (e.position ? "：" + {"against the rejection": "支持申诉", "for the rejection": "支持拒收", unclear: "无法判断", "taken back": "撤回"}[e.position] : ""),
       {buyer: "你", seller: "卖家", "trusted reviewer": "你信任的复核方", "unknown reviewer": "其他复核方，不采信"}[e.by], "区块 " + e.event.block + " · " + e.event.index])]);
+  if (c.use) pairs(root, [["卖家上报", c.use.reported[1] + " 字符"], ["你已确认", c.use.confirmed[1] + " 字符"], ["你结算时认可", c.use.counted_by_buyer ? c.use.counted_by_buyer[1] + " 字符" : null]]);
   if (c.review_by && ["appealed", "answered"].includes(c.status)) el("p", "small dim", "说明和复核的截止时间：" + moment(c.review_by), root);
-  note(root, "登记只公开订单号、类型和摘要，正文留在各自电脑里。这里不判定谁有错，也不改变已经分配的款项。");
+  note(root, "登记只公开订单号、类型和摘要，正文留在各自电脑里。这里不判定谁有错，也不改变已经分配的款项。" + (c.use ? "按量订单的拒收一旦更正，就不再影响卖家评分，历史记录仍保留。" : ""));
   const row = el("div", "row", null, root), enter = async (entry, words) => {
     const said = await ask({...words, lines: [["订单号", brief(o.order)], ["款项", "不变"]], extra: o.answer === "ready" ? "把收到的结果一起存进本机文件，便于以后交给复核方" : null});
     if (!said) return;

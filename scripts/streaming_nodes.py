@@ -47,8 +47,9 @@ here = 1
     def set_up(self) -> None:
         self.open_ports = []
         super().set_up()
-        self.accounts |= {"contract by use": self.plain.deployment.metered_market, "contract by use without fee": self.plain.deployment.metered}
-        self.by_use = self.market.metered()
+        self.accounts |= {"contract by use": self.plain.deployment.staged_market, "contract by use, earlier rule": self.plain.deployment.metered_market,
+                          "contracts by use without fee": self.plain.deployment.staged}
+        self.by_use = self.market.by_use()
         self.start_api()
         self.pages = []
         self.console = Page(self, "alice", "provider", "console", "--admin-port", self.ports["alice"][1])
@@ -94,7 +95,7 @@ here = 1
     def measure(self) -> dict:
         found = super().measure()
         if "contract by use" in self.accounts:
-            found["payments"] += len(self.by_use.escrow.events.Funded.get_logs(from_block=0))
+            found["payments"] += sum(len(c.escrow.events.Funded.get_logs(from_block=0)) for c in self.by_use)
         return found
 
     # -- scenarios ----------------------------------------------------------------------------------
@@ -105,7 +106,7 @@ here = 1
         check("both sides counted the same", ours["counted"] == ours["reported"] and ours["cost"] == str(WHOLE))
         check("the limit is known", ours["cap"] == str(cost(LONGEST)))
         check("the first character and the speed were measured", ours["first_ms"] >= 0)
-        [row] = self.console("state")["status"]["metered"]["orders"]
+        [row] = self.console("state")["status"]["staged"]["orders"]
         check("the seller sees the same", (row["charge"], row["cap"], row["first_ms"] >= 0) == (ours["cost"], ours["cap"], True))
         check("paid by use", self.decide(ours["order"], "confirm")["state"] == "Settled")
 
@@ -141,7 +142,8 @@ here = 1
 
     def rejected(self, check, new_order) -> None:
         order = self.ask("rejected")["peercompute"]["order"]
-        check("half of what it cost", self.decide(order, "reject")["cost"] == str(WHOLE // 2))
+        # Read to the end, and so confirmed: a rejection is recorded, but takes nothing back.
+        check("what was confirmed is paid", self.decide(order, "reject")["cost"] == str(WHOLE))
         check("nothing more afterwards", self.decide(order, "confirm", 409)["error"]["code"] == "not_now")
 
     def too_expensive(self, check, new_order) -> None:
@@ -172,7 +174,7 @@ here = 1
         self.scenario("caller gone and program killed in the middle", self.interrupted_reader, split(WHOLE), "Settled", buyer_transactions=2, **paid)
         self.scenario("seller killed in the middle", self.seller_killed, {}, "Refunded", buyer_transactions=2, **paid)
         self.scenario("stopped in the middle", self.stopped, split(HALF), "Settled", buyer_transactions=3, **paid)
-        self.scenario("rejected", self.rejected, split(WHOLE // 2), "Rejected", buyer_transactions=3, **paid)
+        self.scenario("rejected", self.rejected, split(WHOLE), "Rejected", buyer_transactions=3, **paid)
         self.scenario("above a limit", self.too_expensive, {})
         self.scenario("two segments", self.segments, {})
         self.scenario("fixed price next to it", self.fixed_price, {"buyer": -PRICE, "alice": NET, "maintenance": FEE}, "Settled",

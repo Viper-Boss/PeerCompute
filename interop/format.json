@@ -2,6 +2,7 @@
   "about": "What a program has to know to trade with PeerCompute 0.1 on the local test chain. See docs/interop.zh-CN.md. Test tokens only.",
   "protocol": "peercompute/0.1",
   "metered_protocol": "peercompute-metered/1",
+  "staged_protocol": "peercompute-staged/1",
   "capabilities": {
     "quote": [1],
     "reservation": [1],
@@ -21,13 +22,15 @@
     "ResultFetch": [["orderId", "bytes32"], ["issuedAt", "uint64"]],
     "QuoteRequest": [["buyer", "address"], ["maxInput", "uint64"], ["maxOutput", "uint64"], ["issuedAt", "uint64"], ["nonce", "bytes32"]],
     "MeteredQuote": [["buyer", "address"], ["seller", "address"], ["token", "address"], ["unit", "bytes32"], ["inputPrice", "uint64"], ["outputPrice", "uint64"], ["maxInput", "uint64"], ["maxOutput", "uint64"], ["termsHash", "bytes32"], ["expiresAt", "uint64"], ["deliveryWindow", "uint64"], ["reviewWindow", "uint64"], ["nonce", "bytes32"]],
+    "StagedQuote": [["buyer", "address"], ["seller", "address"], ["token", "address"], ["unit", "bytes32"], ["inputPrice", "uint64"], ["outputPrice", "uint64"], ["maxInput", "uint64"], ["maxOutput", "uint64"], ["step", "uint64"], ["patience", "uint64"], ["node", "bytes32"], ["termsHash", "bytes32"], ["expiresAt", "uint64"], ["deliveryWindow", "uint64"], ["reviewWindow", "uint64"], ["nonce", "bytes32"]],
+    "Progress": [["orderId", "bytes32"], ["inputUnits", "uint64"], ["outputUnits", "uint64"], ["textDigest", "bytes32"]],
     "StreamRequest": [["orderId", "bytes32"], ["promptDigest", "bytes32"], ["temperatureMilli", "uint64"], ["seed", "uint64"]],
     "StreamRead": [["orderId", "bytes32"], ["offset", "uint64"], ["issuedAt", "uint64"]],
     "StreamStop": [["orderId", "bytes32"], ["issuedAt", "uint64"]],
     "UsageReceipt": [["orderId", "bytes32"], ["requestDigest", "bytes32"], ["termsHash", "bytes32"], ["outputDigest", "bytes32"], ["inputUnits", "uint64"], ["outputUnits", "uint64"], ["finish", "uint64"], ["completedAt", "uint64"]]
   },
   "hashes": {
-    "order_id": "EIP-712 digest of Quote or MeteredQuote",
+    "order_id": "EIP-712 digest of Quote, MeteredQuote or StagedQuote",
     "terms": "keccak256 of the terms as JSON: keys sorted, no spaces, everything outside printable ASCII as \\uXXXX (UTF-16)",
     "bound_terms": "BoundTerms(bytes32 terms,bytes32 node,uint64 version)",
     "text": "keccak256(32 bytes of salt, then the text as UTF-8)",
@@ -37,7 +40,7 @@
   "priced_units": 1000,
   "market_fee_bps": 100,
   "states": ["None", "Funded", "Delivered", "Settled", "Refunded", "Rejected"],
-  "finish": ["complete", "limit", "stopped"],
+  "finish": ["complete", "limit", "stopped", "unconfirmed"],
   "contracts": {
     "fixed": {
       "address": {
@@ -57,6 +60,15 @@
       "order": [["buyer", "address"], ["seller", "address"], ["amount", "uint256"], ["deliverBy", "uint64"], ["reviewWindow", "uint64"], ["reviewBy", "uint64"], ["state", "uint8"], ["outputDigest", "bytes32"], ["inputPrice", "uint64"], ["outputPrice", "uint64"], ["maxInput", "uint64"], ["maxOutput", "uint64"], ["inputUnits", "uint64"], ["outputUnits", "uint64"]],
       "decisions": ["confirm(bytes32)", "dispute(bytes32,uint64,uint64)", "refund(bytes32)"]
     },
+    "staged": {
+      "address": {
+        "direct": "staged",
+        "market": "staged_market"
+      },
+      "fund": "fund((address,address,address,bytes32,uint64,uint64,uint64,uint64,uint64,uint64,bytes32,bytes32,uint64,uint64,uint64,bytes32),bytes)",
+      "order": [["buyer", "address"], ["seller", "address"], ["amount", "uint256"], ["deliverBy", "uint64"], ["reviewWindow", "uint64"], ["reviewBy", "uint64"], ["state", "uint8"], ["outputDigest", "bytes32"], ["inputPrice", "uint64"], ["outputPrice", "uint64"], ["maxInput", "uint64"], ["maxOutput", "uint64"], ["inputUnits", "uint64"], ["outputUnits", "uint64"], ["step", "uint64"], ["confirmedInput", "uint64"], ["confirmedOutput", "uint64"]],
+      "decisions": ["confirm(bytes32)", "dispute(bytes32,uint64,uint64)", "reject(bytes32)", "refund(bytes32)"]
+    },
     "listings": {
       "address": "listings",
       "listed": "Listed(address,bytes32,uint64,uint64,bytes)",
@@ -74,6 +86,8 @@
     "POST /v0/metered/start": "{request: StreamRequest, prompt, prompt_salt, signature}",
     "POST /v0/metered/read": "{request: StreamRead, signature}; lines of JSON: {at, text}, {waiting}, {failed}, {end: {receipt, output_salt, signature, deliver_tx}}",
     "POST /v0/metered/stop": "{request: StreamStop, signature}",
+    "POST /v0/staged/{quotes,start,read,stop}": "as for metered, with a StagedQuote; read also sends {confirm: n}: the seller waits until n characters are confirmed",
+    "POST /v0/staged/confirm": "{progress: Progress, signature}; textDigest is the salted digest, with the prompt_salt of the order, of the answer up to outputUnits; returns {confirmed, over}",
     "errors": "status 4xx or 5xx with {error, message}"
   }
 }

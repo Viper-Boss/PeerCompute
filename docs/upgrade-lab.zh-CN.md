@@ -90,7 +90,7 @@ uv run peercompute upgrade run .peercompute/provider --deployment deployment-new
 uv run peercompute upgrade rollback .peercompute/provider deployment-old.json --format 3 --deployment deployment-new.json
 ```
 
-`--format 3` 对应 `709e59c`，`--format 4` 对应 `af4d387`。之后用旧程序和 `deployment-old.json` 启动。配置里的 `[metered]` 等旧版不认识的段落要先删掉。
+`--format 3` 对应 `709e59c`，`--format 4` 对应 `af4d387`，`--format 5` 对应 `ca8bd23`。之后用旧程序和 `deployment-old.json` 启动。配置里的 `[metered]` 等旧版不认识的段落要先删掉。
 
 > 不要跳过这个命令直接启动旧程序。旧程序看不到未结的按量单，卖家不会交付，买家只能等到期后全额退款。
 

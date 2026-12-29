@@ -56,8 +56,8 @@ def with_trades(fair, monkeypatch, groups):
     seller = fair.alice.address
 
     class Made(comparison.History):
-        def __init__(self, chain, block):
-            super().__init__(chain, block)
+        def __init__(self, chain, block, reviewers=()):
+            super().__init__(chain, block, reviewers)
             week = self.time - (self.time - 345600) % WEEK - WEEK
             for owner, buyers in groups(seller).items():
                 self.trades[owner] = [Trade(f"1/x/{owner[2:]}{n:024x}", b, state, 1000, week + 60 + n)

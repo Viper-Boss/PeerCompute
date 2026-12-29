@@ -13,7 +13,7 @@ from eth_utils import keccak
 from web3 import HTTPProvider, Web3
 from web3.exceptions import Web3Exception
 
-from .protocol import CHAIN_ID, FEE_BPS, PRICED_UNITS, STATES, UNIT, Offer, Quote
+from .protocol import CHAIN_ID, FEE_BPS, PRICED_UNITS, STATES, UNIT, Offer, Quote, SignedProgress
 
 
 class ChainError(RuntimeError):
@@ -28,6 +28,7 @@ FORMATS = {
     3: ("node_market", "nodes", "attestations"),
     4: ("disputes",),
     5: ("metered", "metered_market"),
+    6: ("staged", "staged_market", "staged_disputes"),
 }
 
 
@@ -49,6 +50,10 @@ class Deployment:
     # Orders paid by use, see streaming.py: without a fee for direct ones, and with it for the market.
     metered: str | None = None
     metered_market: str | None = None
+    # The same, confirmed by the buyer in steps, and the index of appeals for these orders.
+    staged: str | None = None
+    staged_market: str | None = None
+    staged_disputes: str | None = None
 
     @classmethod
     def load(cls, path: Path) -> "Deployment":
@@ -90,6 +95,13 @@ class MeteredOrder(Order):
     output_units: int = 0
 
 
+@dataclass(frozen=True)
+class StagedOrder(MeteredOrder):
+    step: int = 0
+    confirmed_input: int = 0  # by the buyer, as the seller showed it with the delivery
+    confirmed_output: int = 0
+
+
 def load_artifact(name: str) -> dict:
     return json.loads((files("peercompute") / "artifacts" / f"{name}.json").read_text(encoding="utf-8"))
 
@@ -97,7 +109,7 @@ def load_artifact(name: str) -> dict:
 def _error_names() -> dict[str, str]:
     names = {}
     for contract in ("PeerComputeEscrow", "MockUSD", "PeerComputeListings", "PeerComputeNodes", "PeerComputeAttestations",
-                     "PeerComputeDisputes", "PeerComputeMetered"):
+                     "PeerComputeDisputes", "PeerComputeMetered", "PeerComputeStaged"):
         for item in load_artifact(contract)["abi"]:
             if item["type"] == "error":
                 types = ",".join(i["type"] for i in item["inputs"])
@@ -190,8 +202,21 @@ class Chain:
         kind = MeteredMarketChain if self.fee_bps else MeteredChain
         return self._other(kind) if getattr(self.deployment, kind.field) else None
 
+    def staged(self) -> "StagedChain | None":
+        """The same for orders that the buyer confirms in steps."""
+        kind = StagedMarketChain if self.fee_bps else StagedChain
+        return self._other(kind) if getattr(self.deployment, kind.field) else None
+
+    def staged_contracts(self) -> list["StagedChain"]:
+        return [c for c in self.by_use() if isinstance(c, StagedChain)]
+
+    def by_use(self) -> list["MeteredChain"]:
+        """Every contract for orders paid by use that the deployment file names."""
+        kinds = (MeteredChain, MeteredMarketChain, StagedChain, StagedMarketChain)
+        return [self._other(kind) for kind in kinds if getattr(self.deployment, kind.field)]
+
     def metered_by(self, escrow: str) -> "MeteredChain | None":
-        for kind in (MeteredChain, MeteredMarketChain):
+        for kind in (MeteredChain, MeteredMarketChain, StagedChain, StagedMarketChain):
             if escrow == getattr(self.deployment, kind.field):
                 return self._other(kind)
         return None
@@ -394,7 +419,7 @@ class NodeMarketChain(MarketChain):
 class MeteredChain(Chain):
     """The contract for direct orders that are paid by use. No fee."""
 
-    artifact, field = "PeerComputeMetered", "metered"
+    artifact, field, version, order_type = "PeerComputeMetered", "metered", 1, MeteredOrder
 
     def __init__(self, rpc_url: str, deployment: Deployment, account=None):
         if not (address := getattr(deployment, self.field)):
@@ -408,7 +433,7 @@ class MeteredChain(Chain):
                      rules.PRICED_UNITS().call(), "0x" + bytes(rules.UNIT().call()).hex())
         except Web3Exception:
             raise ChainError("the configured contract is not one for orders paid by use") from None
-        if found != (1, self.fee_bps, self.maintenance or nobody, PRICED_UNITS, UNIT):
+        if found != (self.version, self.fee_bps, self.maintenance or nobody, PRICED_UNITS, UNIT):
             raise ChainError("the rules of the contract for orders paid by use differ from the ones known here")
         if account is not None and account.address == self.maintenance:
             raise ChainError("the maintenance address must not trade")
@@ -419,8 +444,8 @@ class MeteredChain(Chain):
     def order(self, order_id: str) -> MeteredOrder:
         raw = tuple(self.escrow.functions.getOrder(order_id).call())
         buyer, seller, amount, deliver_by, window, review_by, state, output = raw[:8]
-        return MeteredOrder(buyer, seller, amount, deliver_by, window, review_by, STATES[state], "0x" + bytes(output).hex(),
-                            self.fee_bps, *raw[12:])
+        return self.order_type(buyer, seller, amount, deliver_by, window, review_by, STATES[state], "0x" + bytes(output).hex(),
+                               self.fee_bps, *raw[12:])
 
     def deliver_use(self, order_id: str, output_digest: str, input_units: int, output_units: int) -> str:
         return self._send(self.escrow.functions.deliver(order_id, output_digest, input_units, output_units))
@@ -433,3 +458,20 @@ class MeteredMarketChain(MeteredChain):
     """The same for the market: 1% of what the seller earns goes to maintenance."""
 
     field, fee_bps = "metered_market", FEE_BPS
+
+
+class StagedChain(MeteredChain):
+    """The contract for direct orders that the buyer confirms in steps. No fee."""
+
+    artifact, field, version, order_type = "PeerComputeStaged", "staged", 2, StagedOrder
+
+    def deliver_use(self, order_id: str, output_digest: str, input_units: int, output_units: int,
+                    confirmed: SignedProgress | None = None) -> str:
+        said = confirmed and confirmed.progress
+        progress = (said.inputUnits, said.outputUnits, said.textDigest) if said else (0, 0, "0x" + 64 * "0")
+        return self._send(self.escrow.functions.deliver(order_id, output_digest, input_units, output_units, progress,
+                                                        confirmed.signature if confirmed else "0x"))
+
+
+class StagedMarketChain(StagedChain):
+    field, fee_bps = "staged_market", FEE_BPS

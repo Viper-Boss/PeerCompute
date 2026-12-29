@@ -80,6 +80,7 @@ class StreamWanted(Body):
     prompt: str = Field(min_length=1)
     max_chars: int = Field(ge=1, lt=2**32)
     max_spend: Amount
+    step: int = Field(ge=0, lt=2**32)  # of the rule the page showed: 0 for the earlier one, without confirmations
     agreed: Yes
 
 
@@ -192,13 +193,27 @@ class Hall:
 
     # -- appeals, apart from settlement -------------------------------------------------------------
     def dispute(self, order_id: str) -> dict:
-        """The public entries about one of the buyer's orders."""
-        _, service = self._record(order_id)
-        return disputes.public_view(service.chain, order_id, self.trust)
+        """The public entries about one of the buyer's orders, with a fixed price or paid by use."""
+        if self._by_use(order_id) is None:
+            self._record(order_id)
+        return disputes.public_view(self.chain, order_id, self.trust)
+
+    def _by_use(self, order_id: str):
+        try:
+            return self.streams.of(order_id)
+        except Problem:
+            return None
 
     def enter(self, order_id: str, wanted: DisputeWanted) -> dict:
+        stream, output = self._by_use(order_id), None
+        if stream is not None:
+            if wanted.with_answer:
+                if stream.end is None or stream.problems:
+                    raise Problem("no_answer", "本机没有通过校验的结果，不能附上。")
+                output = stream.text, stream.end.output_salt
+            done = disputes.submit(self.chain, self.home, wanted.entry, order_id, wanted.text, output=output)
+            return self.dispute(order_id) | {"already": done["already"]}
         purchase, service = self._record(order_id)
-        output = None
         if wanted.with_answer:
             saved = SavedAnswer.of(purchase)
             if not (saved and saved.viewable):
@@ -210,7 +225,7 @@ class Hall:
     def stream(self, wanted: StreamWanted) -> dict:
         """One question, paid by use, with the limits the page showed. The same key again finds the same order."""
         self.streams.begin(wanted.key, Wish(wanted.prompt, max_spend=int(wanted.max_spend), max_chars=wanted.max_chars,
-                                            listing=wanted.listing, billing="metered"))
+                                            listing=wanted.listing, billing="metered", step=wanted.step))
         return self.streams.progress(wanted.key)
 
     def check(self, seed: int) -> dict:

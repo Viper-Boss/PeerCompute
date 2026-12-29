@@ -16,7 +16,8 @@ from .chain import ChainError, MarketChain
 from .protocol import STATES, fee_on
 
 KEEP_MARKS = 500
-CHARGED = ("market", "metered")
+CHARGED = ("market", "metered", "staged")
+FIXED = ("market", "direct")
 
 
 @dataclass(frozen=True)
@@ -54,7 +55,8 @@ class FeeIndex:
         """All with the same events: address, contract, and how it is used. Without a fee: "direct" and "direct metered"."""
         abi, names = self.chain.escrow.abi, self.chain.deployment
         found = [(c.deployment.escrow, "market") for c in self.chain.markets()] + [(self.chain.base_escrow, "direct")]
-        found += [(a, way) for a, way in ((names.metered_market, "metered"), (names.metered, "direct metered")) if a]
+        found += [(a, way) for a, way in ((names.metered_market, "metered"), (names.metered, "direct metered"),
+                                         (names.staged_market, "staged"), (names.staged, "direct staged")) if a]
         return [(a, self.chain.w3.eth.contract(a, abi=abi), way) for a, way in found]
 
     def _read(self, first: int, last: int) -> list[Event]:
@@ -145,7 +147,7 @@ class FeeIndex:
         locked = estimate = if_rejected = direct_volume = 0
         for (contract, order_id), order in orders.items():
             amount, way = order["amount"], ways[contract]
-            charged, by_use = way in CHARGED, "metered" in way
+            charged, by_use = way in CHARGED, way not in FIXED
             count[order["state"]] = count.get(order["state"], 0) + 1
             rate = bps if charged else 0
             row = {"order": order_id, "way": way, "state": order["state"],
