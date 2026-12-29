@@ -16,7 +16,7 @@ from peercompute.config import ProviderConfig
 from peercompute.provider import admin_app
 
 UNPAID, LOCKED = (START, 0, 0), (START - PRICE, 0, PRICE)
-EXPIRED = CONFIG["offer"]["quote_ttl"] + 1
+EXPIRED = CONFIG["offer"]["quote_ttl"] + 5  # the clock of the computer may be set back a little meanwhile
 
 
 def status(world, step=""):

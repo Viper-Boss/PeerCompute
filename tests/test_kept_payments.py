@@ -27,6 +27,7 @@ def paused(pair):  # noqa: F811
 def test_the_rebuilt_account_and_the_first_one_agree(paused):
     chain, seller, _ = paused
     index = Rebuild(chain)
+    index.result()  # refuses if anything does not add up, while the view would fall back to the first account
     seen = index.view()
     assert seen["books_agree"] and (seen["booked"], seen["kept_after_failed_payments"], seen["balance"]) == ("200", "100", "100")
     orders, _ = index._replay()
@@ -34,6 +35,7 @@ def test_the_rebuilt_account_and_the_first_one_agree(paused):
     issuer(chain, "unpause")
     for account in (seller.address, None, chain.maintenance):
         settlement.collect(chain, account)
+    index.result()
     seen, fresh = index.view(), Rebuild(chain).view()
     for view in (seen, fresh, FeeIndex(chain).view()):
         assert view["books_agree"] and (view["booked"], view["kept_after_failed_payments"], view["balance"]) == ("200", "0", "200")
