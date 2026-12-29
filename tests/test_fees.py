@@ -52,12 +52,9 @@ def ended(fair):
     fair.alice.publish()
     fair.buyer.close("confirm", bought(fair))
     fair.buyer.close("reject", bought(fair))
-    entry = fair.board()[0][0]
-    offer = fair.buyer.request_offer(entry.listing.url, PRICE, entry.seller)
-    fair.chain.approve(PRICE)
-    fair.chain.fund_offer(offer)
+    never_sent = fair.buy(fair.board()[0][0])  # paid and written down; a buyer without its records may not buy again
     fair.advance(61)
-    fair.buyer.close("refund", fair.alice.service.chain.payments(0, fair.chain.height()).popitem()[0])
+    fair.buyer.close("refund", never_sent.order_id)
     fair.open = bought(fair)
     return fair
 
