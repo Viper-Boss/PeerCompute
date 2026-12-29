@@ -188,7 +188,8 @@ def test_damaged_backup_and_foreign_key_are_refused(old):
     with pytest.raises(UpgradeError, match="another key"):
         upgrade.run(w.home, w.buyer.chain, w.path)
     saved = w.home / "backups" / upgrade.journal(w.home)["backup"] / "home" / "orders.sqlite"
-    saved.write_bytes(saved.read_bytes()[:-1] + b"?")
+    data = saved.read_bytes()
+    saved.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
     with pytest.raises(UpgradeError, match="damaged"):
         upgrade.run(w.home, w.seller_chain, w.path)
     assert upgrade._format(w.home) == 0
