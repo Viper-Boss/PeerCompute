@@ -219,6 +219,8 @@ def test_gas_is_shown_apart_and_estimated_high_enough(world):
     spent = before - eth.get_balance(b.address)
     assert 0 <= spent - int(after["gas"]) <= budget.GAS["approve"] * receipt["effectiveGasPrice"] * 2, "all but the permission"
     assert int(after["cost"]) + int(after["back"]) == int(after["cap"]), "gas is no part of the price"
+    [others] = [e["transactionHash"] for e in b.chain.escrow.events.Delivered.get_logs(from_block=0)]
+    assert b.chain.gas_for(stream.order_id, others) == int(after["gas"]), "what the seller paid is not the buyer's"
 
 
 def test_nothing_is_locked_without_gas_for_the_decision(world):
