@@ -62,7 +62,7 @@ uv run python scripts/demo.py config/provider.simulated.toml
 | **去中心化市场。** 两个卖家自主挂牌，买家比价购买，合约从卖家收入中扣 1% 维护费。直接交易不收费。 | [市场指南](docs/market.zh-CN.md)<br>`uv run python scripts/market_nodes.py` |
 | **购买前先比较。** 离线网页列出评分、速度、负载和产能证据。 | [比较节点并购买](docs/compare.zh-CN.md) · [评分与性能](docs/insights.zh-CN.md) · [负载](docs/load-report.zh-CN.md) · [产能证据](docs/evidence.zh-CN.md) · [预留名额与计时](docs/reservations.zh-CN.md) · [独立计量](docs/metering.zh-CN.md)<br>`uv run peercompute market compare --demo --html demo.html` |
 | **自愿 World ID 认证。** 在合格报价中，认证过的卖家优先显示。目前仅为本地模拟，从未验证过真实身份，也不能证明硬件或模型。 | [节点与认证](docs/worldid.zh-CN.md) |
-| **浮动定价与闲时出售。** 价格跟随成交，自动议价受双方限价约束，电脑空闲时才出售。仅模拟信号。 | [定价与议价](docs/pricing-rule1.zh-CN.md) · [闲时出售](docs/idle.zh-CN.md) |
+| **浮动定价与闲时出售。** 价格跟随成交，自动议价受双方限价约束，电脑空闲时才出售。仅模拟信号。 | [定价与议价](docs/pricing-rule1.zh-CN.md) · [闲时出售](docs/idle.zh-CN.md) · [动态价格保护](docs/price-guard.zh-CN.md) |
 | **在浏览器里操作。** 买家交易大厅、卖家控制台和维护费看板，仅限本机。 | [交易大厅](docs/hall.zh-CN.md)<br>`uv run python scripts/hall_demo.py` |
 | **给出理由。** 为什么选中或排除某个卖家，原单结束后如何换卖家，评分的来源与更正。 | [选购与换卖家](docs/picking.zh-CN.md) · [评分解释与复核](docs/review.zh-CN.md) |
 | **抽检与申诉。** 模拟抽检及其误报漏报，不能证明模型。申诉演练不涉及资金。 | [模型与质量抽检](docs/sampling.zh-CN.md) · [争议与申诉](docs/disputes.zh-CN.md) · [分阶段抽检](docs/adaptive.zh-CN.md)<br>`uv run python scripts/dispute_nodes.py` |

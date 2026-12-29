@@ -169,5 +169,8 @@ function seatLines(f, alone) {
     ["可联系的机器", f.answering + " / " + f.machines + "，至少需要 " + f.needed + " 台" + (f.simulated ? "（模拟机器）" : "")],
     ...(alone ? [] : [["排队估时", wait(f.free, f.free_within_s) || "未知"], ["数据时间", moment(f.as_of) + (f.age_s == null ? "" : "，" + span(f.age_s) + "前")]])];
 }
+// Why a price that follows the market is missing, or is the seller's own number for the time being.
+const NO_MARKET = {"no orders": "近 24 小时没有可用的成交", "too few independent orders": "独立成交太少", "all within a short time": "成交集中在很短时间内",
+  "out of date": "行情已过期"};
 const brief = hex => hex.length > 14 ? hex.slice(0, 6) + "…" + hex.slice(-4) : hex;
 const LIMITS = "仅限本机模拟链和测试币。程序只核对签名、订单号、模型配置和结果摘要，不能证明卖家真的运行了该模型。卖家能看到你的问题，请勿填写隐私内容。";
