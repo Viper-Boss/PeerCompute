@@ -237,9 +237,11 @@ class Chain {
     return Array.from({ length: raw.length / 32 }, (_, i) => raw.subarray(32 * i, 32 * i + 32));
   }
   async send(to, data) {
-    const [nonce, gasPrice, gas] = await Promise.all([this.rpc("eth_getTransactionCount", this.me, "pending"), this.rpc("eth_gasPrice"),
-      this.rpc("eth_estimateGas", { from: this.me, to, data })]);
-    const raw = transaction(this.key, { nonce, gasPrice: BigInt(gasPrice) * 2n, gas: (BigInt(gas) * 13n) / 10n, to, data }, FORMAT.domain.chainId);
+    const [nonce, block, gas] = await Promise.all([this.rpc("eth_getTransactionCount", this.me, "pending"),
+      this.rpc("eth_getBlockByNumber", "latest", false), this.rpc("eth_estimateGas", { from: this.me, to, data })]);
+    // Not from `eth_gasPrice`: it follows what was paid lately, so that raising it raises the next answer as well.
+    const gasPrice = BigInt(block.baseFeePerGas) * 2n + 10n ** 9n;
+    const raw = transaction(this.key, { nonce, gasPrice, gas: (BigInt(gas) * 13n) / 10n, to, data }, FORMAT.domain.chainId);
     const id = await this.rpc("eth_sendRawTransaction", raw);
     for (let i = 0; i < 300; i++) {
       const mined = await this.rpc("eth_getTransactionReceipt", id);
