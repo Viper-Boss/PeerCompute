@@ -17,7 +17,7 @@ from typing import Annotated, Literal
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import comparison, failover, negotiation, selection
+from . import comparison, disputes, failover, negotiation, sampling, selection
 from . import review as reviewing
 from . import market as trading
 from .advice import advise
@@ -52,6 +52,17 @@ class PickWanted(Body):
 
 class ReviewWanted(Body):
     listing: str = Field(max_length=200)
+
+
+class DisputeWanted(Body):
+    entry: Literal["answer", "rejection-withdrawal"]
+    text: str = Field(min_length=1, max_length=disputes.MAX_TEXT)
+    with_answer: bool = False  # keep the received answer next to the text, to show both to a reviewer
+    agreed: Yes
+
+
+class CheckWanted(Body):
+    seed: int = Field(sampling.SEED, ge=0, lt=2**53)
 
 
 class QuoteWanted(Body):
@@ -118,6 +129,7 @@ class Hall:
         self._lock, self._order_locks = threading.Lock(), {}
         self._pool = ThreadPoolExecutor(workers, thread_name_prefix="hall")
         self._look_lock, self._seen = threading.Lock(), None
+        self._check_lock = threading.Lock()
 
     def close(self) -> None:
         self._pool.shutdown(wait=False, cancel_futures=True)
@@ -159,6 +171,28 @@ class Hall:
     def review(self, wanted: ReviewWanted) -> dict:
         """Why one listing has its score. No seller is asked."""
         return reviewing.review(self.chain, wanted.listing, trust=self.trust, evidence=self.evidence)
+
+    # -- appeals, apart from settlement -------------------------------------------------------------
+    def dispute(self, order_id: str) -> dict:
+        """The public entries about one of the buyer's orders."""
+        _, service = self._record(order_id)
+        return disputes.public_view(service.chain, order_id, self.trust)
+
+    def enter(self, order_id: str, wanted: DisputeWanted) -> dict:
+        purchase, service = self._record(order_id)
+        output = None
+        if wanted.with_answer:
+            saved = SavedAnswer.of(purchase)
+            if not (saved and saved.viewable):
+                raise Problem("no_answer", "本机没有通过校验的结果，不能附上。")
+            output = purchase.delivery.output, purchase.delivery.output_salt
+        done = disputes.submit(service.chain, self.home, wanted.entry, order_id, wanted.text, output=output)
+        return self.dispute(order_id) | {"already": done["already"]}
+
+    def check(self, seed: int) -> dict:
+        """The simulated study of spot checks. It looks at no seller, and nothing here keeps or uses the result."""
+        with self._check_lock:  # one at a time
+            return sampling.study(seed)
 
     def market(self, report: dict | None = None) -> dict:
         """Asks the listed sellers of this computer how they are. No quote, no key and no money is involved."""
@@ -463,7 +497,7 @@ class Hall:
 
 def hall_app(hall: Hall) -> FastAPI:
     app = new_app({"/": "hall.html", "/static/ui.css": "ui.css", "/static/ui.js": "ui.js", "/static/hall.js": "hall.js",
-                   "/static/fees.js": "fees.js"})
+                   "/static/fees.js": "fees.js", "/static/checks.js": "checks.js"})
 
     @app.get("/api/state")
     def state():
@@ -524,6 +558,18 @@ def hall_app(hall: Hall) -> FastAPI:
     @app.post("/api/orders/{order}/fetch")
     def fetch(order: OrderId):
         return hall.fetch(order)
+
+    @app.get("/api/orders/{order}/dispute")
+    def dispute(order: OrderId):
+        return hall.dispute(order)
+
+    @app.post("/api/orders/{order}/dispute")
+    def enter(order: OrderId, wanted: DisputeWanted):
+        return hall.enter(order, wanted)
+
+    @app.post("/api/checks")
+    def check(wanted: CheckWanted):
+        return hall.check(wanted.seed)
 
     @app.post("/api/orders/{order}/{action}")
     def act(order: OrderId, action: Literal["confirm", "reject", "refund"], wanted: ActionWanted):

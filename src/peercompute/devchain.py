@@ -75,10 +75,10 @@ def deploy(rpc_url: str, maintenance: str | None = None) -> Deployment:
     escrow = create("PeerComputeEscrow", token, MAX_ORDER)
     market = create("PeerComputeMarket", token, MAX_ORDER, maintenance)
     listings, nodes = create("PeerComputeListings"), create("PeerComputeNodes")
+    node_market = create("PeerComputeNodeMarket", token, MAX_ORDER, maintenance, nodes)
     return Deployment(
-        CHAIN_ID, escrow, token, market, listings, maintenance,
-        create("PeerComputeNodeMarket", token, MAX_ORDER, maintenance, nodes), nodes,
-        create("PeerComputeAttestations", nodes),
+        CHAIN_ID, escrow, token, market, listings, maintenance, node_market, nodes,
+        create("PeerComputeAttestations", nodes), create("PeerComputeDisputes", [escrow, market, node_market]),
     )
 
 

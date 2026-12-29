@@ -382,11 +382,12 @@ class Trust(Strict):
     environment: Environment
     verifiers: Annotated[list[Address], Field(max_length=50)] = []
     meters: Annotated[list[Address], Field(max_length=50)] = []
+    reviewers: Annotated[list[Address], Field(max_length=50)] = []  # of appeals
 
     @model_validator(mode="after")
     def _somebody(self):
-        if not self.verifiers and not self.meters:
-            raise ValueError("name at least one verifier or meter")
+        if not self.verifiers and not self.meters and not self.reviewers:
+            raise ValueError("name at least one verifier, meter or reviewer")
         return self
 
     @classmethod

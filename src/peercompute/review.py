@@ -13,7 +13,7 @@ Nothing here names a buyer, an order, a question or the wording of an objection.
 
 from collections import Counter
 
-from . import comparison, metering
+from . import comparison, disputes, metering
 from . import market as trading
 from .evidence import HOUR, WEEK, trade_signals
 from .insights import evaluate, rating
@@ -32,6 +32,18 @@ def span(n: int, steps=HOW_MANY) -> str:
 
 def _sample(trades) -> dict:
     return {"orders": span(len(trades)), "buyer_addresses": span(len({t.buyer for t in trades}), HOW_MANY_BUYERS)}
+
+
+def _disputed(chain, trades, now: int, block: int, trust) -> dict | None:
+    """What became of the rejections in the register of appeals, in numbers only. The score itself stays as it is: a
+    second count, without rejections that were taken back or that trusted reviewers contradict, stands next to it."""
+    if not chain.deployment.disputes:
+        return None
+    orders = {t.key: "0x" + t.key.rsplit("/", 1)[1] for t in trades if t.state == "Rejected"}
+    said = disputes.recount(disputes.Register(chain).cases(block), orders.values(), trust.reviewers if trust else ())
+    again = evaluate([t for t in trades if orders.get(t.key) not in said["left_out"]], (), now)["score"]
+    return {"states": said["states"], "left_out": len(said["left_out"]), "score_of_second_count": again,
+            "effect_on_score": "none", "fault": "never decided here"}
 
 
 def _objections(files, chain, seller: str, statements: dict, rejected: set, pools: set, now: int) -> list[dict]:
@@ -70,6 +82,7 @@ def review(chain, ref: str, *, trust=None, evidence=(), certified: bool | None =
     states = Counter(t.state for t in trades)
     plain, raw = (evaluate(trades, (), now, verified=v)["score"] for v in (False, certified))
     unrejected = evaluate([t for t in trades if t.state != "Rejected"], (), now)["score"]
+    disputed = _disputed(chain, trades, now, block, trust)
 
     node, pools = entry.node, set()
     if node:
@@ -120,7 +133,7 @@ def review(chain, ref: str, *, trust=None, evidence=(), certified: bool | None =
         "rejections": {
             "count": states["Rejected"], "decided_by": "the buyer alone; no proof of a fault",
             "with_objection": len({o["text_digest"] for o in objections if o["about"] == "rejection"}),
-            "score_if_not_counted": unrejected, "score_with_them": plain,
+            "score_if_not_counted": unrejected, "score_with_them": plain, "disputes": disputed,
             "events": [{"block": b, "index": i} for b, i, state in sorted(events, reverse=True) if state == "Rejected"][:6]},
         "linked_trades": {
             "status": signal["status"], "period": {"from": week, "to": week + WEEK}, **_sample(lately),

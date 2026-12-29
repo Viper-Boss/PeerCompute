@@ -16,7 +16,7 @@ import uvicorn
 from requests import RequestException
 from web3.exceptions import Web3Exception
 
-from . import comparison, devchain, failover, idle, metering, negotiation, nodes, selection, webui, worldid
+from . import comparison, devchain, disputes, failover, idle, metering, negotiation, nodes, sampling, selection, webui, worldid
 from . import review as reviewing
 from . import market as trading
 from .advice import advise, as_text, deadline_view, deadlines, moment, passed
@@ -60,6 +60,9 @@ provider = typer.Typer(no_args_is_help=True, help="Sell inference from this mach
 market = typer.Typer(no_args_is_help=True, help="Find sellers, compare, buy and check the books. " + FEE_RULE)
 verifier_cli = typer.Typer(no_args_is_help=True, help="Check operators through World ID and say so on the chain. Optional.")
 meter_cli = typer.Typer(no_args_is_help=True, help="Statements of independent meters. TEST ONLY: nothing is measured.")
+dispute_cli = typer.Typer(no_args_is_help=True, help="Appeals against rejected orders: an exercise apart from settlement."
+                          " No money moves and nobody is found at fault. Texts stay on this computer.")
+check_cli = typer.Typer(no_args_is_help=True, help="Spot checks of model behaviour. SIMULATED: no model and no seller is checked.")
 buyer = typer.Typer(no_args_is_help=True, help="Buy inference from a provider.")
 app.add_typer(dev, name="dev")
 app.add_typer(provider, name="provider")
@@ -67,6 +70,8 @@ app.add_typer(buyer, name="buyer")
 app.add_typer(market, name="market")
 app.add_typer(verifier_cli, name="verifier")
 app.add_typer(meter_cli, name="meter")
+app.add_typer(dispute_cli, name="dispute")
+app.add_typer(check_cli, name="check")
 
 Rpc = Annotated[str, typer.Option("--rpc", envvar="PEERCOMPUTE_RPC", help="Test chain RPC url.")]
 Deployed = Annotated[Path, typer.Option("--deployment", envvar="PEERCOMPUTE_DEPLOYMENT", help="Contract addresses.")]
@@ -1374,6 +1379,109 @@ def market_ledger(
     typer.echo(_plain_json(view))
     if not view["books_agree"]:
         raise typer.Exit(1)
+
+
+# -- appeals ----------------------------------------------------------------------------------------
+TextFile = Annotated[Path, typer.Option(help="Your words. They stay in your folder; only a salted digest becomes public.")]
+
+
+def _enter(kind: str, order: str, text_file: Path, rpc: str, deployment: Path, home: Path, position: int = 0, output=None) -> None:
+    if text_file.stat().st_size > 4 * disputes.MAX_TEXT + 3:
+        raise BuyerError(f"a text of at most {disputes.MAX_TEXT} characters is needed")
+    show(disputes.submit(_market(rpc, deployment, home, key=True), home, kind, order, text_file.read_text(encoding="utf-8-sig"),
+                         position, output=output))
+
+
+@dispute_cli.command("appeal")
+def dispute_appeal(order: str, text_file: TextFile, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = SELLER_HOME):
+    """As the seller: put on the chain that you disagree with a rejection. Once for each order; pays nothing back."""
+    _enter("appeal", order, text_file, rpc, deployment, home)
+
+
+@dispute_cli.command("answer")
+def dispute_answer(
+    order: str, text_file: TextFile,
+    with_answer: Annotated[bool, typer.Option(help="Keep the received answer in the same file, for a reviewer.")] = False,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME,
+):
+    """As the buyer: your side of an appeal. Voluntary; silence is not an admission."""
+    output = None
+    if with_answer:
+        saved = SavedAnswer.of(purchase := stored_purchase(home, order))
+        if not (saved and saved.viewable):
+            raise BuyerError("there is no answer here that passed the checks")
+        output = purchase.delivery.output, purchase.delivery.output_salt
+    _enter("answer", order, text_file, rpc, deployment, home, output=output)
+
+
+Position = Annotated[int, typer.Option(min=0, max=3, help="1: against the rejection; 2: for it; 3: unclear.")]
+
+
+@dispute_cli.command("review")
+def dispute_review(order: str, position: Position, text_file: TextFile, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT,
+                   home: Home = Path(".peercompute/reviewer")):
+    """As neither of the two sides: what you make of an appeal. It counts only for readers who trust your address."""
+    _enter("review", order, text_file, rpc, deployment, home, position)
+
+
+@dispute_cli.command("correct")
+def dispute_correct(order: str, position: Annotated[int, typer.Option(min=0, max=3, help="As for `review`; 0 takes it back.")],
+                    text_file: TextFile, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = Path(".peercompute/reviewer")):
+    """As a reviewer: put your review right. The earlier entry stays visible."""
+    _enter("review-correction", order, text_file, rpc, deployment, home, position)
+
+
+@dispute_cli.command("withdraw-appeal")
+def dispute_withdraw_appeal(order: str, text_file: TextFile, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = SELLER_HOME):
+    """As the seller: end your appeal. There is no second one."""
+    _enter("appeal-withdrawal", order, text_file, rpc, deployment, home)
+
+
+@dispute_cli.command("withdraw-rejection")
+def dispute_withdraw_rejection(order: str, text_file: TextFile, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME):
+    """As the buyer: say that the rejection was a mistake. The money stays split; the original entry stays, too."""
+    _enter("rejection-withdrawal", order, text_file, rpc, deployment, home)
+
+
+@dispute_cli.command("address")
+def dispute_address(home: Home = Path(".peercompute/reviewer")):
+    """This reviewer's test address, which readers have to name to trust it."""
+    typer.echo(load_or_create_key(home).address)
+
+
+@dispute_cli.command("show")
+def dispute_show(order: str, verifiers: Verifiers = None, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
+    """The public entries about an order. Needs no key. Reviews count only from `reviewers` in the file of --verifiers."""
+    show(disputes.public_view(_market(rpc, deployment), order, worldid.Trust.load(verifiers) if verifiers else None))
+
+
+@dispute_cli.command("examine")
+def dispute_examine(order: str, files: list[Path], rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
+    """Whether texts you were given are those entered on the chain, and whether the answers shown agree."""
+    show(disputes.examine(_market(rpc, deployment), order, [disputes.Statement.load(f) for f in files]))
+
+
+# -- spot checks ------------------------------------------------------------------------------------
+@check_cli.command("simulate")
+def check_simulate(
+    out: Annotated[list[Path] | None, typer.Option(help="New file for the report: .md for people, otherwise JSON. Can be repeated.")] = None,
+    seed: Annotated[int, typer.Option(min=0)] = sampling.SEED,
+    checks: Annotated[int, typer.Option(min=20, max=500, help="Checks for each scenario.")] = 200,
+    size: Annotated[int, typer.Option(min=10, max=200, help="Samples in one check.")] = 40,
+    price: Annotated[int, typer.Option(min=1, help="Assumed price of one order in base units.")] = sampling.PRICE,
+):
+    """Try spot checks on rule-based stand-ins: how often would they be wrong, and what would they cost?
+
+    Needs no chain, no key and no seller. No model runs, and no result proves which model a seller runs."""
+    for path in out or ():
+        if path.exists():
+            raise BuyerError(f"{path} exists already")
+    report = sampling.study(seed, checks, size, price)
+    for path in out or ():
+        sampling.save(report, path)
+    if not out:
+        typer.echo(sampling.markdown(report))
+    typer.echo(sampling.SIMULATED, err=True)
 
 
 def main() -> None:

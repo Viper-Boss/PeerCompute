@@ -67,6 +67,7 @@ The commands work like the first trade: a temporary test chain, disposable accou
 | **Prices and idle hours.** Prices that follow finished orders, automatic agreement within both limits, and selling while the computer is idle. Simulated signals only. | [Pricing](docs/pricing-rule1.zh-CN.md) · [idle hours](docs/idle.zh-CN.md) |
 | **In the browser.** A trading hall for buyers, a console for sellers and an account of the maintenance fee, in Chinese and on this computer only. | [Trading hall](docs/hall.zh-CN.md)<br>`uv run python scripts/hall_demo.py` |
 | **Reasons.** Why an offer was chosen or left out, how to change sellers after an order ended, and where a score comes from and how it is corrected. | [Choosing and changing](docs/picking.zh-CN.md) · [scores](docs/review.zh-CN.md) |
+| **Spot checks and appeals.** Simulated checks with their error rates, which prove no model, and appeals that move no money. | [Spot checks](docs/sampling.zh-CN.md) · [disputes](docs/disputes.zh-CN.md)<br>`uv run python scripts/dispute_nodes.py` |
 
 **A listing is only a claim.** The experimental score uses seller history, and one seller can operate several addresses. **Market prices can be manipulated** by invented accounts that trade among themselves, so set a floor, a cap and a spending limit.
 

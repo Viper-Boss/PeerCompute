@@ -180,4 +180,30 @@ function showListings(o) {
   const row = el("div", "row", null, box), name = field(row, "新挂牌名称（小写字母、数字、连字符）", "", "例如 chat");
   button(row, "挂牌 24 小时", "do", () => { if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(name.value)) throw new Error("名称格式不对。"); return renew(name.value); });
 }
-refresh(true).catch(e => toast(e.message, true));
+async function loadCases() {
+  const found = await api("cases"), root = $("cases");
+  root.replaceChildren();
+  const box = el("div", "panel stack", null, root), top = el("div", "row spread", null, box);
+  el("h2", "", "被拒收的订单与申诉（演练）", top);
+  button(top, "刷新", "plain", loadCases);
+  if (!found.orders) { note(box, "这条测试链没有争议登记合约，不能登记申诉。"); return; }
+  note(box, "申诉只公开订单号和摘要，正文留在本机。它不会改变已分配的款项，也不会直接改变评分。");
+  if (!found.orders.length) { note(box, "没有被拒收的订单。"); return; }
+  const enter = async (o, entry, words) => {
+    const said = await ask({...words, lines: [["订单号", brief(o.order)], ["金额", usd(o.amount)], ["款项", "不变"]]});
+    if (!said) return;
+    const done = await send("appeal", {order: o.order, entry, text: said.text, with_answer: said.extra, agreed: true});
+    await loadCases();
+    toast(done.already ? "之前已经登记过，没有重复登记。" : "已登记。正文只保存在本机。");
+  };
+  table(box, [{name: "订单"}, {name: "金额", right: true}, {name: "状态"}, {name: "登记"}, {name: "操作"}], found.orders.map(o => {
+    const row = el("span", "row"), has = kind => o.entries.some(e => e.entry === kind);
+    if (o.status === "no appeal") button(row, "申诉", "plain", () => enter(o, "appeal", {title: "对拒收提出申诉", write: "申诉理由（只留在本机）", yes: "登记申诉", agree: "公开这次申诉的摘要。",
+      extra: "把交付的结果一起存进本机文件，便于以后交给复核方", warn: "每单只能申诉一次。申诉不会退回款项，也不判定谁有错。"}));
+    else if (has("appeal") && !has("appeal-withdrawal")) button(row, "撤回申诉", "danger", () => enter(o, "appeal-withdrawal", {title: "撤回申诉", write: "撤回原因（只留在本机）", yes: "确认撤回", danger: true,
+      agree: "撤回后不能再次申诉。"}));
+    return [brief(o.order), money(o.amount), pill(...STATUS[o.status]), o.entries.map(e => ENTRIES[e.entry]).join("、") || "—", row];
+  }));
+  if (found.total > found.orders.length) el("p", "dim small", "只显示最近 " + found.orders.length + " 单，共 " + found.total + " 单。", box);
+}
+refresh(true).then(loadCases).catch(e => toast(e.message, true));

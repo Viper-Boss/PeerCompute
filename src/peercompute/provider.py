@@ -868,10 +868,15 @@ def admin_app(service: ProviderService, token: str, owner=None) -> FastAPI:
         return {"paused": service.paused}
 
     if owner is not None:
-        from .owner import Agreed, IdleWanted, Listed, Named, PriceWanted
+        from .owner import Agreed, AppealWanted, IdleWanted, Listed, Named, PriceWanted
 
         guarded = {"dependencies": [Depends(authorize)]}
         app.add_api_route("/owner", owner.view, methods=["GET"], **guarded)
+        app.add_api_route("/owner/cases", owner.cases, methods=["GET"], **guarded)
+
+        @app.post("/owner/appeal", **guarded)
+        def appeal(wanted: AppealWanted):
+            return owner.appeal(wanted)
 
         @app.post("/owner/price", **guarded)
         def price(wanted: PriceWanted):

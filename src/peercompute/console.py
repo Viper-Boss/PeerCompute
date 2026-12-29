@@ -15,7 +15,7 @@ from .webui import REFUSALS, Problem, new_app
 POSTS = {
     "pause": "/pause", "resume": "/resume", "price": "/owner/price", "idle": "/owner/idle",
     "idle-allow": "/owner/idle/allow", "idle-revoke": "/owner/idle/revoke", "publish": "/owner/publish",
-    "withdraw": "/owner/withdraw",
+    "withdraw": "/owner/withdraw", "appeal": "/owner/appeal",
 }
 
 
@@ -58,6 +58,10 @@ def console_app(console: Console) -> FastAPI:
     @app.get("/api/state")
     def state():
         return console.state()
+
+    @app.get("/api/cases")
+    def cases():
+        return console.call("GET", "/owner/cases")
 
     def forward(name: str, path: str) -> None:
         @app.post(f"/api/{name}")

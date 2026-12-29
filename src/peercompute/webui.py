@@ -22,6 +22,7 @@ from pydantic import AfterValidator, Field
 
 from .buyer import BuyerError, ProviderRefused, UnusableRecord
 from .chain import UNREACHABLE, ChainError
+from .disputes import DisputeError
 from .failover import Blocked
 from .local import LockedError
 from .protocol import ProtocolError
@@ -70,6 +71,16 @@ REFUSALS = {
     "idle_off": "闲时出售没有开启。", "still_paused": "暂时无法核对测试链上的订单，仍保持暂停。请稍后再试。",
     "needs_market": "这项功能需要用 --market 启动卖家程序。", "not_listed": "没有这个名称的有效挂牌。",
 }
+# About appeals, see disputes.py. None of these touches the money.
+DISPUTES = {
+    "no_register": "这条测试链没有争议登记合约，不能登记申诉。原有订单不受影响。", "bad_file": "本机的争议正文文件已损坏，程序没有改动它。",
+    "no_order": "测试链上找不到这一单。", "bad_text": "请填写 1 到 4000 字的说明。", "bad_position": "没有这种复核意见。",
+    "already_entered": "这一单已经登记过，原记录保持不变，不能改写。", "in_progress": "上一次登记可能还在处理，请稍后刷新查看。",
+    "not_rejected": "只有已拒收的订单才能登记争议。", "not_allowed": "你不是这一单的当事方，或不能做这项登记。",
+    "no_appeal": "卖家还没有对这次拒收提出申诉。", "no_review": "你没有可以更正的复核。", "no_change": "你的复核意见没有变化。",
+    "case_closed": "这个争议已经结束，不再接受登记。", "too_late": "已超过登记期限。",
+}
+REFUSALS |= {"dispute_" + code: words for code, words in DISPUTES.items()}
 # Words of this program itself, looked for in this order.
 PHRASES = (
     ("is above the limit", "over_budget", "价格超过你的预算，没有付款。"),
@@ -116,6 +127,8 @@ def explain(error: BaseException) -> Problem:
     if isinstance(error, ProviderRefused):
         return Problem(error.code if error.code in REFUSALS else "refused",
                        REFUSALS.get(error.code, "卖家拒绝了这次请求。"), 409, error.retry_after)
+    if isinstance(error, DisputeError):
+        return Problem("dispute_" + error.code, DISPUTES[error.code])
     if isinstance(error, Blocked):
         return Problem(error.code, BLOCKED[error.code], retry_after=error.wait)
     if isinstance(error, UnusableRecord):
