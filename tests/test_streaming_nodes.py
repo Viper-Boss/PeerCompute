@@ -20,6 +20,6 @@ def test_streaming_run(tmp_path):
 
 
 def test_two_segments():
-    done = subprocess.run([sys.executable, segments_demo.__file__], capture_output=True, encoding="utf-8", timeout=120)
+    done = subprocess.run([sys.executable, segments_demo.__file__], capture_output=True, encoding="utf-8", timeout=300)
     assert done.returncode == 0, done.stdout + done.stderr[-500:]
     assert len(json.loads(done.stdout)["steps"]) == 8

@@ -80,11 +80,13 @@ class _Broken(httpx.SyncByteStream):
         self.inner, self.left = inner, left
 
     def __iter__(self):
-        for chunk in self.inner:
-            if self.left <= 0:
-                raise httpx.ReadError("cut off")
+        chunks = iter(self.inner)
+        while self.left > 0:  # does not wait for the seller to say more
             self.left -= 1
+            if (chunk := next(chunks, None)) is None:
+                return
             yield chunk
+        raise httpx.ReadError("cut off")
 
     def close(self):
         self.inner.close()
