@@ -1,0 +1,1814 @@
+{
+  "version": 1,
+  "simulated": true,
+  "notice": "SIMULATED: rule-based stand-ins answered; no model ran and no seller was checked",
+  "seed": 20261231,
+  "checks": 1000,
+  "plan": {
+    "aims": {
+      "false_alarms": 0.05,
+      "misses": 0.1,
+      "smallest_loss": 0.05
+    },
+    "stage": 40,
+    "stages": 6,
+    "most": 240,
+    "enough": 0.9,
+    "worse_by_chance": {
+      "count": 481,
+      "of": 24000,
+      "rate": 0.02,
+      "interval_95": [
+        0.0183,
+        0.0219
+      ]
+    },
+    "chance_used": 0.02189,
+    "ends_early_from": {
+      "different": 18.0,
+      "similar": 0.1053
+    },
+    "last_look_from": 0.837,
+    "fixed_from": {
+      "40": 4,
+      "122": 7,
+      "240": 10
+    },
+    "rule_of_40": {
+      "agree": 0.9,
+      "correct": 0.775
+    },
+    "calculated": {
+      "false_alarms": 0.0375,
+      "misses": 0.0465,
+      "mean_if_nothing_is_lost": 121.4,
+      "mean_with_the_smallest_loss": 114.6
+    },
+    "fixed_on": "calibration samples of the matching stand-in only",
+    "digest": "0x2fa56b162b606a745f550c2de060a9f969b78e62e1b43c0a2b9f19da25a67e6b"
+  },
+  "samples": {
+    "calibration": 24000,
+    "blind": 240000,
+    "in_both": 0,
+    "calibration_digest": "0x164463dfeaed78b8b242436bfb6c7097f2819306c85020ac681eb242ebaaebdb",
+    "blind_digest": "0xe24b26ea35f64ae411f9707818aff033160f3c06d74c9db260807e7444bba33b"
+  },
+  "sizes": {
+    "rule of 40": 40,
+    "fixed 40": 40,
+    "fixed mean": 122,
+    "fixed most": 240,
+    "staged": "40-240"
+  },
+  "cost": {
+    "assumed_price": "250000",
+    "limit": "60000000",
+    "short_budget": "15000000",
+    "really_paid": "0"
+  },
+  "blind": {
+    "match": {
+      "rule of 40": {
+        "false_alarms": {
+          "count": 37,
+          "of": 1000,
+          "rate": 0.037,
+          "interval_95": [
+            0.027,
+            0.0506
+          ]
+        },
+        "misses": null,
+        "uncertain": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "found": null,
+        "cleared": {
+          "count": 963,
+          "of": 1000,
+          "rate": 0.963,
+          "interval_95": [
+            0.9494,
+            0.973
+          ]
+        },
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 0
+        },
+        "strength": {
+          "strong": 0,
+          "limited": 1000,
+          "none": 0
+        },
+        "samples": {
+          "mean": 40.0,
+          "p50": 40,
+          "p90": 40,
+          "p95": 40,
+          "most": 40
+        },
+        "cost": {
+          "mean": "10000000",
+          "p95": "10000000",
+          "most": "10000000",
+          "reference_runs_mean": 40.0
+        }
+      },
+      "fixed 40": {
+        "false_alarms": {
+          "count": 7,
+          "of": 1000,
+          "rate": 0.007,
+          "interval_95": [
+            0.0034,
+            0.0144
+          ]
+        },
+        "misses": null,
+        "uncertain": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "found": null,
+        "cleared": {
+          "count": 993,
+          "of": 1000,
+          "rate": 0.993,
+          "interval_95": [
+            0.9856,
+            0.9966
+          ]
+        },
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 0
+        },
+        "strength": {
+          "strong": 0,
+          "limited": 1000,
+          "none": 0
+        },
+        "samples": {
+          "mean": 40.0,
+          "p50": 40,
+          "p90": 40,
+          "p95": 40,
+          "most": 40
+        },
+        "cost": {
+          "mean": "10000000",
+          "p95": "10000000",
+          "most": "10000000",
+          "reference_runs_mean": 40.0
+        }
+      },
+      "fixed mean": {
+        "false_alarms": {
+          "count": 14,
+          "of": 1000,
+          "rate": 0.014,
+          "interval_95": [
+            0.0084,
+            0.0234
+          ]
+        },
+        "misses": null,
+        "uncertain": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "found": null,
+        "cleared": {
+          "count": 986,
+          "of": 1000,
+          "rate": 0.986,
+          "interval_95": [
+            0.9766,
+            0.9916
+          ]
+        },
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 0
+        },
+        "strength": {
+          "strong": 0,
+          "limited": 1000,
+          "none": 0
+        },
+        "samples": {
+          "mean": 122.0,
+          "p50": 122,
+          "p90": 122,
+          "p95": 122,
+          "most": 122
+        },
+        "cost": {
+          "mean": "30500000",
+          "p95": "30500000",
+          "most": "30500000",
+          "reference_runs_mean": 122.0
+        }
+      },
+      "fixed most": {
+        "false_alarms": {
+          "count": 24,
+          "of": 1000,
+          "rate": 0.024,
+          "interval_95": [
+            0.0162,
+            0.0355
+          ]
+        },
+        "misses": null,
+        "uncertain": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "found": null,
+        "cleared": {
+          "count": 976,
+          "of": 1000,
+          "rate": 0.976,
+          "interval_95": [
+            0.9645,
+            0.9838
+          ]
+        },
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 0
+        },
+        "strength": {
+          "strong": 0,
+          "limited": 1000,
+          "none": 0
+        },
+        "samples": {
+          "mean": 240.0,
+          "p50": 240,
+          "p90": 240,
+          "p95": 240,
+          "most": 240
+        },
+        "cost": {
+          "mean": "60000000",
+          "p95": "60000000",
+          "most": "60000000",
+          "reference_runs_mean": 240.0
+        }
+      },
+      "staged": {
+        "false_alarms": {
+          "count": 26,
+          "of": 1000,
+          "rate": 0.026,
+          "interval_95": [
+            0.0178,
+            0.0378
+          ]
+        },
+        "misses": null,
+        "uncertain": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "found": null,
+        "cleared": {
+          "count": 974,
+          "of": 1000,
+          "rate": 0.974,
+          "interval_95": [
+            0.9622,
+            0.9822
+          ]
+        },
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 0
+        },
+        "strength": {
+          "strong": 975,
+          "limited": 25,
+          "none": 0
+        },
+        "samples": {
+          "mean": 112.4,
+          "p50": 80,
+          "p90": 200,
+          "p95": 240,
+          "most": 240
+        },
+        "cost": {
+          "mean": "28090000",
+          "p95": "60000000",
+          "most": "60000000",
+          "reference_runs_mean": 112.4
+        }
+      }
+    },
+    "slightly degraded": {
+      "rule of 40": {
+        "false_alarms": null,
+        "misses": {
+          "count": 705,
+          "of": 1000,
+          "rate": 0.705,
+          "interval_95": [
+            0.676,
+            0.7324
+          ]
+        },
+        "uncertain": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "found": {
+          "count": 295,
+          "of": 1000,
+          "rate": 0.295,
+          "interval_95": [
+            0.2676,
+            0.324
+          ]
+        },
+        "cleared": null,
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 0
+        },
+        "strength": {
+          "strong": 0,
+          "limited": 1000,
+          "none": 0
+        },
+        "samples": {
+          "mean": 40.0,
+          "p50": 40,
+          "p90": 40,
+          "p95": 40,
+          "most": 40
+        },
+        "cost": {
+          "mean": "10000000",
+          "p95": "10000000",
+          "most": "10000000",
+          "reference_runs_mean": 40.0
+        }
+      },
+      "fixed 40": {
+        "false_alarms": null,
+        "misses": {
+          "count": 738,
+          "of": 1000,
+          "rate": 0.738,
+          "interval_95": [
+            0.7099,
+            0.7643
+          ]
+        },
+        "uncertain": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "found": {
+          "count": 262,
+          "of": 1000,
+          "rate": 0.262,
+          "interval_95": [
+            0.2357,
+            0.2901
+          ]
+        },
+        "cleared": null,
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 0
+        },
+        "strength": {
+          "strong": 0,
+          "limited": 1000,
+          "none": 0
+        },
+        "samples": {
+          "mean": 40.0,
+          "p50": 40,
+          "p90": 40,
+          "p95": 40,
+          "most": 40
+        },
+        "cost": {
+          "mean": "10000000",
+          "p95": "10000000",
+          "most": "10000000",
+          "reference_runs_mean": 40.0
+        }
+      },
+      "fixed mean": {
+        "false_alarms": null,
+        "misses": {
+          "count": 286,
+          "of": 1000,
+          "rate": 0.286,
+          "interval_95": [
+            0.2589,
+            0.3148
+          ]
+        },
+        "uncertain": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "found": {
+          "count": 714,
+          "of": 1000,
+          "rate": 0.714,
+          "interval_95": [
+            0.6852,
+            0.7411
+          ]
+        },
+        "cleared": null,
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 0
+        },
+        "strength": {
+          "strong": 0,
+          "limited": 1000,
+          "none": 0
+        },
+        "samples": {
+          "mean": 122.0,
+          "p50": 122,
+          "p90": 122,
+          "p95": 122,
+          "most": 122
+        },
+        "cost": {
+          "mean": "30500000",
+          "p95": "30500000",
+          "most": "30500000",
+          "reference_runs_mean": 122.0
+        }
+      },
+      "fixed most": {
+        "false_alarms": null,
+        "misses": {
+          "count": 43,
+          "of": 1000,
+          "rate": 0.043,
+          "interval_95": [
+            0.0321,
+            0.0574
+          ]
+        },
+        "uncertain": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "found": {
+          "count": 957,
+          "of": 1000,
+          "rate": 0.957,
+          "interval_95": [
+            0.9426,
+            0.9679
+          ]
+        },
+        "cleared": null,
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 0
+        },
+        "strength": {
+          "strong": 0,
+          "limited": 1000,
+          "none": 0
+        },
+        "samples": {
+          "mean": 240.0,
+          "p50": 240,
+          "p90": 240,
+          "p95": 240,
+          "most": 240
+        },
+        "cost": {
+          "mean": "60000000",
+          "p95": "60000000",
+          "most": "60000000",
+          "reference_runs_mean": 240.0
+        }
+      },
+      "staged": {
+        "false_alarms": null,
+        "misses": {
+          "count": 83,
+          "of": 1000,
+          "rate": 0.083,
+          "interval_95": [
+            0.0675,
+            0.1017
+          ]
+        },
+        "uncertain": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "found": {
+          "count": 917,
+          "of": 1000,
+          "rate": 0.917,
+          "interval_95": [
+            0.8983,
+            0.9325
+          ]
+        },
+        "cleared": null,
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 0
+        },
+        "strength": {
+          "strong": 906,
+          "limited": 94,
+          "none": 0
+        },
+        "samples": {
+          "mean": 125.8,
+          "p50": 120,
+          "p90": 240,
+          "p95": 240,
+          "most": 240
+        },
+        "cost": {
+          "mean": "31460000",
+          "p95": "60000000",
+          "most": "60000000",
+          "reference_runs_mean": 125.8
+        }
+      }
+    },
+    "close substitute": {
+      "rule of 40": {
+        "false_alarms": null,
+        "misses": {
+          "count": 15,
+          "of": 1000,
+          "rate": 0.015,
+          "interval_95": [
+            0.0091,
+            0.0246
+          ]
+        },
+        "uncertain": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "found": {
+          "count": 985,
+          "of": 1000,
+          "rate": 0.985,
+          "interval_95": [
+            0.9754,
+            0.9909
+          ]
+        },
+        "cleared": null,
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 0
+        },
+        "strength": {
+          "strong": 0,
+          "limited": 1000,
+          "none": 0
+        },
+        "samples": {
+          "mean": 40.0,
+          "p50": 40,
+          "p90": 40,
+          "p95": 40,
+          "most": 40
+        },
+        "cost": {
+          "mean": "10000000",
+          "p95": "10000000",
+          "most": "10000000",
+          "reference_runs_mean": 40.0
+        }
+      },
+      "fixed 40": {
+        "false_alarms": null,
+        "misses": {
+          "count": 249,
+          "of": 1000,
+          "rate": 0.249,
+          "interval_95": [
+            0.2232,
+            0.2767
+          ]
+        },
+        "uncertain": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "found": {
+          "count": 751,
+          "of": 1000,
+          "rate": 0.751,
+          "interval_95": [
+            0.7233,
+            0.7768
+          ]
+        },
+        "cleared": null,
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 0
+        },
+        "strength": {
+          "strong": 0,
+          "limited": 1000,
+          "none": 0
+        },
+        "samples": {
+          "mean": 40.0,
+          "p50": 40,
+          "p90": 40,
+          "p95": 40,
+          "most": 40
+        },
+        "cost": {
+          "mean": "10000000",
+          "p95": "10000000",
+          "most": "10000000",
+          "reference_runs_mean": 40.0
+        }
+      },
+      "fixed mean": {
+        "false_alarms": null,
+        "misses": {
+          "count": 5,
+          "of": 1000,
+          "rate": 0.005,
+          "interval_95": [
+            0.0021,
+            0.0117
+          ]
+        },
+        "uncertain": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "found": {
+          "count": 995,
+          "of": 1000,
+          "rate": 0.995,
+          "interval_95": [
+            0.9883,
+            0.9979
+          ]
+        },
+        "cleared": null,
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 0
+        },
+        "strength": {
+          "strong": 0,
+          "limited": 1000,
+          "none": 0
+        },
+        "samples": {
+          "mean": 122.0,
+          "p50": 122,
+          "p90": 122,
+          "p95": 122,
+          "most": 122
+        },
+        "cost": {
+          "mean": "30500000",
+          "p95": "30500000",
+          "most": "30500000",
+          "reference_runs_mean": 122.0
+        }
+      },
+      "fixed most": {
+        "false_alarms": null,
+        "misses": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "uncertain": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "found": {
+          "count": 1000,
+          "of": 1000,
+          "rate": 1.0,
+          "interval_95": [
+            0.9962,
+            1.0
+          ]
+        },
+        "cleared": null,
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 0
+        },
+        "strength": {
+          "strong": 0,
+          "limited": 1000,
+          "none": 0
+        },
+        "samples": {
+          "mean": 240.0,
+          "p50": 240,
+          "p90": 240,
+          "p95": 240,
+          "most": 240
+        },
+        "cost": {
+          "mean": "60000000",
+          "p95": "60000000",
+          "most": "60000000",
+          "reference_runs_mean": 240.0
+        }
+      },
+      "staged": {
+        "false_alarms": null,
+        "misses": {
+          "count": 1,
+          "of": 1000,
+          "rate": 0.001,
+          "interval_95": [
+            0.0002,
+            0.0056
+          ]
+        },
+        "uncertain": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "found": {
+          "count": 999,
+          "of": 1000,
+          "rate": 0.999,
+          "interval_95": [
+            0.9944,
+            0.9998
+          ]
+        },
+        "cleared": null,
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 0
+        },
+        "strength": {
+          "strong": 1000,
+          "limited": 0,
+          "none": 0
+        },
+        "samples": {
+          "mean": 61.0,
+          "p50": 40,
+          "p90": 80,
+          "p95": 120,
+          "most": 200
+        },
+        "cost": {
+          "mean": "15240000",
+          "p95": "30000000",
+          "most": "50000000",
+          "reference_runs_mean": 61.0
+        }
+      }
+    },
+    "missing": {
+      "rule of 40": {
+        "false_alarms": {
+          "count": 1,
+          "of": 1000,
+          "rate": 0.001,
+          "interval_95": [
+            0.0002,
+            0.0056
+          ]
+        },
+        "misses": null,
+        "uncertain": {
+          "count": 987,
+          "of": 1000,
+          "rate": 0.987,
+          "interval_95": [
+            0.9779,
+            0.9924
+          ]
+        },
+        "found": null,
+        "cleared": {
+          "count": 12,
+          "of": 1000,
+          "rate": 0.012,
+          "interval_95": [
+            0.0069,
+            0.0209
+          ]
+        },
+        "why_uncertain": {
+          "missing answers": 987,
+          "budget": 0
+        },
+        "strength": {
+          "strong": 0,
+          "limited": 13,
+          "none": 987
+        },
+        "samples": {
+          "mean": 40.0,
+          "p50": 40,
+          "p90": 40,
+          "p95": 40,
+          "most": 40
+        },
+        "cost": {
+          "mean": "7476000",
+          "p95": "8500000",
+          "most": "9250000",
+          "reference_runs_mean": 40.0
+        }
+      },
+      "fixed 40": {
+        "false_alarms": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "misses": null,
+        "uncertain": {
+          "count": 987,
+          "of": 1000,
+          "rate": 0.987,
+          "interval_95": [
+            0.9779,
+            0.9924
+          ]
+        },
+        "found": null,
+        "cleared": {
+          "count": 13,
+          "of": 1000,
+          "rate": 0.013,
+          "interval_95": [
+            0.0076,
+            0.0221
+          ]
+        },
+        "why_uncertain": {
+          "missing answers": 987,
+          "budget": 0
+        },
+        "strength": {
+          "strong": 0,
+          "limited": 13,
+          "none": 987
+        },
+        "samples": {
+          "mean": 40.0,
+          "p50": 40,
+          "p90": 40,
+          "p95": 40,
+          "most": 40
+        },
+        "cost": {
+          "mean": "7476000",
+          "p95": "8500000",
+          "most": "9250000",
+          "reference_runs_mean": 40.0
+        }
+      },
+      "fixed mean": {
+        "false_alarms": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "misses": null,
+        "uncertain": {
+          "count": 1000,
+          "of": 1000,
+          "rate": 1.0,
+          "interval_95": [
+            0.9962,
+            1.0
+          ]
+        },
+        "found": null,
+        "cleared": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "why_uncertain": {
+          "missing answers": 1000,
+          "budget": 0
+        },
+        "strength": {
+          "strong": 0,
+          "limited": 0,
+          "none": 1000
+        },
+        "samples": {
+          "mean": 122.0,
+          "p50": 122,
+          "p90": 122,
+          "p95": 122,
+          "most": 122
+        },
+        "cost": {
+          "mean": "22851750",
+          "p95": "24750000",
+          "most": "26500000",
+          "reference_runs_mean": 122.0
+        }
+      },
+      "fixed most": {
+        "false_alarms": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "misses": null,
+        "uncertain": {
+          "count": 1000,
+          "of": 1000,
+          "rate": 1.0,
+          "interval_95": [
+            0.9962,
+            1.0
+          ]
+        },
+        "found": null,
+        "cleared": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "why_uncertain": {
+          "missing answers": 1000,
+          "budget": 0
+        },
+        "strength": {
+          "strong": 0,
+          "limited": 0,
+          "none": 1000
+        },
+        "samples": {
+          "mean": 240.0,
+          "p50": 240,
+          "p90": 240,
+          "p95": 240,
+          "most": 240
+        },
+        "cost": {
+          "mean": "44953000",
+          "p95": "47500000",
+          "most": "50000000",
+          "reference_runs_mean": 240.0
+        }
+      },
+      "staged": {
+        "false_alarms": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "misses": null,
+        "uncertain": {
+          "count": 999,
+          "of": 1000,
+          "rate": 0.999,
+          "interval_95": [
+            0.9944,
+            0.9998
+          ]
+        },
+        "found": null,
+        "cleared": {
+          "count": 1,
+          "of": 1000,
+          "rate": 0.001,
+          "interval_95": [
+            0.0002,
+            0.0056
+          ]
+        },
+        "why_uncertain": {
+          "missing answers": 999,
+          "budget": 0
+        },
+        "strength": {
+          "strong": 1,
+          "limited": 0,
+          "none": 999
+        },
+        "samples": {
+          "mean": 40.5,
+          "p50": 40,
+          "p90": 40,
+          "p95": 40,
+          "most": 80
+        },
+        "cost": {
+          "mean": "7570500",
+          "p95": "8500000",
+          "most": "18000000",
+          "reference_runs_mean": 40.5
+        }
+      }
+    },
+    "short budget, match": {
+      "rule of 40": {
+        "false_alarms": {
+          "count": 37,
+          "of": 1000,
+          "rate": 0.037,
+          "interval_95": [
+            0.027,
+            0.0506
+          ]
+        },
+        "misses": null,
+        "uncertain": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "found": null,
+        "cleared": {
+          "count": 963,
+          "of": 1000,
+          "rate": 0.963,
+          "interval_95": [
+            0.9494,
+            0.973
+          ]
+        },
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 0
+        },
+        "strength": {
+          "strong": 0,
+          "limited": 1000,
+          "none": 0
+        },
+        "samples": {
+          "mean": 40.0,
+          "p50": 40,
+          "p90": 40,
+          "p95": 40,
+          "most": 40
+        },
+        "cost": {
+          "mean": "10000000",
+          "p95": "10000000",
+          "most": "10000000",
+          "reference_runs_mean": 40.0
+        }
+      },
+      "fixed 40": {
+        "false_alarms": {
+          "count": 7,
+          "of": 1000,
+          "rate": 0.007,
+          "interval_95": [
+            0.0034,
+            0.0144
+          ]
+        },
+        "misses": null,
+        "uncertain": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "found": null,
+        "cleared": {
+          "count": 993,
+          "of": 1000,
+          "rate": 0.993,
+          "interval_95": [
+            0.9856,
+            0.9966
+          ]
+        },
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 0
+        },
+        "strength": {
+          "strong": 0,
+          "limited": 1000,
+          "none": 0
+        },
+        "samples": {
+          "mean": 40.0,
+          "p50": 40,
+          "p90": 40,
+          "p95": 40,
+          "most": 40
+        },
+        "cost": {
+          "mean": "10000000",
+          "p95": "10000000",
+          "most": "10000000",
+          "reference_runs_mean": 40.0
+        }
+      },
+      "fixed mean": {
+        "false_alarms": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "misses": null,
+        "uncertain": {
+          "count": 1000,
+          "of": 1000,
+          "rate": 1.0,
+          "interval_95": [
+            0.9962,
+            1.0
+          ]
+        },
+        "found": null,
+        "cleared": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 1000
+        },
+        "strength": {
+          "strong": 0,
+          "limited": 0,
+          "none": 1000
+        },
+        "samples": {
+          "mean": 0.0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "most": 0
+        },
+        "cost": {
+          "mean": "0",
+          "p95": "0",
+          "most": "0",
+          "reference_runs_mean": 0.0
+        }
+      },
+      "fixed most": {
+        "false_alarms": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "misses": null,
+        "uncertain": {
+          "count": 1000,
+          "of": 1000,
+          "rate": 1.0,
+          "interval_95": [
+            0.9962,
+            1.0
+          ]
+        },
+        "found": null,
+        "cleared": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 1000
+        },
+        "strength": {
+          "strong": 0,
+          "limited": 0,
+          "none": 1000
+        },
+        "samples": {
+          "mean": 0.0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "most": 0
+        },
+        "cost": {
+          "mean": "0",
+          "p95": "0",
+          "most": "0",
+          "reference_runs_mean": 0.0
+        }
+      },
+      "staged": {
+        "false_alarms": {
+          "count": 4,
+          "of": 1000,
+          "rate": 0.004,
+          "interval_95": [
+            0.0016,
+            0.0102
+          ]
+        },
+        "misses": null,
+        "uncertain": {
+          "count": 996,
+          "of": 1000,
+          "rate": 0.996,
+          "interval_95": [
+            0.9898,
+            0.9984
+          ]
+        },
+        "found": null,
+        "cleared": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 996
+        },
+        "strength": {
+          "strong": 4,
+          "limited": 0,
+          "none": 996
+        },
+        "samples": {
+          "mean": 40.0,
+          "p50": 40,
+          "p90": 40,
+          "p95": 40,
+          "most": 40
+        },
+        "cost": {
+          "mean": "10000000",
+          "p95": "10000000",
+          "most": "10000000",
+          "reference_runs_mean": 40.0
+        }
+      }
+    },
+    "short budget, slightly degraded": {
+      "rule of 40": {
+        "false_alarms": null,
+        "misses": {
+          "count": 705,
+          "of": 1000,
+          "rate": 0.705,
+          "interval_95": [
+            0.676,
+            0.7324
+          ]
+        },
+        "uncertain": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "found": {
+          "count": 295,
+          "of": 1000,
+          "rate": 0.295,
+          "interval_95": [
+            0.2676,
+            0.324
+          ]
+        },
+        "cleared": null,
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 0
+        },
+        "strength": {
+          "strong": 0,
+          "limited": 1000,
+          "none": 0
+        },
+        "samples": {
+          "mean": 40.0,
+          "p50": 40,
+          "p90": 40,
+          "p95": 40,
+          "most": 40
+        },
+        "cost": {
+          "mean": "10000000",
+          "p95": "10000000",
+          "most": "10000000",
+          "reference_runs_mean": 40.0
+        }
+      },
+      "fixed 40": {
+        "false_alarms": null,
+        "misses": {
+          "count": 738,
+          "of": 1000,
+          "rate": 0.738,
+          "interval_95": [
+            0.7099,
+            0.7643
+          ]
+        },
+        "uncertain": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "found": {
+          "count": 262,
+          "of": 1000,
+          "rate": 0.262,
+          "interval_95": [
+            0.2357,
+            0.2901
+          ]
+        },
+        "cleared": null,
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 0
+        },
+        "strength": {
+          "strong": 0,
+          "limited": 1000,
+          "none": 0
+        },
+        "samples": {
+          "mean": 40.0,
+          "p50": 40,
+          "p90": 40,
+          "p95": 40,
+          "most": 40
+        },
+        "cost": {
+          "mean": "10000000",
+          "p95": "10000000",
+          "most": "10000000",
+          "reference_runs_mean": 40.0
+        }
+      },
+      "fixed mean": {
+        "false_alarms": null,
+        "misses": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "uncertain": {
+          "count": 1000,
+          "of": 1000,
+          "rate": 1.0,
+          "interval_95": [
+            0.9962,
+            1.0
+          ]
+        },
+        "found": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "cleared": null,
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 1000
+        },
+        "strength": {
+          "strong": 0,
+          "limited": 0,
+          "none": 1000
+        },
+        "samples": {
+          "mean": 0.0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "most": 0
+        },
+        "cost": {
+          "mean": "0",
+          "p95": "0",
+          "most": "0",
+          "reference_runs_mean": 0.0
+        }
+      },
+      "fixed most": {
+        "false_alarms": null,
+        "misses": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "uncertain": {
+          "count": 1000,
+          "of": 1000,
+          "rate": 1.0,
+          "interval_95": [
+            0.9962,
+            1.0
+          ]
+        },
+        "found": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "cleared": null,
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 1000
+        },
+        "strength": {
+          "strong": 0,
+          "limited": 0,
+          "none": 1000
+        },
+        "samples": {
+          "mean": 0.0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "most": 0
+        },
+        "cost": {
+          "mean": "0",
+          "p95": "0",
+          "most": "0",
+          "reference_runs_mean": 0.0
+        }
+      },
+      "staged": {
+        "false_alarms": null,
+        "misses": {
+          "count": 0,
+          "of": 1000,
+          "rate": 0.0,
+          "interval_95": [
+            0.0,
+            0.0038
+          ]
+        },
+        "uncertain": {
+          "count": 873,
+          "of": 1000,
+          "rate": 0.873,
+          "interval_95": [
+            0.8509,
+            0.8922
+          ]
+        },
+        "found": {
+          "count": 127,
+          "of": 1000,
+          "rate": 0.127,
+          "interval_95": [
+            0.1078,
+            0.1491
+          ]
+        },
+        "cleared": null,
+        "why_uncertain": {
+          "missing answers": 0,
+          "budget": 873
+        },
+        "strength": {
+          "strong": 127,
+          "limited": 0,
+          "none": 873
+        },
+        "samples": {
+          "mean": 40.0,
+          "p50": 40,
+          "p90": 40,
+          "p95": 40,
+          "most": 40
+        },
+        "cost": {
+          "mean": "10000000",
+          "p95": "10000000",
+          "most": "10000000",
+          "reference_runs_mean": 40.0
+        }
+      }
+    }
+  },
+  "one_check": [
+    {
+      "scenario": "match",
+      "finding": "similar",
+      "why": "clear",
+      "strength": "strong",
+      "budget": "60000000",
+      "looks": [
+        {
+          "asked": 40,
+          "usable": 40,
+          "answered": 40,
+          "worse": 0,
+          "spent": "10000000",
+          "times": 0.123
+        },
+        {
+          "asked": 80,
+          "usable": 80,
+          "answered": 80,
+          "worse": 0,
+          "spent": "20000000",
+          "times": 0.015
+        }
+      ],
+      "proves_model": false
+    },
+    {
+      "scenario": "slightly degraded",
+      "finding": "different",
+      "why": "clear",
+      "strength": "strong",
+      "budget": "60000000",
+      "looks": [
+        {
+          "asked": 40,
+          "usable": 40,
+          "answered": 40,
+          "worse": 1,
+          "spent": "10000000",
+          "times": 0.424
+        },
+        {
+          "asked": 80,
+          "usable": 80,
+          "answered": 80,
+          "worse": 6,
+          "spent": "20000000",
+          "times": 25.82
+        }
+      ],
+      "proves_model": false
+    },
+    {
+      "scenario": "close substitute",
+      "finding": "different",
+      "why": "clear",
+      "strength": "strong",
+      "budget": "60000000",
+      "looks": [
+        {
+          "asked": 40,
+          "usable": 40,
+          "answered": 40,
+          "worse": 1,
+          "spent": "10000000",
+          "times": 0.424
+        },
+        {
+          "asked": 80,
+          "usable": 80,
+          "answered": 80,
+          "worse": 7,
+          "spent": "20000000",
+          "times": 89.355
+        }
+      ],
+      "proves_model": false
+    },
+    {
+      "scenario": "missing",
+      "finding": "uncertain",
+      "why": "missing answers",
+      "strength": "none",
+      "budget": "60000000",
+      "looks": [
+        {
+          "asked": 40,
+          "usable": 29,
+          "answered": 29,
+          "worse": 0,
+          "spent": "7250000",
+          "times": 0.218
+        }
+      ],
+      "proves_model": false
+    },
+    {
+      "scenario": "short budget, match",
+      "finding": "uncertain",
+      "why": "budget",
+      "strength": "none",
+      "budget": "15000000",
+      "looks": [
+        {
+          "asked": 40,
+          "usable": 40,
+          "answered": 40,
+          "worse": 0,
+          "spent": "10000000",
+          "times": 0.123
+        }
+      ],
+      "proves_model": false
+    },
+    {
+      "scenario": "short budget, slightly degraded",
+      "finding": "uncertain",
+      "why": "budget",
+      "strength": "none",
+      "budget": "15000000",
+      "looks": [
+        {
+          "asked": 40,
+          "usable": 40,
+          "answered": 40,
+          "worse": 1,
+          "spent": "10000000",
+          "times": 0.424
+        }
+      ],
+      "proves_model": false
+    }
+  ],
+  "effects": {
+    "score": "none",
+    "ranking": "none",
+    "money": "none"
+  },
+  "proves_model": false
+}

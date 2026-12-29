@@ -156,7 +156,7 @@ def test_limits_of_the_study(bad):
 def test_nothing_that_ranks_or_pays_reads_the_result():
     source = Path(sampling.__file__).parent
     users = {p.name for p in source.glob("*.py") if "sampling" in p.read_text(encoding="utf-8")}
-    assert users == {"hall.py", "cli.py"}
+    assert users == {"hall.py", "cli.py", "adaptive.py"}
     assert "sampling." not in (source / "hall.py").read_text(encoding="utf-8").replace(
         "sampling.SEED", "").replace("return sampling.study(seed)", "")
 

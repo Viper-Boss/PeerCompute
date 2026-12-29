@@ -65,7 +65,7 @@ uv run python scripts/demo.py config/provider.simulated.toml
 | **浮动定价与闲时出售。** 价格跟随成交，自动议价受双方限价约束，电脑空闲时才出售。仅模拟信号。 | [定价与议价](docs/pricing-rule1.zh-CN.md) · [闲时出售](docs/idle.zh-CN.md) |
 | **在浏览器里操作。** 买家交易大厅、卖家控制台和维护费看板，仅限本机。 | [交易大厅](docs/hall.zh-CN.md)<br>`uv run python scripts/hall_demo.py` |
 | **给出理由。** 为什么选中或排除某个卖家，原单结束后如何换卖家，评分的来源与更正。 | [选购与换卖家](docs/picking.zh-CN.md) · [评分解释与复核](docs/review.zh-CN.md) |
-| **抽检与申诉。** 模拟抽检及其误报漏报，不能证明模型。申诉演练不涉及资金。 | [模型与质量抽检](docs/sampling.zh-CN.md) · [争议与申诉](docs/disputes.zh-CN.md)<br>`uv run python scripts/dispute_nodes.py` |
+| **抽检与申诉。** 模拟抽检及其误报漏报，不能证明模型。申诉演练不涉及资金。 | [模型与质量抽检](docs/sampling.zh-CN.md) · [争议与申诉](docs/disputes.zh-CN.md) · [分阶段抽检](docs/adaptive.zh-CN.md)<br>`uv run python scripts/dispute_nodes.py` |
 | **跨机容量。** 两个模拟网段共享容量，断网时也不超卖。 | [分布式发现与跨机容量](docs/discovery.zh-CN.md)<br>`uv run python scripts/segments_demo.py` |
 | **流式响应与按量计费。** 边写边读，按量付费且有最高支出，并提供本机统一 API。试验功能。 | [流式与按量计费](docs/streaming.zh-CN.md)<br>`uv run python scripts/streaming_nodes.py` |
 | **升级与回退。** 带着在途订单，用两个真实旧版程序实测。 | [升级、回退与兼容矩阵](docs/upgrade-lab.zh-CN.md)<br>`uv run python scripts/upgrade_nodes.py` |

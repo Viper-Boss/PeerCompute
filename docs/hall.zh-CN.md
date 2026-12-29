@@ -40,7 +40,7 @@ uv run peercompute provider console --admin-port 8701
 ![找算力](images/hall-market-wide.png)
 
 1. **筛选比较**：按模型、预算和最长等待筛选。每家入选或被排除都写明原因，见[选购与换卖家](picking.zh-CN.md)。想知道评分怎么来的，见[评分解释与复核](review.zh-CN.md)。
-   拒收后可以登记[争议与更正](disputes.zh-CN.md)，“模拟抽检”页见[模型与质量抽检](sampling.zh-CN.md)。两者都不影响款项和评分。
+   拒收后可以登记[争议与更正](disputes.zh-CN.md)，“模拟抽检”页见[模型与质量抽检](sampling.zh-CN.md)和[分阶段抽检](adaptive.zh-CN.md)。两者都不影响款项和评分。
 2. **获取报价**：免费。能看到价格来源、预算、费用，以及三种结局下钱的去向。
 3. **预留名额**：仍不付款。卖家为你短暂保留一个名额。
 4. **确认锁款**：填写问题，勾选同意，再点确认。只有这一步会付款。

@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 996" width="900" height="996" role="img" aria-label="五种抽检方案的模拟对照">
+<style>text{font:13px "Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;fill:#191919}.h{font-size:15px;font-weight:600}.t{font-size:18px;font-weight:600}.d{fill:#666;font-size:12px}.e,.n{text-anchor:end}.b{font-weight:700}</style>
+<rect width="100%" height="100%" fill="#fff"/>
+<text x="24" y="32" class="t">分阶段抽检与固定抽检对照（模拟）</text>
+<text x="24" y="52" class="d">每种情况盲测 1000 次，种子 20261231。没有运行模型，也没有检查任何卖家。</text>
+<rect x="24" y="66" width="12" height="12" fill="#257de0"/><text x="42" y="77">明显变差</text><rect x="144" y="66" width="12" height="12" fill="#f47230"/><text x="162" y="77">未见变差</text><rect x="264" y="66" width="12" height="12" fill="#8a8f98"/><text x="282" y="77">不确定</text><text x="625" y="104" class="n d">误判率</text><text x="690" y="104" class="n d">不确定</text><text x="765" y="104" class="n d">平均题数</text><text x="815" y="104" class="n d">95%</text><text x="875" y="104" class="n d">成本</text>
+<text x="24" y="126" class="h">正常</text><text x="190" y="126" class="d">应判为未见变差，蓝色为误报</text>
+<text x="180" y="150" class="e">原规则 40 题</text>
+<rect x="190.0" y="138" width="11.7" height="16" fill="#257de0"/>
+<rect x="203.7" y="138" width="354.3" height="16" fill="#f47230"/>
+<text x="625" y="150" class="n">3.7%</text><text x="690" y="150" class="n">0.0%</text><text x="765" y="150" class="n">40</text><text x="815" y="150" class="n">40</text><text x="875" y="150" class="n">10.00</text>
+<text x="180" y="176" class="e">新指标 40 题</text>
+<rect x="190.0" y="164" width="1.0" height="16" fill="#257de0"/>
+<rect x="192.6" y="164" width="365.4" height="16" fill="#f47230"/>
+<text x="625" y="176" class="n">0.7%</text><text x="690" y="176" class="n">0.0%</text><text x="765" y="176" class="n">40</text><text x="815" y="176" class="n">40</text><text x="875" y="176" class="n">10.00</text>
+<text x="180" y="202" class="e">固定（同平均题数）</text>
+<rect x="190.0" y="190" width="3.2" height="16" fill="#257de0"/>
+<rect x="195.2" y="190" width="362.8" height="16" fill="#f47230"/>
+<text x="625" y="202" class="n">1.4%</text><text x="690" y="202" class="n">0.0%</text><text x="765" y="202" class="n">122</text><text x="815" y="202" class="n">122</text><text x="875" y="202" class="n">30.50</text>
+<text x="180" y="228" class="e">固定（同上限）</text>
+<rect x="190.0" y="216" width="6.9" height="16" fill="#257de0"/>
+<rect x="198.9" y="216" width="359.1" height="16" fill="#f47230"/>
+<text x="625" y="228" class="n">2.4%</text><text x="690" y="228" class="n">0.0%</text><text x="765" y="228" class="n">240</text><text x="815" y="228" class="n">240</text><text x="875" y="228" class="n">60.00</text>
+<text x="180" y="254" class="e b">分阶段加测</text>
+<rect x="190.0" y="242" width="7.6" height="16" fill="#257de0"/>
+<rect x="199.6" y="242" width="358.4" height="16" fill="#f47230"/>
+<text x="625" y="254" class="n">2.6%</text><text x="690" y="254" class="n">0.0%</text><text x="765" y="254" class="n">112</text><text x="815" y="254" class="n">240</text><text x="875" y="254" class="n">28.09</text>
+<text x="24" y="296" class="h">轻度降质</text><text x="190" y="296" class="d">应判为明显变差，橙色为漏报</text>
+<text x="180" y="320" class="e">原规则 40 题</text>
+<rect x="190.0" y="308" width="107.1" height="16" fill="#257de0"/>
+<rect x="299.1" y="308" width="258.8" height="16" fill="#f47230"/>
+<text x="625" y="320" class="n">70.5%</text><text x="690" y="320" class="n">0.0%</text><text x="765" y="320" class="n">40</text><text x="815" y="320" class="n">40</text><text x="875" y="320" class="n">10.00</text>
+<text x="180" y="346" class="e">新指标 40 题</text>
+<rect x="190.0" y="334" width="94.9" height="16" fill="#257de0"/>
+<rect x="286.9" y="334" width="271.1" height="16" fill="#f47230"/>
+<text x="625" y="346" class="n">73.8%</text><text x="690" y="346" class="n">0.0%</text><text x="765" y="346" class="n">40</text><text x="815" y="346" class="n">40</text><text x="875" y="346" class="n">10.00</text>
+<text x="180" y="372" class="e">固定（同平均题数）</text>
+<rect x="190.0" y="360" width="262.2" height="16" fill="#257de0"/>
+<rect x="454.2" y="360" width="103.8" height="16" fill="#f47230"/>
+<text x="625" y="372" class="n">28.6%</text><text x="690" y="372" class="n">0.0%</text><text x="765" y="372" class="n">122</text><text x="815" y="372" class="n">122</text><text x="875" y="372" class="n">30.50</text>
+<text x="180" y="398" class="e">固定（同上限）</text>
+<rect x="190.0" y="386" width="352.1" height="16" fill="#257de0"/>
+<rect x="544.1" y="386" width="13.9" height="16" fill="#f47230"/>
+<text x="625" y="398" class="n">4.3%</text><text x="690" y="398" class="n">0.0%</text><text x="765" y="398" class="n">240</text><text x="815" y="398" class="n">240</text><text x="875" y="398" class="n">60.00</text>
+<text x="180" y="424" class="e b">分阶段加测</text>
+<rect x="190.0" y="412" width="337.3" height="16" fill="#257de0"/>
+<rect x="529.3" y="412" width="28.7" height="16" fill="#f47230"/>
+<text x="625" y="424" class="n">8.3%</text><text x="690" y="424" class="n">0.0%</text><text x="765" y="424" class="n">126</text><text x="815" y="424" class="n">240</text><text x="875" y="424" class="n">31.46</text>
+<text x="24" y="466" class="h">近似替代</text><text x="190" y="466" class="d">应判为明显变差，橙色为漏报</text>
+<text x="180" y="490" class="e">原规则 40 题</text>
+<rect x="190.0" y="478" width="362.4" height="16" fill="#257de0"/>
+<rect x="554.5" y="478" width="3.5" height="16" fill="#f47230"/>
+<text x="625" y="490" class="n">1.5%</text><text x="690" y="490" class="n">0.0%</text><text x="765" y="490" class="n">40</text><text x="815" y="490" class="n">40</text><text x="875" y="490" class="n">10.00</text>
+<text x="180" y="516" class="e">新指标 40 题</text>
+<rect x="190.0" y="504" width="275.9" height="16" fill="#257de0"/>
+<rect x="467.9" y="504" width="90.1" height="16" fill="#f47230"/>
+<text x="625" y="516" class="n">24.9%</text><text x="690" y="516" class="n">0.0%</text><text x="765" y="516" class="n">40</text><text x="815" y="516" class="n">40</text><text x="875" y="516" class="n">10.00</text>
+<text x="180" y="542" class="e">固定（同平均题数）</text>
+<rect x="190.0" y="530" width="366.1" height="16" fill="#257de0"/>
+<rect x="558.1" y="530" width="1.0" height="16" fill="#f47230"/>
+<text x="625" y="542" class="n">0.5%</text><text x="690" y="542" class="n">0.0%</text><text x="765" y="542" class="n">122</text><text x="815" y="542" class="n">122</text><text x="875" y="542" class="n">30.50</text>
+<text x="180" y="568" class="e">固定（同上限）</text>
+<rect x="190.0" y="556" width="368.0" height="16" fill="#257de0"/>
+<text x="625" y="568" class="n">0.0%</text><text x="690" y="568" class="n">0.0%</text><text x="765" y="568" class="n">240</text><text x="815" y="568" class="n">240</text><text x="875" y="568" class="n">60.00</text>
+<text x="180" y="594" class="e b">分阶段加测</text>
+<rect x="190.0" y="582" width="367.6" height="16" fill="#257de0"/>
+<rect x="559.6" y="582" width="1.0" height="16" fill="#f47230"/>
+<text x="625" y="594" class="n">0.1%</text><text x="690" y="594" class="n">0.0%</text><text x="765" y="594" class="n">61</text><text x="815" y="594" class="n">120</text><text x="875" y="594" class="n">15.24</text>
+<text x="24" y="636" class="h">缺测</text><text x="190" y="636" class="d">一成以上没有回答，应为不确定</text>
+<text x="180" y="660" class="e">原规则 40 题</text>
+<rect x="190.0" y="648" width="1.0" height="16" fill="#257de0"/>
+<rect x="190.4" y="648" width="2.4" height="16" fill="#f47230"/>
+<rect x="194.8" y="648" width="363.2" height="16" fill="#8a8f98"/>
+<text x="625" y="660" class="n">0.1%</text><text x="690" y="660" class="n">98.7%</text><text x="765" y="660" class="n">40</text><text x="815" y="660" class="n">40</text><text x="875" y="660" class="n">7.48</text>
+<text x="180" y="686" class="e">新指标 40 题</text>
+<rect x="190.0" y="674" width="2.8" height="16" fill="#f47230"/>
+<rect x="194.8" y="674" width="363.2" height="16" fill="#8a8f98"/>
+<text x="625" y="686" class="n">0.0%</text><text x="690" y="686" class="n">98.7%</text><text x="765" y="686" class="n">40</text><text x="815" y="686" class="n">40</text><text x="875" y="686" class="n">7.48</text>
+<text x="180" y="712" class="e">固定（同平均题数）</text>
+<rect x="190.0" y="700" width="368.0" height="16" fill="#8a8f98"/>
+<text x="625" y="712" class="n">0.0%</text><text x="690" y="712" class="n">100.0%</text><text x="765" y="712" class="n">122</text><text x="815" y="712" class="n">122</text><text x="875" y="712" class="n">22.85</text>
+<text x="180" y="738" class="e">固定（同上限）</text>
+<rect x="190.0" y="726" width="368.0" height="16" fill="#8a8f98"/>
+<text x="625" y="738" class="n">0.0%</text><text x="690" y="738" class="n">100.0%</text><text x="765" y="738" class="n">240</text><text x="815" y="738" class="n">240</text><text x="875" y="738" class="n">44.95</text>
+<text x="180" y="764" class="e b">分阶段加测</text>
+<rect x="190.0" y="752" width="1.0" height="16" fill="#f47230"/>
+<rect x="190.4" y="752" width="367.6" height="16" fill="#8a8f98"/>
+<text x="625" y="764" class="n">0.0%</text><text x="690" y="764" class="n">99.9%</text><text x="765" y="764" class="n">40</text><text x="815" y="764" class="n">40</text><text x="875" y="764" class="n">7.57</text>
+<text x="24" y="806" class="h">预算不足（轻度降质）</text><text x="190" y="806" class="d">预算只够一阶段，灰色为不确定</text>
+<text x="180" y="830" class="e">原规则 40 题</text>
+<rect x="190.0" y="818" width="107.1" height="16" fill="#257de0"/>
+<rect x="299.1" y="818" width="258.8" height="16" fill="#f47230"/>
+<text x="625" y="830" class="n">70.5%</text><text x="690" y="830" class="n">0.0%</text><text x="765" y="830" class="n">40</text><text x="815" y="830" class="n">40</text><text x="875" y="830" class="n">10.00</text>
+<text x="180" y="856" class="e">新指标 40 题</text>
+<rect x="190.0" y="844" width="94.9" height="16" fill="#257de0"/>
+<rect x="286.9" y="844" width="271.1" height="16" fill="#f47230"/>
+<text x="625" y="856" class="n">73.8%</text><text x="690" y="856" class="n">0.0%</text><text x="765" y="856" class="n">40</text><text x="815" y="856" class="n">40</text><text x="875" y="856" class="n">10.00</text>
+<text x="180" y="882" class="e">固定（同平均题数）</text>
+<rect x="190.0" y="870" width="368.0" height="16" fill="#8a8f98"/>
+<text x="625" y="882" class="n">0.0%</text><text x="690" y="882" class="n">100.0%</text><text x="765" y="882" class="n">0</text><text x="815" y="882" class="n">0</text><text x="875" y="882" class="n">0.00</text>
+<text x="180" y="908" class="e">固定（同上限）</text>
+<rect x="190.0" y="896" width="368.0" height="16" fill="#8a8f98"/>
+<text x="625" y="908" class="n">0.0%</text><text x="690" y="908" class="n">100.0%</text><text x="765" y="908" class="n">0</text><text x="815" y="908" class="n">0</text><text x="875" y="908" class="n">0.00</text>
+<text x="180" y="934" class="e b">分阶段加测</text>
+<rect x="190.0" y="922" width="45.0" height="16" fill="#257de0"/>
+<rect x="237.0" y="922" width="321.0" height="16" fill="#8a8f98"/>
+<text x="625" y="934" class="n">0.0%</text><text x="690" y="934" class="n">87.3%</text><text x="765" y="934" class="n">40</text><text x="815" y="934" class="n">40</text><text x="875" y="934" class="n">10.00</text>
+<text x="24" y="978" class="d">成本为每次抽检的平均值，单位 mUSD，按假设单价计算，不含自己运行参考的开销。95%：这一比例的抽检不超过该题数。</text>
+</svg>
