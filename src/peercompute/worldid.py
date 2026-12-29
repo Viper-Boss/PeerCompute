@@ -376,10 +376,18 @@ def message_of(request: dict, chain: NodeMarketChain) -> NodeChallenge:
 
 # -- buyer ------------------------------------------------------------------------------------------
 class Trust(Strict):
-    """Which verifiers this buyer believes. One environment for the whole file, so tests and real checks never mix."""
+    """Which verifiers and meters this buyer believes. One environment for the whole file, so tests and real checks
+    never mix. Without a list nobody of that kind is believed."""
 
     environment: Environment
-    verifiers: Annotated[list[Address], Field(min_length=1, max_length=50)]
+    verifiers: Annotated[list[Address], Field(max_length=50)] = []
+    meters: Annotated[list[Address], Field(max_length=50)] = []
+
+    @model_validator(mode="after")
+    def _somebody(self):
+        if not self.verifiers and not self.meters:
+            raise ValueError("name at least one verifier or meter")
+        return self
 
     @classmethod
     def load(cls, path: Path) -> "Trust":

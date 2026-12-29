@@ -172,9 +172,10 @@ class Store:
             "SELECT r.* FROM reservations r JOIN orders o ON o.id=r.order_id WHERE o.state='quoted' AND r.until > ?", now)
 
     def unpaid_reservations(self, buyer: str, since: int) -> list[sqlite3.Row]:
-        """Those of one buyer without a known payment, oldest first."""
+        """Those of one buyer without a known payment, oldest first. Where nothing was kept, nothing was signed."""
         return self._all(
             "SELECT r.* FROM reservations r LEFT JOIN orders o ON o.id=r.order_id WHERE r.buyer=? AND r.made_at > ?"
+            " AND r.signed IS NOT NULL"
             " AND (o.id IS NULL OR (o.state='quoted' AND o.deliver_by IS NULL)) ORDER BY r.made_at",
             buyer, since)
 

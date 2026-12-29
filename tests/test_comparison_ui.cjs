@@ -199,6 +199,19 @@ function report(...rows) {return {rows,timestamp:now,block:21,demo:false};}
   }
   assert.match(show(report()).list.all,/没有有效挂牌/);
 }
+{
+  const risky=row("Risky",{score:27.7,risk:{status:"partial",factor:.35,warning:true,band:"severe",hours:null},evidence:{
+    status:"partial",simulated:true,complete_hours:3,above_capacity:[{hour:now-now%3600-3600,ratio:2.3}],earlier_pool:true,
+    score_before:79,factor:.35,score_after:27.7}});
+  const ui=show({...report(risky),evidence:{ignored:{repeated:2,"<b>odd":1}}});
+  for (const term of ["模拟数据","编造","3 / 24","79 × 0.35 → 27.7","2.3 倍","不会清除记录","重复 2 条","其他原因 1 条","不认定欺诈"]) {
+    assert.ok(ui.detail.all.includes(term),term);
+  }
+  const none=show(report(row("None",{evidence:{status:"unknown",simulated:null,complete_hours:0,above_capacity:[],
+    earlier_pool:false,score_before:79,factor:1,score_after:79}})));
+  assert.match(none.detail.all,/产能未知/);
+  assert.doesNotMatch(none.detail.all,/编造/);
+}
 console.log("PASS: identity priority, fraud flags, TTL, queues, privacy, exact money, text-only seller fields and filters.");
 
 if (process.argv[2]) {

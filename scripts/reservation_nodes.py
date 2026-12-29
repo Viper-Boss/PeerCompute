@@ -36,6 +36,7 @@ class ReservationRun(MarketRun):
     names = ("operator", *SELLERS, *BUYERS)
     scenarios = 5
     secret_count = 8  # four keys, two admin tokens, the prompt and the answer
+    buyers = BUYERS
 
     def set_up(self) -> None:
         operator = self.nodes["operator"]
@@ -152,8 +153,8 @@ class ReservationRun(MarketRun):
         rows = self.states()
         check("both listings show the reserved card", {r["state"] for r in rows.values()} == {"busy"}
               and {r["load"]["pool"]["reserved"] for r in rows.values()} == {1})
-        self.refused(check, "buyer", "alice")
-        self.refused(check, "buyer", "bob")
+        for seller in ("alice", "bob", "alice", "alice"):  # as often as wanted: being refused is no abuse
+            self.refused(check, "buyer", seller)
         service.release(url, before.orderId)
         check("given back", ANSWER in self.cli("buyer", *self.order("bob")).stdout)
         return {"buyer": -PRICE, "bob": NET, "maintenance": FEE}, {"buyer": 3}, 1

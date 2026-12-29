@@ -50,7 +50,7 @@ How to use it, and where the fee goes / 用法与费用去向: **[市场指南�
 
 Optional: sellers can register nodes and have their operator checked through World ID, which puts them first among the offers that fit. **Only a local simulation so far; no real identity was ever checked**, and it proves nothing about hardware or models / 可选：卖家可登记节点并通过 World ID 认证，在合格报价中优先显示。**目前仅为本地模拟，从未验证过真实身份**，也不能证明硬件或模型: **[节点与认证（中文）](docs/worldid.zh-CN.md)**
 
-Compare nodes on an offline page before buying / 购买前用离线网页比较节点: **[比较节点并购买（中文）](docs/compare.zh-CN.md)**. Details / 细节: [评分与性能](docs/insights.zh-CN.md) · [负载](docs/load-report.zh-CN.md) · [产能证据](docs/evidence.zh-CN.md)
+Compare nodes on an offline page before buying / 购买前用离线网页比较节点: **[比较节点并购买（中文）](docs/compare.zh-CN.md)**. Details / 细节: [评分与性能](docs/insights.zh-CN.md) · [预留名额与计时](docs/reservations.zh-CN.md) · [负载](docs/load-report.zh-CN.md) · [独立计量](docs/metering.zh-CN.md) · [产能证据](docs/evidence.zh-CN.md)
 
 ```bash
 uv run peercompute market compare --demo --html demo.html

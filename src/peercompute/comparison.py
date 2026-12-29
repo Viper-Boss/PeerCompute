@@ -8,9 +8,9 @@ from concurrent.futures import ThreadPoolExecutor
 from importlib.resources import files
 from math import isfinite
 
-from . import market, worldid
+from . import market, metering, nodes, worldid
 from .buyer import BuyerError
-from .evidence import pool_report, trade_signals
+from .evidence import HOUR, pool_report, trade_signals
 from .insights import (
     Segment,
     Trade,
@@ -20,7 +20,6 @@ from .insights import (
     snapshot,
     volume_bucket,
 )
-from .nodes import read_nodes
 
 
 def workload(info, now, capacity):
@@ -154,6 +153,69 @@ class History:
                 **({"settled": len(done) if enough else None} if settled else {})}
 
 
+UNMEASURED = {"status": "unknown", "risk": {"factor": 1.0, "warning": False, "band": None}, "hours": []}
+
+
+class Capacity:
+    """Independent measurements, by node. Rebuilt from the chain and the evidence each time; nothing is stored.
+
+    A node answers for every pool it was in during the last day, so neither another configuration nor another
+    pool, let alone another name, leaves a measurement behind.
+    """
+
+    def __init__(self, chain, block, now, *, files=(), trust=None, reviewed=()):
+        """chain: of the node market, or None without one."""
+        self.known = nodes.read_nodes(chain, block) if chain else {}
+        configs = market.pool_configs(chain, block) if chain else []
+        self.account = None
+        if files:
+            checked, self.account = metering.check(
+                files, trust, configs, now, chain.deployment.nodes if chain else "")
+            reviewed = [*reviewed, *checked]
+        self.pools, self.lately, self.flagged = {}, {}, defaultdict(set)
+        declared = defaultdict(set)
+        for versions in self.known.values():
+            declared[versions[-1].pool].add(versions[-1].hardware)
+        # Without one agreed declaration there is nothing to measure against; that must not go unnoticed.
+        self.contradictory = {pool for pool, kinds in declared.items() if len(kinds) > 1}
+        first = now // HOUR * HOUR - 24 * HOUR
+        for node, versions in self.known.items():
+            self.lately[node] = [v.pool for v in versions if v.until is None or v.until > first]
+            for pool in {v.pool for v in versions}:
+                if pool not in self.pools:
+                    self.pools[pool] = pool_report(pool, now, configs=configs, reviewed=reviewed, details=True)
+                if self.pools[pool]["risk"]["factor"] < 1:
+                    self.flagged[versions[0].seller].add(pool)
+
+    def of(self, node):
+        """Report and pool that decide for a node: the current pool, unless another one weighs more."""
+        if node is None:
+            return UNMEASURED, None
+        current = self.known[node][-1].pool
+        worst = min([current, *self.lately[node]], key=lambda p: (self.pools[p]["risk"]["factor"], p != current))
+        return self.pools[worst], worst
+
+    def factor(self, node):
+        return self.of(node)[0]["risk"]["factor"]
+
+    def view(self, node, raw):
+        """The grounds for a score, for people: which hours, how much, what that did."""
+        report, pool = self.of(node)
+        hours, factor = report["hours"], report["risk"]["factor"]
+        return {
+            "status": report["status"],
+            "simulated": self.account["simulated"] if self.account and hours else None,
+            "complete_hours": len(hours),
+            "above_capacity": [h for h in hours if h["ratio"] > 1],
+            "pool": pool,
+            "earlier_pool": bool(pool) and pool != self.known[node][-1].pool,
+            "score_before": raw,
+            "factor": factor,
+            "score_after": round(raw * factor, 1),
+            "rule": "3 hours of 24 at 2 times the conservative capacity: x 0.35; at 1.5 times: x 0.60",
+        }
+
+
 def _probe(service, entry):
     try:
         info = service.info(entry.listing.url, timeout=3)
@@ -222,22 +284,22 @@ def _row(
     }
 
 
-def compare(chain, service=None, *, model="", max_price=None, trust=None, reviewed=()):
+def compare(chain, service=None, *, model="", max_price=None, trust=None, evidence=(), reviewed=()):
     """Take one chain snapshot. Default mode never contacts listings or requests a quote.
 
-    trust: which verifiers of operators this buyer believes (worldid.Trust).
-    reviewed: evidence.ReviewedHour of an independent meter that the caller trusts. Nothing in this package
-    produces any, and what sellers say must never be passed here; without it, capacity remains unknown.
+    trust: which verifiers of operators, and which meters, this buyer believes (worldid.Trust).
+    evidence: metering.Evidence; only statements of trusted meters that fit the chain are used.
+    reviewed: evidence.ReviewedHour that the caller has checked otherwise. What sellers say must never be passed
+    here. Without either, capacity remains unknown.
     """
     block = chain.height()
     anchor = chain.w3.eth.get_block(block)
     history = History(chain, block)
     now = history.time
     bound = chain.node_market() if chain.deployment.node_market else None
-    known = read_nodes(bound, block) if bound else {}
+    capacity = Capacity(bound, block, now, files=evidence, trust=trust, reviewed=reviewed)
+    known = capacity.known
     checked = worldid.certifications(bound, trust, block) if bound else {}
-    configs = market.pool_configs(bound, block) if bound else []
-    pools = {}
     board = [e for e in market.read_board(chain, block=block)[0] if e.state == "active"]
     candidates = market.choose(board, model, max_price)
     # A listing may assert any URL allowed by the local test network. Never follow it unless requested.
@@ -249,12 +311,6 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, review
     clock = int(time.time())
     rows = []
     signals = {}
-    flagged = defaultdict(set)  # seller -> pools that an independent meter found above what was declared
-    for versions in known.values():
-        for pool in {v.pool for v in versions}:
-            pools.setdefault(pool, pool_report(pool, now, configs=configs, reviewed=reviewed))
-            if pools[pool]["risk"]["factor"] < 1:
-                flagged[versions[0].seller].add(pool)
     for e, (state, info, observed) in zip(candidates, probed, strict=True):
         data = workload(info, clock, e.listing.capacity)
         if state == "available" and (
@@ -279,8 +335,7 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, review
                 load=data,
                 verified=check is not None and check.status == "certified",
                 countable=history.countable(e),
-                pool=pools[current.pool] if current else {"status": "unknown", "risk": {
-                    "factor": 1.0, "warning": False, "band": None}},
+                pool=capacity.of(e.node)[0],
             )
         )
         if e.seller not in signals:
@@ -288,9 +343,12 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, review
             signals[e.seller] = [k for k in ("concentrated", "reciprocal") if signal[k] is True]
         rows[-1].update(expires_at=e.expires_at, observed_at=observed, signals=signals[e.seller],
                         stable=e.stable, scope="node" if e.node else "seller")
-        if flagged[e.seller] - {current.pool if current else None}:
+        rows[-1]["evidence"] = capacity.view(e.node, rows[-1]["raw"])
+        if capacity.flagged[e.seller] - set(capacity.lately.get(e.node, ())):
             # Nobody knows whether the same hardware is at work here, so this lowers no score.
             rows[-1]["signals"] = [*signals[e.seller], "other_pool"]
+        if current and current.pool in capacity.contradictory:
+            rows[-1]["signals"] = [*rows[-1]["signals"], "contradictory_pool"]
         if check:
             rows[-1].update(identity_mode="verified" if check.environment == "production" else "mock",
                             identity_status=check.status, identity_expires_at=check.expires_at)
@@ -316,6 +374,7 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, review
         "block": block,
         "timestamp": now,
         "scope": "node, or seller without one",
+        "evidence": capacity.account,
         "rows": sorted(ranked, key=lambda r: r["state"] not in ("available", "unchecked")),
     }
 

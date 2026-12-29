@@ -264,6 +264,18 @@ def test_unpaid_reservations_are_limited(world, clock):
     assert buyer.reserve(URL, offer_to(buyer))
 
 
+def test_trying_again_while_all_is_busy_is_no_abuse(world):
+    """A refused purchase also says "give it back", in case only the answer got lost. That must not count."""
+    first, second = world.buyer, another(world)
+    kept = first.reserve(URL, offer_to(first))
+    for _ in range(5):
+        with pytest.raises(ProviderRefused, match="busy") as refused:
+            second.fund(URL, offer_to(second), "hello", 16, reserve=True)
+        assert refused.value.retry_after
+    first.release(URL, kept.orderId)
+    second.fund(URL, offer_to(second), "hello", 16, reserve=True)
+
+
 def test_paid_orders_do_not_count(world):
     world.restart(max_concurrency=8)
     for _ in range(5):
@@ -308,6 +320,19 @@ def test_direct_purchase_from_an_earlier_version(world, monkeypatch):
     run = ["buyer", "buy", URL, "--max-spend", str(PRICE), "--prompt", "x", "--max-tokens", "16", "--yes"]
     done = CliRunner().invoke(cli.app, run)
     assert done.exit_code == 0 and "cannot reserve" in done.output, done.output
+
+
+def test_market_does_not_pay_an_earlier_version(fair, monkeypatch):  # noqa: F811
+    ref = fair.alice.publish()["listing"]
+    fair.deployment.save(fair.tmp / "test.json")
+    monkeypatch.setattr(cli.httpx, "Client", lambda **_: fair.router)
+    real = BuyerService.info
+    monkeypatch.setattr(BuyerService, "info", lambda *a, **k: {
+        key: value for key, value in real(*a, **k).items() if key != "reservations"})
+    done = CliRunner().invoke(cli.app, [
+        "market", "buy", ref, "--revision", "1", "--max-spend", str(PRICE), "--prompt", "x", "--yes", "--home",
+        str(fair.home), "--deployment", str(fair.tmp / "test.json"), "--rpc", fair.rpc])
+    assert done.exit_code == 1 and "earlier version" in str(done.exception) and sent(fair.buyer) == 0
 
 
 def test_release_command_after_a_crash(world, monkeypatch):

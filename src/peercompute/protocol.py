@@ -165,6 +165,21 @@ class NodeChallenge(Message):
     expiresAt: UInt
 
 
+class MeterStatement(Message):
+    """What an independent meter found in one clock hour, or in the part of it in which `config` applied. The
+    contents, an exact list of outputs, are covered by their digest."""
+
+    meter: Address
+    pool: Bytes32
+    config: Bytes32
+    workload: Bytes32
+    hour: UInt
+    ceilingMilli: UInt  # benchmark: thousandths of a token per second and card, all requests together
+    outputs: Bytes32
+    environment: UInt
+    issuedAt: UInt
+
+
 class Receipt(Message):
     orderId: Bytes32
     requestDigest: Bytes32
@@ -210,6 +225,17 @@ _TYPES: dict[type[Message], list[tuple[str, str]]] = {
         ("environment", "uint64"),
         ("nonce", "bytes32"),
         ("expiresAt", "uint64"),
+    ],
+    MeterStatement: [
+        ("meter", "address"),
+        ("pool", "bytes32"),
+        ("config", "bytes32"),
+        ("workload", "bytes32"),
+        ("hour", "uint64"),
+        ("ceilingMilli", "uint64"),
+        ("outputs", "bytes32"),
+        ("environment", "uint64"),
+        ("issuedAt", "uint64"),
     ],
     ResultFetch: [("orderId", "bytes32"), ("issuedAt", "uint64")],
     SlotRequest: [("orderId", "bytes32"), ("release", "uint64"), ("issuedAt", "uint64")],
