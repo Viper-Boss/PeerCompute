@@ -64,11 +64,13 @@ class Wish:
     billing: Literal["auto", "metered", "fixed"] = "auto"
     # Characters of a step that were agreed to: 0 for the earlier rule, ANY_STEP, or None if the seller may choose the rule.
     step: int | None = None
+    preview: bool = False  # nothing beyond one step before the owner says "continue"; only there, too
+    shown: tuple[dict, dict] | None = None  # model and prices as the owner saw them. Anything else is not paid
     stop_at: int | None = None  # stop the answer before it costs more; only where the buyer confirms in steps
 
     def digest(self) -> str:
         """Without the limit, so that a request may be repeated with another one. An order that exists keeps its own."""
-        said = [v for k, v in self.__dict__.items() if k not in ("max_spend", "named", "step", "stop_at")]
+        said = [v for k, v in self.__dict__.items() if k not in ("max_spend", "named", "step", "stop_at", "preview", "shown")]
         return hashlib.sha256(json.dumps(said, ensure_ascii=True).encode()).hexdigest()
 
 
@@ -288,6 +290,11 @@ class Requests:
         most_in = units(wish.prompt)
         if wish.stop_at and not tariff.step:
             raise Problem("no_steps", "这个卖家用旧规则，中途停止的花费没有保证，不能设“花到多少就停”。没有付款。", 409)
+        if wish.preview and not tariff.step:
+            raise Problem("no_steps", "这个卖家用旧规则，不能先看一段再决定。没有付款。", 409)
+        terms = {k: label(v) if isinstance(v, str) else v for k, v in entry.listing.terms.model_dump().items()}
+        if wish.shown and wish.shown != (terms, tariff.public()):
+            raise Problem("other_terms", "卖家的模型、单价或服务条件和页面显示的不同。没有付款，请重新核对。", 409)
         if wish.step not in (None, tariff.step or 0) and not (wish.step == ANY_STEP and tariff.step):
             raise Problem("other_rule", "卖家的分段确认规则与你同意的不同。没有付款，请重新核对。", 409)
         most = wish.max_chars or affordable(tariff, most_in, wish.max_spend)
@@ -299,10 +306,10 @@ class Requests:
             raise Problem("budget_too_small", "“花到多少就停”低于问题加第一段的价格，无法保证不超支。没有付款。", 402)
         buyer = self.buyers["staged" if tariff.step else "metered"]
         offer = buyer.quote(entry.listing.url, entry.seller, most_in, most, wish.max_spend)
-        if (offer.terms, offer.binding) != (entry.listing.terms, entry.listing.binding):
-            raise ProtocolError("the offer differs from the listing")
-        if tariff.step and offer.quote.step > tariff.step:
-            raise ProtocolError("the offer differs from what the seller announced")  # more would be at stake
+        listed = (offer.terms, offer.binding) == (entry.listing.terms, entry.listing.binding)
+        if not listed or (other := tariff.differs(offer.quote)):
+            buyer.decline(entry.listing.url, offer)
+            raise ProtocolError(f"the offer differs from what the seller announced: {other}" if listed else "the offer differs from the listing")
         self._chosen(job, buyer.name, digest(offer.quote, buyer.escrow), offer.cap)
         stream = job.stream = self._buy(buyer, job, wish, entry, info, offer)
         self._read(job, stream)
@@ -319,7 +326,8 @@ class Requests:
 
         try:
             return buyer.buy(entry.listing.url, offer, wish.prompt, wish.temperature_milli, wish.seed, key=job.key, listing=entry.ref,
-                                  seats=entry.listing.market if info.get("fleet") else None, before_payment=unchanged, budget=wish.stop_at)
+                                  seats=entry.listing.market if info.get("fleet") else None, before_payment=unchanged, budget=wish.stop_at,
+                             preview=wish.preview)
         finally:
             if buyer.record(job.order) is None:  # certainly unpaid: another seller may be asked
                 job.order = job.kind = None
@@ -444,6 +452,8 @@ class Requests:
                 self.resume(order_id)
             elif action == "stop":
                 buyer.stop(stream)
+            elif action == "continue":
+                buyer.go_on(stream)
             elif action == "reject":
                 buyer.reject(stream)
             elif action == "dispute":
@@ -500,6 +510,7 @@ class Ours(BaseModel):
     listing: str | None = Field(None, max_length=200)
     billing: Literal["auto", "metered", "fixed"] = "auto"
     stop_at: int | None = Field(None, ge=1, description="stop the answer before it costs more base units than this")
+    preview: bool = Field(False, description="stop after one step unless POST /v1/orders/{order}/continue comes in time; needs stream")
     steps_only: bool = Field(False, description="paid by use only if it is confirmed in steps, never by the earlier rule")
 
 
@@ -556,7 +567,7 @@ def api_app(requests: Requests, key: str, port: int, most: int) -> FastAPI:
         if by_use and job.stream:
             view = requests.view(job.order)
             said |= {k: view[k] for k in ("state", "counted", "reported", "count_differs", "cost", "cap", "fee", "first_ms", "chars_per_s",
-                                          "reconnects", "finish", "simulated", "rule", "step", "confirmed", "at_risk", "budget", "if_ended_now", "gas") if k in view}
+                                          "reconnects", "finish", "simulated", "rule", "step", "confirmed", "at_risk", "budget", "preview", "if_ended_now", "gas") if k in view}
         return said
 
     def finish(job: Job) -> str:
@@ -572,9 +583,11 @@ def api_app(requests: Requests, key: str, port: int, most: int) -> FastAPI:
             raise Problem("over_budget", "超过启动时设定的单次上限。没有付款。", 402)
         wish = Wish(wanted.prompt(), wanted.model, ours.max_spend or most, ours.max_spend is not None, ours.max_output_chars, wanted.max_tokens,
                     round(wanted.temperature * 1000), wanted.seed, ours.listing, ours.billing, ANY_STEP if ours.steps_only else None,
-                    ours.stop_at)
+                    ours.preview, stop_at=ours.stop_at)
         if not wish.prompt:
             raise Problem("invalid", "问题是空的。", 400)
+        if ours.preview and not wanted.stream:
+            raise Problem("invalid", "先看一段再决定（preview）需要同时设 stream: true，否则看不到内容。没有付款。", 400)
         job = await asyncio.to_thread(requests.begin, idempotency_key, wish)
         named, at = "chatcmpl-" + job.key[:24], int(time.time())
 
@@ -597,7 +610,7 @@ def api_app(requests: Requests, key: str, port: int, most: int) -> FastAPI:
                 {"index": 0, "delta": delta, "finish_reason": reason}], **more}) + "\n\n"
 
         async def events():
-            sent, heard = 0, time.monotonic()
+            sent, heard, told = 0, time.monotonic(), False
             yield event({"role": "assistant", "content": ""})
             while True:
                 over, text = job.over, job.text  # in this order: nothing is added once it is over
@@ -606,6 +619,9 @@ def api_app(requests: Requests, key: str, port: int, most: int) -> FastAPI:
                     sent, heard = len(text), time.monotonic()
                 if over:
                     break
+                if not told and getattr(job.stream, "preview", None) and job.stream.asked_at:  # which order, and how long
+                    told = True
+                    yield event({}, peercompute=await asyncio.to_thread(about, job))
                 if time.monotonic() - heard > 10:
                     yield ": waiting\n\n"
                     heard = time.monotonic()
@@ -632,7 +648,7 @@ def api_app(requests: Requests, key: str, port: int, most: int) -> FastAPI:
         return requests.streams()
 
     @app.post("/v1/orders/{order}/{action}", dependencies=[Depends(authorize)])
-    def act(order: Annotated[str, Field(pattern=r"^0x[0-9a-f]{64}$")], action: Literal["stop", "fetch", "confirm", "dispute", "reject", "refund"]):
+    def act(order: Annotated[str, Field(pattern=r"^0x[0-9a-f]{64}$")], action: Literal["stop", "continue", "fetch", "confirm", "dispute", "reject", "refund"]):
         return requests.act(order, action)
 
     return app

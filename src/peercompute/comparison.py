@@ -5,7 +5,6 @@ import time
 import unicodedata
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
 from importlib.resources import files
 from math import isfinite
 
@@ -419,8 +418,7 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, eviden
         if shared := seats(info, clock):
             rows[-1]["fleet"] = shared
         if info and (tariff := _by_use(info, chain.deployment)):
-            rows[-1]["metered"] = {k: str(v) if k.endswith("price") else v for k, v in asdict(tariff).items()
-                                   if k != "escrow" and v is not None}
+            rows[-1]["metered"] = tariff.public()
         rows[-1]["pricing"] = market.price_view(e)
         rows[-1]["evidence"] = capacity.view(e.node, rows[-1]["raw"])
         if capacity.flagged[e.seller] - set(capacity.lately.get(e.node, ())):

@@ -70,6 +70,7 @@ uv run python scripts/demo.py config/provider.simulated.toml
 | **挂牌转发。** 在大厅里模拟两个网段互相转发，标明来源、时间和未知项。 | [大厅里的挂牌转发](docs/relay.zh-CN.md) |
 | **流式响应与按量计费。** 边写边读，按量付费且有最高支出，并提供本机统一 API。试验功能。 | [流式与按量计费](docs/streaming.zh-CN.md) · [分段确认、争议与更正](docs/metered-disputes.zh-CN.md)<br>`uv run python scripts/streaming_nodes.py` |
 | **买方预算保护。** 按量订单到额就停，不受卖家影响。 | [买方预算保护](docs/budget.zh-CN.md) |
+| **先看一段再决定。** 只按看到的条件付款，出问题时有办法退出。 | [先看一段与退出方法](docs/buyer-shield.zh-CN.md) |
 | **升级与回退。** 带着在途订单，用两个真实旧版程序实测。 | [升级、回退与兼容矩阵](docs/upgrade-lab.zh-CN.md)<br>`uv run python scripts/upgrade_nodes.py` |
 | **开放格式。** 独立的最小客户端，以及互不混用的两个市场。客户端由本项目自写，目前没有第三方实现。 | [市场互通与开放格式](docs/interop.zh-CN.md)<br>`uv run python scripts/interop_nodes.py` |
 
