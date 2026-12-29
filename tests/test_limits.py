@@ -2,6 +2,7 @@
 
 import http.server
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -157,8 +158,8 @@ def test_openai_adapter(model_server):
 
 
 def test_committed_artifacts_match_the_contracts():
-    if not (ROOT / "contracts/out").exists():
+    if not (ROOT / "contracts/out").exists() and "CI" not in os.environ:
         pytest.skip("run `npm run build` in contracts/ first")
     done = subprocess.run([sys.executable, ROOT / "scripts/sync_artifacts.py", "--check"], capture_output=True, text=True)
-    assert done.returncode == 0, done.stdout
+    assert done.returncode == 0, done.stdout + done.stderr
 

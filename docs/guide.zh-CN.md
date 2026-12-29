@@ -1,8 +1,8 @@
-[PeerCompute](../README.zh-CN.md) / 使用指南　·　[English](guide.en.md)　·　[测试报告](test-report.zh-CN.md)
+[PeerCompute](../README.zh-CN.md) / 使用指南　·　[English](guide.en.md)　·　[订单恢复与接单控制](orders.zh-CN.md)　·　[测试报告](test-report-v0.1.1.zh-CN.md)
 
 # 在本地完成一笔推理交易
 
-第一次使用可直接跳到[安装](#install)。想在付款前检查报价、收到结果后自己决定是否放款，请按第 4 节分步运行。以下示例均使用 **V0.1**、本地链、临时账户和无价值的 mUSD。请勿使用真实钱包密钥。
+第一次使用可直接跳到[安装](#install)。想在付款前检查报价、收到结果后自己决定是否放款，请按第 4 节分步运行。以下示例均使用 **V0.1.1**、本地链、临时账户和无价值的 mUSD。请勿使用真实钱包密钥。
 
 [架构](#architecture) · [订单流程](#order) · [安装](#install) · [分步运行](#manual) · [真实模型](#model) · [双机测试](#network) · [局限](#limits) · [测试](#tests)
 
@@ -63,13 +63,13 @@ sequenceDiagram
 | `Delivered` | 买家确认，或验收超时后任何人调用 `claim` | `Settled` |
 | `Delivered` | 买家在验收期内拒收，双方平分，余下的最小单位归买家。 | `Rejected` |
 
-到期后仍需有人发送交易才能转账。卖家程序运行时会定期检查超期订单。
+到期后仍需有人发送交易才能转账。卖家程序运行时每 5 秒检查一次未结订单。[推理失败、重复付款、崩溃等情况怎么处理](orders.zh-CN.md#trouble)。
 
 <a name="install"></a>
 
 ## 3. 安装
 
-准备 Git、Python 3.11 及以上版本、Node.js 22 和 [uv](https://docs.astral.sh/uv/)。npm 会安装 Foundry 工具。下面以 Bash 为例。
+准备 Git、Python 3.11 及以上版本、Node.js 22 和 [uv](https://docs.astral.sh/uv/)。npm 会安装 Foundry 工具。下面以 Bash 为例。在 Windows PowerShell 里，`uv` 和 `npm` 命令相同，变量改用 `$SELLER = uv run peercompute provider address` 和 `$env:名称 = "值"` 设置。
 
 ```bash
 git clone https://github.com/Viper-Boss/PeerCompute.git
@@ -80,6 +80,12 @@ uv run python scripts/demo.py config/provider.simulated.toml
 ```
 
 检查状态是否为 `Settled`、托管余额是否为零，以及 `checks` 中四项是否全部通过。演示会清理临时环境，下一节需另起一条测试链。
+
+想看买卖双方作为独立程序运行，以及推理中强制结束任一方会怎样，运行[双节点验收](orders.zh-CN.md#two-nodes)：
+
+```bash
+uv run python scripts/two_nodes.py
+```
 
 <a name="manual"></a>
 
@@ -129,15 +135,19 @@ uv run peercompute buyer buy http://127.0.0.1:8700 --seller "$SELLER" --max-spen
 
 | 目的 | 命令 |
 | --- | --- |
-| 查看状态 | `uv run peercompute buyer orders` |
+| 列出全部订单 | `uv run peercompute buyer orders` |
+| 查看一个订单的状态、期限和下一步 | `uv run peercompute buyer status ORDER_ID` |
 | 取回原订单的结果 | `uv run peercompute buyer fetch ORDER_ID` |
+| 离线查看已保存的回答 | `uv run peercompute buyer result ORDER_ID --show` |
 | 确认付款 | `uv run peercompute buyer confirm ORDER_ID` |
 | 验收期内拒收 | `uv run peercompute buyer reject ORDER_ID` |
 | 交付超时后请求退款 | `uv run peercompute buyer refund ORDER_ID` |
 
 > **选择暂不确认，订单仍然有效。** 若想按拒收规则分账，须在验收期结束前执行 `reject`。超时后卖家可以收取全款。
 
-用 `uv run peercompute provider status` 查看卖家状态。将 `status` 换成 `pause` 或 `resume` 可暂停或恢复接单。暂停后不再报价。卖家拒绝已锁款但尚未开始的请求时会退款，进行中的推理会继续完成。
+用 `uv run peercompute provider status` 查看卖家状态。将 `status` 换成 `pause` 或 `resume` 可暂停或恢复接单。暂停后不再报价。已付款但未开始的订单会主动退款，进行中的推理会继续完成。
+
+[找回订单、备份还原、离线列表、暂停规则和接单上限的完整说明](orders.zh-CN.md)
 
 <a name="model"></a>
 
@@ -196,7 +206,7 @@ uv run peercompute buyer orders
 unset PEERCOMPUTE_RPC
 ```
 
-**验收与清理。** 买家订单应为 `Settled`，卖家运行 `uv run peercompute provider status` 核对余额增加 `250000` 个最小单位。在卖家端只关闭本次新增的两条转发。若换用在第三方解密的代理，该服务商也可能读取正文。
+**验收与清理。** 按[双机测试清单](orders.zh-CN.md#checklist)逐项进行。买家订单应为 `Settled`，卖家运行 `uv run peercompute provider status` 核对余额增加 `250000` 个最小单位。在卖家端只关闭本次新增的两条转发。若换用在第三方解密的代理，该服务商也可能读取正文。
 
 ```bash
 tailscale serve --https=443 off
@@ -209,9 +219,9 @@ tailscale serve status
 ## 7. 局限
 
 - **交易公平性。** 买家可以读完再拒收，卖家也可以只交摘要。拒收按比例分账，无人仲裁。开发环境每单上限为 10 mUSD。
-- **验证范围。** 模型和用量由卖家报告。V0.1 按次计费，用量不影响价格。卖家的测试地址就是收款地址。
-- **隐私。** 卖家能读取提示词，默认保留结果一小时，订单数据库保存在本机。买家的订单文件会保留提示词和结果，请勿分享 `.peercompute/`。
-- **容量。** 默认并发为 1，所有访客共享频率限制。机主可手动暂停接单，目前不会自动检测显卡占用。
+- **验证范围。** 模型和用量由卖家报告。V0.1.1 按次计费，用量不影响价格。卖家的测试地址就是收款地址。
+- **隐私。** 卖家能读取提示词，结果保留到验收结束，[默认至少一小时](orders.zh-CN.md#trouble)，订单数据库保存在本机。买家的订单文件会保留提示词和结果，请勿分享 `.peercompute/`。
+- **容量。** 默认并发为 1，所有访客共享频率限制。机主可手动暂停接单，也可[限制未结订单](orders.zh-CN.md#capacity)，目前不会自动检测显卡占用。
 
 提交报告前请阅读[安全说明](../SECURITY.md#中文)。
 
@@ -231,4 +241,4 @@ npm run build --prefix contracts
 uv run python scripts/sync_artifacts.py
 ```
 
-[查看测试记录](test-report.zh-CN.md) · [返回项目首页](../README.zh-CN.md)
+[查看测试记录](test-report-v0.1.1.zh-CN.md) · [返回项目首页](../README.zh-CN.md)

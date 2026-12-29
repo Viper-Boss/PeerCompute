@@ -1,0 +1,2 @@
+# The compiler hashes the sources, so CRLF would change the bytecode.
+* text=auto eol=lf

@@ -22,19 +22,39 @@ def find_anvil() -> str:
 
 
 def start_anvil(port: int) -> subprocess.Popen:
+    """Transactions are mined at once, and an empty block follows every second.
+
+    Without the empty blocks an idle chain's clock stands still: Anvil judges a transaction by the latest
+    block, so refunds and claims would be refused as too early until something else happened to be mined.
+    Old states are dropped instead of piling up on disk. `--prune-history` would do that too, but keeps only
+    the newest state, so any read that coincides with a new block fails with BlockOutOfRangeError.
+    """
     process = subprocess.Popen(
-        [find_anvil(), "--host", "127.0.0.1", "--port", str(port), "--chain-id", str(CHAIN_ID), "--silent"]
+        [find_anvil(), "--host", "127.0.0.1", "--port", str(port), "--chain-id", str(CHAIN_ID), "--silent",
+         "--block-time", "1", "--mixed-mining", "--max-persisted-states", "1"]
     )
-    for _ in range(100):
-        if process.poll() is not None:
-            raise ChainError(f"anvil exited with code {process.returncode} (is port {port} in use?)")
-        try:
-            connect(f"http://127.0.0.1:{port}")
-            return process
-        except ChainError:
-            time.sleep(0.1)
+    try:
+        for _ in range(100):
+            if process.poll() is not None:
+                raise ChainError(f"anvil exited with code {process.returncode} (is port {port} in use?)")
+            try:
+                connect(f"http://127.0.0.1:{port}")
+                return process
+            except ChainError:
+                time.sleep(0.1)
+        raise ChainError("anvil did not start")
+    except BaseException:  # Ctrl+C included: never leave it running unattended
+        stop_anvil(process)
+        raise
+
+
+def stop_anvil(process: subprocess.Popen) -> None:
     process.terminate()
-    raise ChainError("anvil did not start")
+    try:
+        process.wait(5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
 
 
 def deploy(rpc_url: str) -> Deployment:

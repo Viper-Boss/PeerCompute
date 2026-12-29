@@ -4,13 +4,14 @@
   uv run python scripts/demo.py config/provider.qwen.toml      # needs a running model server
 
 Starts its own test chain on a free port and its own provider, using throwaway keys in a temporary
-folder. Exits with 0 only if the trade settled and every balance adds up.
+folder. Exits with 0 only if the trade settled, every balance adds up, and everything it started is gone:
+programs, ports and files.
 """
 
 import argparse
 import json
+import os
 import re
-import signal
 import socket
 import subprocess
 import sys
@@ -22,6 +23,7 @@ import httpx
 
 from peercompute.chain import Chain, Deployment
 from peercompute.config import ProviderConfig
+from peercompute.procs import interrupt_on_termination, spawn, stop
 
 CLI = [sys.executable, "-c", "from peercompute.cli import main; main()"]
 
@@ -32,8 +34,14 @@ def free_port() -> int:
         return probe.getsockname()[1]
 
 
-def wait_for(ready, process: subprocess.Popen, what: str):
-    for _ in range(300):
+def is_open(port: int) -> bool:
+    with socket.socket() as probe:
+        probe.settimeout(0.5)
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
+def wait_for(ready, process: subprocess.Popen, what: str, stop_at: float):
+    while time.monotonic() < stop_at:
         if process.poll() is not None:
             raise SystemExit(f"{what} exited with code {process.returncode}")
         if ready():
@@ -54,59 +62,77 @@ def main() -> int:
     parser.add_argument("config", type=Path)
     parser.add_argument("--prompt", default="In one short sentence, what does a GPU do?")
     parser.add_argument("--max-tokens", type=int, default=48)
+    parser.add_argument("--timeout", type=float, default=300, help="seconds until the trade is abandoned")
     args = parser.parse_args()
+    interrupt_on_termination()
+    stop_at = time.monotonic() + args.timeout
+    utf8 = {**os.environ, "PYTHONUTF8": "1"}
     price = ProviderConfig.load(args.config).offer.price
     chain_port, public_port, admin_port = free_port(), free_port(), free_port()
     rpc, processes, start = f"http://127.0.0.1:{chain_port}", [], 5_000_000
+    code, stubborn = 1, []
 
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
         deployment, homes = tmp / "deployment.json", {r: tmp / r for r in ("provider", "buyer")}
         common = ["--rpc", rpc, "--deployment", str(deployment)]
-        text = args.config.read_text()
+        text = args.config.read_text(encoding="utf-8-sig")
         for name, port in (("public_port", public_port), ("admin_port", admin_port)):
             text = re.sub(rf"^{name}\s*=.*\n", "", text, flags=re.M)
         ports = f"[server]\npublic_port = {public_port}\nadmin_port = {admin_port}\n"
         config = tmp / "provider.toml"
-        config.write_text(text.replace("[server]\n", ports) if "[server]\n" in text else ports + text)
+        config.write_text(text.replace("[server]\n", ports) if "[server]\n" in text else ports + text,
+                          encoding="utf-8")
 
-        def cli(*parts, home=None) -> str:
+        def cli(*parts, home=None, on_failure=lambda: "") -> str:
             command = [*CLI, *map(str, parts), *(["--home", str(homes[home])] if home else [])]
-            done = subprocess.run(command, capture_output=True, text=True)
+            name = " ".join(map(str, parts[:2]))
+            try:
+                done = subprocess.run(command, capture_output=True, encoding="utf-8", env=utf8,
+                                      timeout=max(0.1, stop_at - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                raise SystemExit(f"{name} was not done after {args.timeout:g} seconds in total") from None
             if done.returncode:
-                raise SystemExit(f"{' '.join(map(str, parts[:2]))} failed: {done.stdout}{done.stderr}")
+                raise SystemExit(f"{name} failed: {done.stdout}{done.stderr}{on_failure()}")
             return done.stdout
 
-        log = open(tmp / "provider.log", "w+")
+        def standing(addresses: dict) -> tuple[dict, dict]:
+            chain = Chain(rpc, Deployment.load(deployment))
+            orders = [p.stem for p in (homes["buyer"] / "orders").glob("0x*.json")]
+            return ({i: chain.order(i).state for i in orders},
+                    {who: chain.balance(a) for who, a in (*addresses.items(), ("escrow", chain.deployment.escrow))})
+
+        log = open(tmp / "provider.log", "w+", encoding="utf-8")
         try:
-            processes.append(subprocess.Popen(
-                [*CLI, "dev", "chain", "--port", str(chain_port), "--deployment", str(deployment)], stdout=log))
-            wait_for(deployment.exists, processes[0], "test chain")
+            processes.append(spawn(
+                [*CLI, "dev", "chain", "--port", str(chain_port), "--deployment", str(deployment)],
+                stdout=log, stderr=subprocess.STDOUT, env=utf8))
+            wait_for(deployment.exists, processes[0], "test chain", stop_at)
             seller = cli("provider", "address", home="provider").strip()
             buyer = cli("buyer", "address", home="buyer").strip()
             cli("dev", "faucet", seller, "--amount", 0, *common)
             cli("dev", "faucet", buyer, "--amount", start, *common)
-            processes.append(subprocess.Popen(
+            who = {"buyer": buyer, "seller": seller}
+            processes.append(spawn(
                 [*CLI, "provider", "run", str(config), *common, "--home", str(homes["provider"])],
-                stdout=log, stderr=subprocess.STDOUT))
+                stdout=log, stderr=subprocess.STDOUT, env=utf8))
             url = f"http://127.0.0.1:{public_port}"
-            wait_for(lambda: answers(url + "/v0/info"), processes[1], "provider")
+            wait_for(lambda: answers(url + "/v0/info"), processes[1], "provider", stop_at)
 
             prompt = tmp / "prompt.txt"
-            prompt.write_text(args.prompt)
+            prompt.write_text(args.prompt, encoding="utf-8")
             began = time.monotonic()
             output = cli("buyer", "buy", url, "--max-spend", price, "--prompt-file", prompt, "--max-tokens",
-                         args.max_tokens, "--seller", seller, "--yes", *common, home="buyer")
+                         args.max_tokens, "--seller", seller, "--yes", *common, home="buyer",
+                         on_failure=lambda: "final state and balances: " + json.dumps(standing(who)))
             elapsed = time.monotonic() - began
 
             order_id = re.search(r"^order (0x\w{64})$", output, re.M)[1]
-            record = json.loads((homes["buyer"] / f"orders/{order_id}.json").read_text())
-            chain = Chain(rpc, Deployment.load(deployment))
-            balances = {"buyer": chain.balance(buyer), "seller": chain.balance(seller),
-                        "escrow": chain.balance(chain.deployment.escrow)}
-            state = chain.order(order_id).state
+            record = json.loads((homes["buyer"] / f"orders/{order_id}.json").read_text(encoding="utf-8"))
+            states, balances = standing(who)
+            state = states[order_id]
             log.flush()
-            journal = (tmp / "provider.log").read_text()
+            journal = (tmp / "provider.log").read_text(encoding="utf-8")
             checks = {
                 "order settled": state == "Settled",
                 "balances add up": balances == {"buyer": start - price, "seller": price, "escrow": 0},
@@ -132,15 +158,15 @@ def main() -> int:
                 "output": record["delivery"]["output"],
                 "checks": checks,
             }, indent=2, ensure_ascii=False))
-            return 0 if all(checks.values()) else 1
+            code = 0 if all(checks.values()) else 1
         finally:
-            for process in reversed(processes):
-                process.send_signal(signal.SIGINT)
-                try:
-                    process.wait(15)
-                except subprocess.TimeoutExpired:
-                    process.kill()
+            stubborn = [p.pid for p in reversed(processes) if not stop(p)]
             log.close()
+            left = [port for port in (chain_port, public_port, admin_port) if is_open(port)]
+            if stubborn or left:
+                print(f"cleanup problem: had to kill {stubborn}, ports still open {left}", file=sys.stderr)
+    # Leaving the block deleted the folder; that fails loudly if any program still holds a file in it.
+    return code or int(bool(stubborn or left))
 
 
 if __name__ == "__main__":

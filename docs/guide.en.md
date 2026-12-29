@@ -1,8 +1,8 @@
-[PeerCompute](../README.md) / User guide　·　[简体中文](guide.zh-CN.md)　·　[Test report](test-report.en.md)
+[PeerCompute](../README.md) / User guide　·　[简体中文](guide.zh-CN.md)　·　[Orders and intake](orders.en.md)　·　[Test report](test-report-v0.1.1.en.md)
 
 # Run a local inference trade
 
-For a first run, skip to [installation](#install). Use the manual workflow to inspect quotes and decide when to release payment. All examples use **V0.1** with disposable accounts, a local chain and valueless mUSD. Never use a real wallet key.
+For a first run, skip to [installation](#install). Use the manual workflow to inspect quotes and decide when to release payment. All examples use **V0.1.1** with disposable accounts, a local chain and valueless mUSD. Never use a real wallet key.
 
 [Components](#architecture) · [One order](#order) · [Install](#install) · [Manual run](#manual) · [Local model](#model) · [Two computers](#network) · [Limits](#limits) · [Tests](#tests)
 
@@ -63,13 +63,13 @@ sequenceDiagram
 | `Delivered` | Buyer confirms, or anyone calls `claim` after review expires | `Settled` |
 | `Delivered` | Buyer rejects during review. Buyer gets the odd base unit if any. | `Rejected` |
 
-A deadline alone does not move funds. Someone has to submit a transaction. The running provider checks overdue orders periodically.
+A deadline alone does not move funds. Someone has to submit a transaction. The running provider checks open orders every 5 seconds. [What happens after failures, repeated payments and crashes](orders.en.md#trouble).
 
 <a name="install"></a>
 
 ## 3. Install
 
-Use Git, Python 3.11+, Node.js 22 and [uv](https://docs.astral.sh/uv/). npm installs the Foundry tools. Run the examples below in Bash.
+Use Git, Python 3.11+, Node.js 22 and [uv](https://docs.astral.sh/uv/). npm installs the Foundry tools. Run the examples below in Bash. In Windows PowerShell the `uv` and `npm` commands are the same. Set variables with `$SELLER = uv run peercompute provider address` and `$env:NAME = "value"`.
 
 ```bash
 git clone https://github.com/Viper-Boss/PeerCompute.git
@@ -80,6 +80,12 @@ uv run python scripts/demo.py config/provider.simulated.toml
 ```
 
 Check for `Settled`, `escrow: 0` and four passing checks. This demo uses its own temporary deployment. Start a new chain in the next section.
+
+To see both sides as separate programs, including either one being killed during inference, run the [two-node acceptance](orders.en.md#two-nodes):
+
+```bash
+uv run python scripts/two_nodes.py
+```
 
 <a name="manual"></a>
 
@@ -129,15 +135,19 @@ Replace `ORDER_ID` with the saved ID. Choose the action that matches the state. 
 
 | Goal | Command |
 | --- | --- |
-| Check the state | `uv run peercompute buyer orders` |
+| List all orders | `uv run peercompute buyer orders` |
+| See the state, deadlines and next steps of one order | `uv run peercompute buyer status ORDER_ID` |
 | Resume the same order | `uv run peercompute buyer fetch ORDER_ID` |
+| Read a saved answer offline | `uv run peercompute buyer result ORDER_ID --show` |
 | Accept and pay | `uv run peercompute buyer confirm ORDER_ID` |
 | Reject during review | `uv run peercompute buyer reject ORDER_ID` |
 | Request a refund for overdue delivery | `uv run peercompute buyer refund ORDER_ID` |
 
 > **Declining confirmation leaves the order open.** Use `reject` before review expires to split the payment. After that, the seller can claim the full price.
 
-Check the provider with `uv run peercompute provider status`. Replace `status` with `pause` or `resume` to control intake. Pausing stops new quotes. The provider refunds pending work when it refuses a funded request and finishes an inference already running.
+Check the provider with `uv run peercompute provider status`. Replace `status` with `pause` or `resume` to control intake. Pausing stops new quotes. Paid orders that have not started are refunded without being asked, and an inference already running is finished.
+
+[Recovery, backups, offline lists, pause rules and intake limits in detail](orders.en.md)
 
 <a name="model"></a>
 
@@ -196,7 +206,7 @@ uv run peercompute buyer orders
 unset PEERCOMPUTE_RPC
 ```
 
-**Check and clean up.** Expect `Settled` and a provider balance increase of `250000` base units in `uv run peercompute provider status`. On the provider, turn off only the two forwards created for this test. A third-party proxy that terminates TLS can read the content.
+**Check and clean up.** Use the [checklist](orders.en.md#checklist). Expect `Settled` and a provider balance increase of `250000` base units in `uv run peercompute provider status`. On the provider, turn off only the two forwards created for this test. A third-party proxy that terminates TLS can read the content.
 
 ```bash
 tailscale serve --https=443 off
@@ -209,9 +219,9 @@ tailscale serve status
 ## 7. Limits
 
 - **Fairness.** A buyer can keep an answer and reject it. A provider can post a digest and withhold the answer. Rejection splits the price without arbitration. The dev deployment caps each order at 10 mUSD.
-- **Verification.** The provider reports model identity and usage. V0.1 charges per request. Usage does not change the price. The receiving address is the seller’s test address.
-- **Privacy.** The provider sees the prompt, retains results for one hour by default and keeps the order database locally. The buyer’s local order files retain prompts and results. Keep `.peercompute/` private.
-- **Capacity.** The default concurrency is one. The rate limit is shared. Use manual pause to protect local work. GPU load is not detected automatically.
+- **Verification.** The provider reports model identity and usage. V0.1.1 charges per request. Usage does not change the price. The receiving address is the seller’s test address.
+- **Privacy.** The provider sees the prompt, retains results until the review is over and [at least an hour](orders.en.md#trouble) by default, and keeps the order database locally. The buyer’s local order files retain prompts and results. Keep `.peercompute/` private.
+- **Capacity.** The default concurrency is one. The rate limit is shared. Use manual pause and [intake limits](orders.en.md#capacity) to protect local work. GPU load is not detected automatically.
 
 Read the [security policy](../SECURITY.md) before sharing reports.
 
@@ -231,4 +241,4 @@ npm run build --prefix contracts
 uv run python scripts/sync_artifacts.py
 ```
 
-[Recorded results](test-report.en.md) · [Back to PeerCompute](../README.md)
+[Recorded results](test-report-v0.1.1.en.md) · [Back to PeerCompute](../README.md)

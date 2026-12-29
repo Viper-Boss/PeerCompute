@@ -12,7 +12,7 @@ TARGET = ROOT / "src/peercompute/artifacts"
 
 
 def render(name: str) -> str:
-    raw = json.loads((ROOT / f"contracts/out/{name}.sol/{name}.json").read_text())
+    raw = json.loads((ROOT / f"contracts/out/{name}.sol/{name}.json").read_text(encoding="utf-8"))
     return json.dumps({"abi": raw["abi"], "bytecode": raw["bytecode"]["object"]}, indent=1) + "\n"
 
 
@@ -21,11 +21,11 @@ def main() -> int:
     for name in ("PeerComputeEscrow", "MockUSD"):
         path, text = TARGET / f"{name}.json", render(name)
         if "--check" in sys.argv:
-            if not path.exists() or path.read_text() != text:
+            if not path.exists() or path.read_text(encoding="utf-8") != text:
                 stale = True
                 print(f"stale: {path.relative_to(ROOT)}")
         else:
-            path.write_text(text)
+            path.write_text(text, encoding="utf-8", newline="\n")
     return int(stale)
 
 

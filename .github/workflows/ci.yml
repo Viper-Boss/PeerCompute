@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, python: "3.11" }
+          - { os: ubuntu-24.04, python: "3.13" }
+          - { os: windows-2025, python: "3.12" }
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.11.32
+          enable-cache: false
+      - name: Install locked dependencies
+        run: npm ci --prefix contracts
+      - run: uv sync --locked
+      - name: Build contracts
+        run: npm run build --prefix contracts
+      - name: Contract tests
+        run: npm test --prefix contracts
+      - name: Committed contract artifacts are current
+        run: uv run --locked python scripts/sync_artifacts.py --check
+      - name: Python tests
+        run: uv run --locked pytest -ra --durations=10
+        env:
+          TWO_NODES_REPORT: two-nodes-report.json
+      - name: Report of the two-node acceptance run
+        if: always()
+        shell: bash
+        run: cat two-nodes-report.json
+      - name: Simulated trade, first run
+        run: uv run --locked python scripts/demo.py config/provider.simulated.toml
+      - name: Simulated trade, second run
+        run: uv run --locked python scripts/demo.py config/provider.simulated.toml

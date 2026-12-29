@@ -1,4 +1,4 @@
-[PeerCompute](../README.md) / Test report　·　[简体中文](test-report.zh-CN.md)　·　[Reproduce the tests](guide.en.md#tests)
+[PeerCompute](../README.md) / Test report　·　[简体中文](test-report.zh-CN.md)　·　[Reproduce the tests](guide.en.md#tests)　·　[V0.1.1 report](test-report-v0.1.1.en.md)
 
 # V0.1 test report
 

@@ -1,9 +1,12 @@
 """Provider order journal. Prompts are never stored; outputs are erased after a while."""
 
+import json
 import os
 import sqlite3
 import threading
 from pathlib import Path
+
+from .local import LockedError, hold_lock
 
 # quoted -> running -> done -> closed
 # quoted | running | done -> failed -> refunded
@@ -15,22 +18,80 @@ CREATE TABLE IF NOT EXISTS orders (
   state TEXT NOT NULL DEFAULT 'quoted',
   request_digest TEXT,
   delivery TEXT,
-  completed_at INTEGER
+  completed_at INTEGER,
+  result_ttl INTEGER,
+  erase_after INTEGER,
+  pay_by INTEGER,
+  deliver_by INTEGER
 )
 """
+# pay_by: the last second in which the quote can be paid. deliver_by: known once a payment has been seen; it is
+# the deadline on chain. forget_after, the latest delivery deadline a quote could lead to, is no longer used, but
+# still written: earlier versions need it.
+ADDED_LATER = ("result_ttl", "erase_after", "pay_by", "deliver_by")
+
+# Part of the statements that quote and start, so that the database itself orders them against a pause: once
+# the pause is stored, neither can happen until `end_pause` has decided which orders are refunded.
+NOT_PAUSED = "NOT EXISTS (SELECT 1 FROM settings WHERE name='paused' AND value<>0)"
+
+FINISHED = ("closed", "refunded")
+OPEN = "state NOT IN ('closed', 'refunded')"
 
 
 class Store:
+    """Belongs to one running provider at a time. Opening it recovers from a crash, which means giving up on
+    running orders; doing that while another instance is alive would refund the work it is busy with."""
+
     def __init__(self, path: Path):
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            self._owner = hold_lock(path.with_name(path.name + ".lock"))
+        except LockedError:
+            raise LockedError(f"another provider is running with {path.parent}; nothing was changed") from None
+        try:
+            self._open(path)
+        except BaseException:
+            os.close(self._owner)
+            raise
+
+    def _open(self, path: Path) -> None:
         os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA secure_delete=ON")
         self._db.execute(SCHEMA)
+        self._db.execute("CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value INTEGER NOT NULL)")
+        if self._db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flags'").fetchone():
+            # A development version (10fac0f) kept its pause here. Taken over once: afterwards a setting exists.
+            self._db.execute(
+                "INSERT OR IGNORE INTO settings"
+                " SELECT 'paused', EXISTS (SELECT 1 FROM flags WHERE name='paused')"
+            )
+        # Holds open orders only, so counting them reads neither their contents nor finished orders.
+        self._db.execute(f"CREATE INDEX IF NOT EXISTS open_orders ON orders (state) WHERE {OPEN}")
         self._lock = threading.Lock()
+        columns = {row["name"] for row in self._all("PRAGMA table_info(orders)")}
+        for name in ADDED_LATER:
+            if name not in columns:
+                self._run(f"ALTER TABLE orders ADD COLUMN {name} INTEGER")
+        self._add_payment_deadlines()
         # Work interrupted by a crash is never repeated; the sweeper refunds it.
         self._run("UPDATE orders SET state='failed' WHERE state='running'")
+
+    def _add_payment_deadlines(self) -> None:
+        """Quotes stored by earlier versions: read each deadline from the signed quote, once."""
+        for row in self._all("SELECT id, offer, forget_after FROM orders WHERE state='quoted' AND pay_by IS NULL"):
+            try:
+                pay_by = int(json.loads(row["offer"])["quote"]["expiresAt"])
+            except (ValueError, KeyError, TypeError):
+                pay_by = row["forget_after"]  # later than necessary, never too early
+            self._run("UPDATE orders SET pay_by=? WHERE id=?", pay_by, row["id"])
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
+            if self._owner is not None:
+                os.close(self._owner)
+                self._owner = None
 
     def _run(self, sql: str, *args) -> int:
         with self._lock:
@@ -40,38 +101,119 @@ class Store:
         with self._lock:
             return self._db.execute(sql, args).fetchall()
 
-    def add_quote(self, order_id: str, offer: str, forget_after: int) -> None:
-        self._run("INSERT INTO orders (id, offer, forget_after) VALUES (?,?,?)", order_id, offer, forget_after)
+    def setting(self, name: str) -> int | None:
+        rows = self._all("SELECT value FROM settings WHERE name=?", name)
+        return rows[0]["value"] if rows else None
+
+    def put(self, name: str, value: int) -> None:
+        self._run("INSERT OR REPLACE INTO settings VALUES (?,?)", name, value)
+
+    def end_pause(self, block: int, paid: set[str]) -> list[str]:
+        """All or nothing: orders in `paid` that have not started will be refunded, and the pause is over."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                quoted = [r["id"] for r in self._db.execute("SELECT id FROM orders WHERE state='quoted'")]
+                failed = [order_id for order_id in quoted if order_id in paid]
+                self._db.executemany("UPDATE orders SET state='failed' WHERE id=?", [(i,) for i in failed])
+                self._db.executemany(
+                    "INSERT OR REPLACE INTO settings VALUES (?,?)", [("resumed_after_block", block), ("paused", 0)]
+                )
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+        return failed
+
+    def add_quote(
+        self, order_id: str, offer: str, pay_by: int, forget_after: int, result_ttl: int, limit: int
+    ) -> str | None:
+        """None if stored. Otherwise "paused" or "full", and the quote must not be handed out.
+
+        One statement decides, so neither a pause nor another quote can come between the check and the write.
+        """
+        with self._lock:
+            stored = self._db.execute(
+                "INSERT INTO orders (id, offer, pay_by, forget_after, result_ttl) SELECT ?,?,?,?,?"
+                f" WHERE {NOT_PAUSED} AND (SELECT COUNT(*) FROM orders WHERE {OPEN}) < ?",
+                (order_id, offer, pay_by, forget_after, result_ttl, limit),
+            ).rowcount
+            if stored:
+                return None
+            return "full" if self._db.execute(f"SELECT {NOT_PAUSED}").fetchone()[0] else "paused"
+
+    def open_count(self) -> int:
+        return self._all(f"SELECT COUNT(*) n FROM orders WHERE {OPEN}")[0]["n"]
 
     def get(self, order_id: str) -> sqlite3.Row | None:
         rows = self._all("SELECT * FROM orders WHERE id=?", order_id)
         return rows[0] if rows else None
 
     def start(self, order_id: str, request_digest: str) -> bool:
-        """Atomically claim the only run this order will ever get."""
+        """Atomically claim the only run this order will ever get. False if taken, closed or paused."""
         return 1 == self._run(
-            "UPDATE orders SET state='running', request_digest=? WHERE id=? AND state='quoted'",
+            f"UPDATE orders SET state='running', request_digest=? WHERE id=? AND state='quoted' AND {NOT_PAUSED}",
             request_digest,
             order_id,
         )
 
-    def finish(self, order_id: str, delivery: str, now: int) -> None:
-        self._run("UPDATE orders SET state='done', delivery=?, completed_at=? WHERE id=?", delivery, now, order_id)
+    def finish(self, order_id: str, delivery: str, now: int) -> bool:
+        """False if the order is no longer running; then the result came too late and is not stored."""
+        return 1 == self._run(
+            "UPDATE orders SET state='done', delivery=?, completed_at=? WHERE id=? AND state='running'",
+            delivery, now, order_id,
+        )
 
     def set_delivery(self, order_id: str, delivery: str) -> None:
-        self._run("UPDATE orders SET delivery=? WHERE id=? AND delivery IS NOT NULL", delivery, order_id)
+        self._run(
+            "UPDATE orders SET delivery=? WHERE id=? AND delivery IS NOT NULL AND state IN ('done', 'closed')",
+            delivery, order_id,
+        )
 
     def move(self, order_id: str, old: str, new: str) -> bool:
         return 1 == self._run("UPDATE orders SET state=? WHERE id=? AND state=?", new, order_id, old)
 
-    def open_orders(self) -> list[sqlite3.Row]:
-        return self._all("SELECT * FROM orders WHERE state NOT IN ('closed', 'refunded')")
+    def close_order(self, order_id: str, erase_after: int) -> None:
+        self._run("UPDATE orders SET state='closed', erase_after=? WHERE id=? AND state='done'", erase_after, order_id)
 
-    def erase_outputs(self, completed_before: int) -> None:
-        self._run("UPDATE orders SET delivery=NULL WHERE completed_at < ?", completed_before)
+    def note_payments(self, deadlines: dict[str, int]) -> None:
+        with self._lock:
+            self._db.executemany(
+                "UPDATE orders SET deliver_by=? WHERE id=? AND state='quoted'",
+                [(deliver_by, order_id) for order_id, deliver_by in deadlines.items()],
+            )
 
-    def delete(self, order_id: str) -> None:
-        self._run("DELETE FROM orders WHERE id=?", order_id)
+    def due(self, now: int, paused: bool) -> list[sqlite3.Row]:
+        """Orders the sweeper has to look at on the chain, without their contents.
+
+        A quote only once it cannot be paid any more, or, if a payment is known, once it cannot be delivered
+        any more or the provider is paused.
+        """
+        return self._all(
+            "SELECT id, state, pay_by, deliver_by, completed_at, result_ttl FROM orders"
+            f" WHERE {OPEN} AND (state<>'quoted' OR (deliver_by IS NULL AND pay_by < ?)"
+            " OR (deliver_by IS NOT NULL AND (? OR deliver_by < ?)))",
+            now, paused, now,
+        )
+
+    def quoted_ids(self) -> list[str]:
+        return [row["id"] for row in self._all("SELECT id FROM orders WHERE state='quoted'")]
+
+    def erase_outputs(self, now: int, default_ttl: int) -> None:
+        """Only finished orders lose their output. One that is still open may yet need it.
+
+        Orders closed by V0.1 have no `erase_after`; they keep the rule they were closed under.
+        """
+        self._run(
+            "UPDATE orders SET delivery=NULL WHERE delivery IS NOT NULL"
+            " AND (state='refunded' OR (state='closed' AND COALESCE(erase_after, completed_at + ?) < ?))",
+            default_ttl,
+            now,
+        )
+
+    def forget_quote(self, order_id: str) -> bool:
+        """Only if no payment is known by now; another sweep may have noted one since the caller looked."""
+        return 1 == self._run("DELETE FROM orders WHERE id=? AND state='quoted' AND deliver_by IS NULL", order_id)
 
     def counts(self) -> dict[str, int]:
         return {r["state"]: r["n"] for r in self._all("SELECT state, COUNT(*) n FROM orders GROUP BY state")}

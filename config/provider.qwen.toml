@@ -10,7 +10,9 @@ quote_ttl = 120           # seconds
 delivery_window = 300
 review_window = 600
 result_ttl = 3600         # outputs are erased after this
-max_concurrency = 1
+max_open_orders = 1000    # unpaid quotes included; when full, new buyers get "busy" before they pay
+max_concurrency = 1       # inferences this provider waits for at the same time; after a timeout the model server
+                          # may still be busy with the old request, so limit its own concurrency as well
 inference_timeout = 120
 
 [terms]                   # signed claims about what is sold; not a proof

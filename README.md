@@ -4,7 +4,7 @@
 
 <a name="english"></a><a name="简体中文"></a>
 
-**English** · [简体中文](README.zh-CN.md) · [User guide](docs/guide.en.md) · [Test report](docs/test-report.en.md) · [Roadmap](#roadmap) · [Security](SECURITY.md)
+**English** · [简体中文](README.zh-CN.md) · [User guide](docs/guide.en.md) · [Test report](docs/test-report-v0.1.1.en.md) · [Roadmap](#roadmap) · [Security](SECURITY.md)
 
 </div>
 
@@ -12,12 +12,12 @@
 
 Buy one AI inference directly from a provider. The provider keeps control of the machine. Both sides can check the price, the signed receipt and the final balances.
 
-> **V0.1 · Local prototype**<br>
+> **V0.1.1 · Local prototype**<br>
 > The demo runs on Anvil (chain `31337`) with valueless **mUSD**. It needs no wallet and does not support real USDC. The contract is unaudited. The provider can read your prompt, so use sample data.
 
 ## Run your first trade
 
-Start with Git, Node.js 22, Python 3.11+ and [uv](https://docs.astral.sh/uv/). The simulated provider needs no GPU or model download. The [recorded run](docs/test-report.en.md) used Linux x86-64.
+Start with Git, Node.js 22, Python 3.11+ and [uv](https://docs.astral.sh/uv/). The simulated provider needs no GPU or model download. Every pull request is [tested](docs/test-report-v0.1.1.en.md) on Linux with Python 3.11 and 3.13 and on Windows with Python 3.12.
 
 ```bash
 git clone https://github.com/Viper-Boss/PeerCompute.git
@@ -33,7 +33,9 @@ Look for **`"state": "Settled"`** and four `true` values under `checks`. The [de
 | --- | --- |
 | See the quote before approving payment | [Run the buyer and provider in separate terminals](docs/guide.en.md#manual) |
 | Replace the simulator with a CPU model | [Serve Qwen locally](docs/guide.en.md#model) |
-| Recover an order after a disconnect | [Fetch the original result](docs/guide.en.md#recover) |
+| Recover an order after a disconnect or restart | [Find it, see its state and fetch the result](docs/orders.en.md#recover) |
+| Watch either side being killed during inference | [Run two separate nodes](docs/orders.en.md#two-nodes): `uv run python scripts/two_nodes.py` |
+| Pause a provider or limit open orders | [Control intake](docs/orders.en.md#pause) |
 | Check the balance changes | [Inspect a recorded trade](docs/test-report.en.md#receipt) |
 
 ## How a trade settles

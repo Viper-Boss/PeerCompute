@@ -9,8 +9,8 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from .backends import Backend
-from .chain import Chain, ChainError
+from .backends import Backend, BackendError
+from .chain import UNREACHABLE, Chain, ChainError, Order
 from .config import ProviderConfig
 from .protocol import (
     CHAIN_ID,
@@ -30,12 +30,21 @@ from .protocol import (
     salted_digest,
     sign,
 )
-from .store import Store
+from .store import FINISHED, Store
 
 log = logging.getLogger("peercompute.provider")
-MAX_OPEN_ORDERS = 1000
 FETCH_MAX_AGE = 120
 CHAIN_MARGIN = 10  # seconds kept free for the delivery transaction
+SLOTS_NOTE = (
+    "slots held by this provider; a model server may keep working on a request that timed out here,"
+    " so limit its own concurrency too"
+)
+WHY_NO_QUOTES = {
+    "paused": "paused by the owner; `provider resume` takes orders again",
+    "resuming": "the pause is just ending; this takes a moment",
+    "full": "as many open orders as max_open_orders allows; places become free when unpaid quotes expire"
+            " and when orders are settled, rejected or refunded",
+}
 
 
 class Refused(Exception):
@@ -44,13 +53,86 @@ class Refused(Exception):
         self.status, self.code, self.message = status, code, message
 
 
+def _why(error: Exception) -> str:
+    """For the log. Errors that are not our own may quote the RPC url, which can contain an access key."""
+    return str(error) if isinstance(error, ChainError | Refused) else type(error).__name__
+
+
+class Slots:
+    """Inferences this provider waits for at the same time. Like a semaphore, but it can say how many.
+
+    After a timeout the slot is free again, although the model server may not have noticed that nobody waits.
+    """
+
+    def __init__(self, limit: int):
+        self.limit, self.used, self._lock = limit, 0, threading.Lock()
+
+    def acquire(self) -> bool:
+        with self._lock:
+            if self.used >= self.limit:
+                return False
+            self.used += 1
+            return True
+
+    def release(self) -> None:
+        with self._lock:
+            self.used -= 1
+
+
 class ProviderService:
     def __init__(self, config: ProviderConfig, chain: Chain, backend: Backend, store: Store):
         self.config, self.chain, self.backend, self.store = config, chain, backend, store
         self.address = chain.account.address
         self.escrow = chain.deployment.escrow
-        self.paused = False
-        self._slots = threading.BoundedSemaphore(config.offer.max_concurrency)
+        self._pausing = threading.Lock()
+        # "open", "paused" or, for a moment while resuming, "switching". A pause survives a restart.
+        self._mode = "paused" if store.setting("paused") else "open"
+        self._slots = Slots(config.offer.max_concurrency)
+        self._payments_seen = -1  # last block whose payments are in the journal; starts over with each run
+
+    # -- pausing ------------------------------------------------------------------------------------
+    @property
+    def paused(self) -> bool:
+        return self._mode == "paused"
+
+    @paused.setter
+    def paused(self, value: bool) -> None:
+        self.store.put("paused", int(value))
+        self._mode = "paused" if value else "open"
+
+    def pause(self) -> None:
+        with self._pausing:
+            self.paused = True
+
+    def resume(self) -> None:
+        """Take orders again. One block, C, separates the payments of the pause from those after it.
+
+        Paid in or before C and not started: refunded. Paid after C: a normal order. C is read only once the
+        pause is no longer shown, so whatever was paid while it was shown is refunded, in whatever order the
+        quotes are looked at; and C is read before this returns, so whatever is paid afterwards is valid. In
+        between ("switching") nothing is quoted or started, and only the block of a payment counts.
+
+        The refunds, C and the end of the pause are stored in one step. If anything fails before that, the
+        pause simply goes on; after it, refunds are retried until they succeed, and a marked order never starts.
+        """
+        with self._pausing:
+            if not self.paused:
+                return
+            try:
+                for order_id in self.store.quoted_ids():  # the slow part, still paused
+                    if self.chain.order(order_id).state == "Funded":
+                        self._give_back(order_id, "quoted")
+                self._mode = "switching"
+                block = self.chain.height()
+                refunds = self.store.end_pause(block, self.chain.paid_until(block))
+            except Exception as error:
+                self._mode = "paused"
+                log.warning("still paused: cannot check paid orders: %s", type(error).__name__)
+                raise Refused(503, "still_paused", "cannot check paid orders on the test chain; retry") from None
+            self._mode = "open"
+            log.info("taking orders again, for payments after block %s", block)
+            for order_id in refunds:
+                self._try_refund(order_id)
 
     # -- quoting ------------------------------------------------------------------------------------
     def info(self) -> dict:
@@ -72,11 +154,13 @@ class ProviderService:
     def quote(self, buyer: str) -> Offer:
         if self.paused:
             raise Refused(503, "paused", "provider is not accepting orders")
+        if self._mode == "switching":
+            raise Refused(503, "busy", "provider is just resuming; retry")
         if buyer == self.address:
             raise Refused(400, "bad_buyer", "buyer and seller must differ")
-        if len(self.store.open_orders()) >= MAX_OPEN_ORDERS:
-            raise Refused(503, "busy", "too many open quotes")
-        cfg = self.config.offer
+        cfg, full = self.config.offer, Refused(503, "busy", "too many open orders; try again later")
+        if self.store.open_count() >= cfg.max_open_orders:  # spares the signature; `add_quote` decides
+            raise full
         quote = Quote(
             buyer=buyer,
             seller=self.address,
@@ -97,9 +181,46 @@ class ProviderService:
             signature=sign(quote, self.escrow, self.chain.account),
         )
         order_id = digest(quote, self.escrow)
-        self.store.add_quote(order_id, offer.model_dump_json(), quote.expiresAt + quote.deliveryWindow)
+        refusal = self.store.add_quote(
+            order_id, offer.model_dump_json(), quote.expiresAt, quote.expiresAt + quote.deliveryWindow,
+            cfg.result_ttl, cfg.max_open_orders,
+        )
+        if refusal == "full":
+            raise full
+        if refusal:
+            raise Refused(503, "paused", "provider is not accepting orders")
         log.info("quoted order=%s", order_id)
         return offer
+
+    def status(self) -> dict:
+        """For the owner only."""
+        offer, orders, slots, mode = self.config.offer, self.store.counts(), self._slots.used, self._mode
+        used = sum(number for state, number in orders.items() if state not in FINISHED)
+        reason = {"paused": "paused", "switching": "resuming"}.get(mode)
+        if reason is None and used >= offer.max_open_orders:
+            reason = "full"
+        return {
+            "paused": mode == "paused",
+            "quotes": {"open": reason is None, "reason": reason, "explanation": reason and WHY_NO_QUOTES[reason]},
+            "capacity": {
+                "open_orders": {
+                    "limit": offer.max_open_orders,
+                    "used": used,
+                    "free": max(0, offer.max_open_orders - used),  # the limit may have been lowered
+                },
+                "inference": {
+                    "limit": self._slots.limit,
+                    "used": slots,
+                    "free": self._slots.limit - slots,
+                    "timeout_seconds": offer.inference_timeout,
+                    "note": SLOTS_NOTE,
+                },
+            },
+            "resumed_after_block": self.store.setting("resumed_after_block"),
+            "seller": self.address,
+            "balance": str(self.chain.balance(self.address)),
+            "orders": orders,
+        }
 
     # -- inference ----------------------------------------------------------------------------------
     def infer(self, sent: SignedInference) -> Delivery:
@@ -123,17 +244,26 @@ class ProviderService:
             return self._existing(order_id)
 
         self._check_funding(order_id, offer.quote)
+        self._require_open(order_id, offer)
+        if not self._slots.acquire():
+            raise Refused(503, "busy", "all slots are in use; retry before the delivery deadline")
+        try:
+            if self.store.start(order_id, request_digest):
+                return self._run(order_id, offer, sent, request_digest)
+        finally:
+            self._slots.release()
+        if self._row(order_id)["state"] == "quoted":  # a pause was stored after the check above
+            self._require_open(order_id, offer)
+            raise Refused(503, "busy", "provider is just pausing or resuming; retry")
+        return self._existing(order_id)
+
+    def _require_open(self, order_id: str, offer: Offer) -> None:
+        """Friendly early answer for a paid order. What actually prevents a start is `Store.start`."""
         if self.paused or offer.terms != self.config.terms:
             self._give_back(order_id, "quoted")
             raise Refused(503, "refunded", "provider stopped accepting work; the order is being refunded")
-        if not self._slots.acquire(blocking=False):
-            raise Refused(503, "busy", "all slots are in use; retry before the delivery deadline")
-        try:
-            if not self.store.start(order_id, request_digest):
-                return self._existing(order_id)
-            return self._run(order_id, offer, sent, request_digest)
-        finally:
-            self._slots.release()
+        if self._mode == "switching":
+            raise Refused(503, "busy", "provider is just resuming; retry")
 
     def result(self, sent: SignedFetch) -> Delivery:
         order_id = sent.fetch.orderId
@@ -149,6 +279,9 @@ class ProviderService:
             made = self.backend.generate(
                 sent.prompt, request.maxTokens, request.temperatureMilli / 1000, request.seed
             )
+            if made.completion_tokens > request.maxTokens:
+                # Known to break the buyer's limit, so it must never become payable.
+                raise BackendError("model server exceeded the requested output length")
             salt, now = new_salt(), self.chain.now()
             receipt = Receipt(
                 orderId=order_id,
@@ -165,12 +298,14 @@ class ProviderService:
                 receipt=receipt,
                 signature=sign(receipt, self.escrow, self.chain.account),
             )
-            self.store.finish(order_id, delivery.model_dump_json(), now)
+            in_time = self.store.finish(order_id, delivery.model_dump_json(), now)
         except Exception as error:
             log.warning("inference failed order=%s error=%s", order_id, type(error).__name__)
             self._give_back(order_id, "running")
             raise Refused(502, "inference_failed", "inference failed; the order is being refunded") from None
-        return self._commit(order_id)
+        if not in_time:
+            log.warning("result discarded, order was closed meanwhile order=%s", order_id)
+        return self._existing(order_id)
 
     def _commit(self, order_id: str) -> Delivery:
         """Put the output digest on chain before showing the output to anyone."""
@@ -181,11 +316,11 @@ class ProviderService:
         if delivery.deliver_tx is None:
             try:
                 tx = self.chain.deliver(order_id, delivery.receipt.outputDigest)
-            except (ChainError, OSError) as error:
+            except (ChainError, *UNREACHABLE) as error:
                 # A concurrent caller, or this process before a crash, may have committed it already.
                 if self.chain.order(order_id).output_digest == delivery.receipt.outputDigest:
                     return delivery
-                log.warning("delivery not committed order=%s error=%s", order_id, error)
+                log.warning("delivery not committed order=%s error=%s", order_id, _why(error))
                 raise Refused(503, "chain_unavailable", "result is ready but not committed; retry") from None
             delivery = delivery.model_copy(update={"deliver_tx": tx})
             self.store.set_delivery(order_id, delivery.model_dump_json())
@@ -199,7 +334,7 @@ class ProviderService:
         if state == "running":
             raise Refused(409, "running", "inference is still running")
         if state in ("failed", "refunded"):
-            raise Refused(502, "inference_failed", "inference failed; the order is being refunded")
+            raise Refused(502, "inference_failed", "no result was produced; the order is being refunded")
         return self._commit(order_id)
 
     def _check_funding(self, order_id: str, quote: Quote) -> None:
@@ -208,6 +343,8 @@ class ProviderService:
             raise Refused(402, "not_funded", f"order is {order.state} on chain, not Funded")
         if (order.buyer, order.seller, order.amount) != (quote.buyer, quote.seller, quote.amount):
             raise Refused(402, "not_funded", "on-chain order differs from the quote")
+        # Remember it before anything else can fail or refuse: from here on the order must not be taken for unpaid.
+        self.store.note_payments({order_id: order.deliver_by})
         if order.deliver_by - self.chain.now() < self.config.offer.inference_timeout + CHAIN_MARGIN:
             self._give_back(order_id, "quoted")
             raise Refused(409, "too_late", "not enough time left; the order is being refunded")
@@ -215,43 +352,98 @@ class ProviderService:
     def _give_back(self, order_id: str, state: str) -> None:
         # Only refund what is still in the state we decided on; another request may have started it.
         if self.store.move(order_id, state, "failed"):
-            try:
-                self._refund_failed(order_id)
-            except (ChainError, OSError) as error:
-                log.warning("refund pending order=%s error=%s", order_id, error)
+            self._try_refund(order_id)
+
+    def _try_refund(self, order_id: str) -> None:
+        try:
+            self._refund_failed(order_id)
+        except Exception as error:  # already marked as failed, so the sweeper tries again
+            log.warning("refund pending order=%s error=%s", order_id, _why(error))
 
     def _refund_failed(self, order_id: str) -> None:
-        if self.chain.order(order_id).state == "Funded":
+        """Done only when the chain says so. Every failed order was paid; one the chain does not know stays open."""
+        state = self.chain.order(order_id).state
+        if state == "Funded":
             log.info("refunded order=%s tx=%s", order_id, self.chain.close("refund", order_id))
+        elif state == "None":
+            return self._keep(order_id)
+        elif state != "Refunded":
+            # A delivery believed lost was mined after all: collect or close it like any other.
+            self.store.move(order_id, "failed", "done")
+            return
         self.store.move(order_id, "failed", "refunded")
+
+    @staticmethod
+    def _keep(order_id: str) -> None:
+        log.warning("kept: this order was paid, but the connected chain does not know it order=%s", order_id)
 
     # -- housekeeping -------------------------------------------------------------------------------
     def sweep(self) -> None:
-        """Collect overdue payments, return money for work not done, and erase old outputs."""
-        now = self.chain.now()
-        for row in self.store.open_orders():
+        """Collect overdue payments, return money for work not done, and erase old outputs.
+
+        Deadlines are compared with block time, as the contract does. If the chain cannot be reached nothing
+        is erased: whether an output is still needed is only known from the chain.
+        """
+        now = self.chain.block_time()
+        self._notice_payments()
+        for row in self.store.due(now, self.paused):
             order_id, state = row["id"], row["state"]
             try:
-                if state == "quoted" and now > row["forget_after"]:
-                    if self.chain.order(order_id).state == "Funded":
-                        self.chain.close("refund", order_id)
-                    self.store.delete(order_id)
+                if state == "quoted":
+                    self._settle_quote(order_id, row, now)
                 elif state == "failed":
                     self._refund_failed(order_id)
                 elif state == "done":
                     order = self.chain.order(order_id)
                     if order.state == "Funded" and now <= order.deliver_by:
                         self._commit(order_id)
-                    elif order.state == "Funded":
+                    elif order.state in ("Funded", "Refunded"):
                         self._give_back(order_id, "done")
-                    elif order.state == "Delivered" and now > order.review_by:
-                        log.info("claimed order=%s tx=%s", order_id, self.chain.close("claim", order_id))
-                        self.store.move(order_id, "done", "closed")
-                    elif order.state != "Delivered":
-                        self.store.move(order_id, "done", "closed")
-            except (ChainError, Refused, OSError) as error:
-                log.warning("sweep will retry order=%s error=%s", order_id, error)
-        self.store.erase_outputs(now - self.config.offer.result_ttl)
+                    elif order.state == "None":
+                        self._keep(order_id)
+                    elif order.state == "Delivered" and now <= order.review_by:
+                        pass  # the buyer may still fetch the result and decide
+                    else:
+                        if order.state == "Delivered":
+                            log.info("claimed order=%s tx=%s", order_id, self.chain.close("claim", order_id))
+                        self.store.close_order(order_id, self._erase_after(row, order))
+            except Exception as error:  # whatever it is, the other orders must not wait for this one
+                log.warning("sweep will retry order=%s error=%s", order_id, _why(error))
+        self.store.erase_outputs(now, self.config.offer.result_ttl)
+
+    def _notice_payments(self) -> None:
+        """One query for all payments since the last sweep, so that no unexpired quote has to be asked about."""
+        try:
+            last = self.chain.height()
+            first = self._payments_seen + 1 if self._payments_seen <= last else 0  # else it is another chain
+            if first <= last:
+                self.store.note_payments(self.chain.payments(first, last))
+                self._payments_seen = last
+        except Exception as error:
+            # Not lost: the next sweep starts at the same block, and at `pay_by` each quote is looked up anyway.
+            log.warning("cannot read payments, will retry: %s", _why(error))
+
+    def _settle_quote(self, order_id: str, row, now: int) -> None:
+        """An order nobody has started, once `Store.due` picks it. Without a known payment that is after `pay_by`,
+        in a block read before the order: if it is unpaid now, it can never be paid any more."""
+        order = self.chain.order(order_id)
+        if order.state == "None":
+            if row["deliver_by"] is not None:
+                self._keep(order_id)
+            else:
+                self.store.forget_quote(order_id)
+        elif order.state != "Funded" or now > order.deliver_by or self.paused:
+            # `paused` is read after the order: the pause may have ended, and the order been paid, meanwhile.
+            # Loses to a request that starts the order at the same moment, and vice versa.
+            self._give_back(order_id, "quoted")
+        elif row["deliver_by"] != order.deliver_by:
+            self.store.note_payments({order_id: order.deliver_by})
+
+    def _erase_after(self, row, order: Order) -> int:
+        """Through the review window, and for the promised time since the result went on chain."""
+        committed = order.review_by - order.review_window
+        promised = row["result_ttl"] or self.config.offer.result_ttl
+        return max(order.review_by, committed + promised)
 
     def _row(self, order_id: str):
         row = self.store.get(order_id)
@@ -320,9 +512,11 @@ def _new_app() -> FastAPI:
     def refused(_, error: Refused):
         return JSONResponse({"error": error.code, "message": error.message}, error.status)
 
-    @app.exception_handler(ChainError)
-    def chain_down(_, error: ChainError):
+    def chain_down(_, error: Exception):  # never shows the error, which may quote the RPC url
         return JSONResponse({"error": "chain_unavailable", "message": "test chain unavailable"}, 503)
+
+    for kind in (ChainError, *UNREACHABLE):
+        app.add_exception_handler(kind, chain_down)
 
     @app.exception_handler(RequestValidationError)
     def invalid(_, error: RequestValidationError):
@@ -369,21 +563,16 @@ def admin_app(service: ProviderService, token: str) -> FastAPI:
 
     @app.get("/status", dependencies=[Depends(authorize)])
     def status():
-        return {
-            "paused": service.paused,
-            "seller": service.address,
-            "balance": str(service.chain.balance(service.address)),
-            "orders": service.store.counts(),
-        }
+        return service.status()
 
     @app.post("/pause", dependencies=[Depends(authorize)])
     def pause():
-        service.paused = True
+        service.pause()
         return {"paused": True}
 
     @app.post("/resume", dependencies=[Depends(authorize)])
     def resume():
-        service.paused = False
+        service.resume()
         return {"paused": False}
 
     return app

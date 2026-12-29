@@ -1,6 +1,7 @@
 """Buyer: checks an offer before paying, and a delivery before confirming."""
 
 import json
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,8 +11,8 @@ import httpx
 from pydantic import ValidationError
 
 from .backends import is_loopback
-from .chain import Chain, Order
-from .local import write_private
+from .chain import Chain, ChainError, Order
+from .local import file_lock, read_private, write_private
 from .protocol import (
     CHAIN_ID,
     PROTOCOL,
@@ -44,6 +45,10 @@ class ProviderRefused(BuyerError):
         self.code = code
 
 
+class UnusableRecord(BuyerError):
+    """The file of an order exists, but must not be used for it. Messages never quote what is in it."""
+
+
 @dataclass
 class Purchase:
     """Everything needed to resume after a crash. Contains the prompt, so it is kept in a private file."""
@@ -53,6 +58,9 @@ class Purchase:
     sent: SignedInference
     fund_tx: str | None = None
     delivery: Delivery | None = None
+    # Whether `delivery` passed every check, the one against the chain included, when it was received.
+    # None in records of earlier versions, which kept a first delivery whether it had passed or not.
+    delivery_ok: bool | None = None
 
     @property
     def order_id(self) -> str:
@@ -66,18 +74,26 @@ class Purchase:
                 "sent": self.sent.model_dump(),
                 "fund_tx": self.fund_tx,
                 "delivery": self.delivery and self.delivery.model_dump(),
+                "delivery_ok": self.delivery_ok,
             }
         )
 
     @classmethod
     def from_json(cls, text: str) -> "Purchase":
         raw = json.loads(text)
+        # By type: in Python 0 == False and 1 == True, but in a record a number is a mistake, not a verdict.
+        for name, kinds in (("url", str), ("fund_tx", str | None), ("delivery", dict | None)):
+            if not isinstance(raw[name], kinds):
+                raise ValueError(name)
+        if not isinstance(delivery_ok := raw.get("delivery_ok"), bool | None):
+            raise ValueError("delivery_ok")
         return cls(
             raw["url"],
             Offer.model_validate(raw["offer"]),
             SignedInference.model_validate(raw["sent"]),
             raw["fund_tx"],
-            Delivery.model_validate(raw["delivery"]) if raw["delivery"] else None,
+            Delivery.model_validate(raw["delivery"]) if raw["delivery"] is not None else None,
+            delivery_ok,
         )
 
 
@@ -90,10 +106,55 @@ def check_url(url: str) -> str:
     return url.rstrip("/")
 
 
+ORDER_ID = r"0x[0-9a-f]{64}"
+
+
+def _check_id(order_id: str) -> None:
+    if not re.fullmatch(ORDER_ID, order_id):
+        raise BuyerError("not an order id")
+
+
+def stored_purchase(home: Path, order_id: str) -> Purchase | None:
+    """The buyer's record of exactly this order, if there is one. The only way records are read.
+
+    Creates nothing: no folder, no lock, no key. The name of a file proves nothing, since files get restored or
+    copied by hand; the order id is recomputed from the signed quote, and request and result must name it too.
+    """
+    _check_id(order_id)
+    try:
+        purchase = Purchase.from_json(read_private(home / "orders" / f"{order_id}.json"))
+        named = {purchase.order_id, digest(purchase.offer.quote, purchase.offer.escrow)}
+        if purchase.delivery:
+            named.add(purchase.delivery.receipt.orderId)
+    except FileNotFoundError:
+        return None
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):  # the details may quote the prompt
+        raise UnusableRecord(f"the local record of order {order_id} is damaged; it was left unchanged") from None
+    except OSError:  # a folder of that name, no permission, ...
+        raise UnusableRecord(f"the local record of order {order_id} cannot be read") from None
+    if named != {order_id}:
+        raise UnusableRecord(f"the local record of order {order_id} belongs to another order; it was left unchanged")
+    return purchase
+
+
+def recorded_orders(home: Path) -> tuple[list[str], int] | None:
+    """Order ids by file name, sorted, and how many other files there are. None if there is no folder.
+
+    Only a name that is exactly an order id counts; any other could be anything, so it is not even passed on.
+    """
+    try:
+        names = [path.name for path in (home / "orders").iterdir()]
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    ids = sorted(name[:-5] for name in names if re.fullmatch(ORDER_ID + r"\.json", name))
+    return ids, sum(not name.startswith(".") for name in names) - len(ids)
+
+
 class BuyerService:
     def __init__(self, chain: Chain, home: Path, verifier: Verifier | None = None, client=None):
-        self.chain, self.orders = chain, home / "orders"
-        self.address, self.escrow = chain.account.address, chain.deployment.escrow
+        self.chain, self.home, self.orders = chain, home, home / "orders"
+        self.address = chain.account and chain.account.address  # without a key, only reading works
+        self.escrow = chain.deployment.escrow
         self.verifier = verifier or ConsistencyVerifier()
         self.http = client or httpx.Client(timeout=30, follow_redirects=False)
 
@@ -148,34 +209,64 @@ class BuyerService:
         require_signer(quote, self.escrow, offer.signature, quote.seller)
 
     def fund(self, url: str, offer: Offer, prompt: str, max_tokens: int, temperature_milli: int = 0, seed: int = 0) -> Purchase:
-        """Spends test money. Call only after the user agreed to this exact offer."""
+        """Spends test money. Call only after the user agreed to this exact offer.
+
+        Repeating a call with the same offer and request resumes it and never pays twice. A different request
+        for the same offer is refused, and the recorded order stays as it is.
+        """
         if not 0 < len(prompt) <= offer.terms.max_prompt_chars:
             raise BuyerError(f"prompt must have 1 to {offer.terms.max_prompt_chars} characters")
         if not 0 < max_tokens <= offer.terms.max_output_tokens:
             raise BuyerError(f"output length must be 1 to {offer.terms.max_output_tokens} tokens")
-        amount = offer.quote.amount
-        if (held := self.chain.balance(self.address)) < amount:
-            raise BuyerError(f"insufficient balance: have {held}, need {amount}")
+        order_id = digest(offer.quote, self.escrow)
+        with self._locked():
+            purchase = self._read(order_id)
+            if purchase is None:
+                if (held := self.chain.balance(self.address)) < offer.quote.amount:
+                    raise BuyerError(f"insufficient balance: have {held}, need {offer.quote.amount}")
+                sent = self._sign_request(order_id, prompt, max_tokens, temperature_milli, seed)
+                purchase = Purchase(check_url(url), offer, sent)
+                self._write(purchase)  # before any money moves
+            else:
+                old = purchase.sent.request
+                same = (purchase.sent.prompt, old.maxTokens, old.temperatureMilli, old.seed)
+                if same != (prompt, max_tokens, temperature_milli, seed) or purchase.offer != offer:
+                    raise BuyerError(f"order {order_id} already has a different request; it was left unchanged")
+            self._pay(purchase)
+        return purchase
+
+    def _pay(self, purchase: Purchase) -> None:
+        if purchase.fund_tx is not None:
+            return
+        quote = purchase.offer.quote
+        if self.chain.order(purchase.order_id).state == "None":
+            # Should this fail or its answer get lost, the contract still accepts one payment per quote.
+            if self.chain.block_time() > quote.expiresAt:
+                raise ChainError("InvalidQuote: the quote has expired; nothing was authorised or paid")
+            # An earlier attempt may have got as far as the authorisation. Only this buyer can make the escrow
+            # use it, and only for the amount of a quote.
+            if self.chain.allowance() < quote.amount:
+                self.chain.approve(quote.amount)
+            purchase.fund_tx = self.chain.fund(quote, purchase.offer.signature)
+        else:
+            purchase.fund_tx = self.chain.find_fund_tx(purchase.order_id)
+        self._write(purchase)
+
+    def _sign_request(self, order_id: str, prompt: str, max_tokens: int, temperature_milli: int, seed: int):
         salt = new_salt()
         request = InferenceRequest(
-            orderId=digest(offer.quote, self.escrow),
+            orderId=order_id,
             promptDigest=salted_digest(salt, prompt),
             maxTokens=max_tokens,
             temperatureMilli=temperature_milli,
             seed=seed,
         )
-        sent = SignedInference(
+        return SignedInference(
             request=request,
             prompt=prompt,
             prompt_salt=salt,
             signature=sign(request, self.escrow, self.chain.account),
         )
-        purchase = Purchase(check_url(url), offer, sent)
-        self.save(purchase)  # before any money moves
-        self.chain.approve(amount)
-        purchase.fund_tx = self.chain.fund(offer.quote, offer.signature)
-        self.save(purchase)
-        return purchase
 
     def collect(self, purchase: Purchase, wait: float = 300) -> Verdict:
         """Ask for the inference, or for its stored result. Safe to repeat: an order runs at most once."""
@@ -204,8 +295,8 @@ class BuyerService:
             raise ProtocolError("malformed delivery") from error
         order = self.chain.order(purchase.order_id)
         verdict = self.verifier.check(purchase.offer, purchase.sent, delivery, order)
-        purchase.delivery = delivery
-        self.save(purchase)
+        purchase.delivery, purchase.delivery_ok = delivery, verdict.ok
+        self._record(purchase, keep_old=not verdict.ok)
         return verdict
 
     def order(self, order_id: str) -> Order:
@@ -214,16 +305,39 @@ class BuyerService:
     def close(self, action: str, order_id: str) -> str:
         return self.chain.close(action, order_id)
 
-    def save(self, purchase: Purchase) -> None:
+    # -- records ------------------------------------------------------------------------------------
+    def _locked(self):
+        return file_lock(self.orders / ".lock", wait=90)
+
+    def _write(self, purchase: Purchase) -> None:
         write_private(self.orders / f"{purchase.order_id}.json", purchase.to_json())
 
+    def _read(self, order_id: str) -> Purchase | None:
+        return stored_purchase(self.home, order_id)
+
+    def _record(self, purchase: Purchase, keep_old: bool) -> None:
+        """Add a delivery to the stored order without losing anything already stored."""
+        with self._locked():
+            stored = self._read(purchase.order_id) or purchase
+            if stored.sent != purchase.sent:
+                raise BuyerError("the stored order has a different request; it was left unchanged")
+            if stored.delivery is None or not keep_old:
+                stored.delivery, stored.delivery_ok = purchase.delivery, purchase.delivery_ok
+            stored.fund_tx = stored.fund_tx or self.chain.find_fund_tx(purchase.order_id)
+            purchase.fund_tx = stored.fund_tx
+            self._write(stored)
+
     def load(self, order_id: str) -> Purchase:
-        if len(order_id) != 66 or not all(c in "0123456789abcdefx" for c in order_id):
-            raise BuyerError("not an order id")
-        try:
-            return Purchase.from_json((self.orders / f"{order_id}.json").read_text())
-        except FileNotFoundError:
-            raise BuyerError("no such order in this buyer's records") from None
+        """A record that is safe to act on. It holds a signed request, which would work without this key."""
+        purchase = self._read(order_id)
+        if purchase is None:
+            raise BuyerError("no such order in this buyer's records")
+        if purchase.offer.quote.buyer != self.address:
+            raise UnusableRecord(f"the local record of order {order_id} belongs to another buyer")
+        if purchase.offer.escrow != self.escrow:
+            raise UnusableRecord(f"order {order_id} was made with another escrow contract than the configured one")
+        return purchase
 
     def list_ids(self) -> list[str]:
-        return sorted(p.stem for p in self.orders.glob("0x*.json"))
+        found = recorded_orders(self.home)
+        return found[0] if found else []

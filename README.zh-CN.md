@@ -2,7 +2,7 @@
 
 <div align="center">
 
-[English](README.md) · **简体中文** · [使用指南](docs/guide.zh-CN.md) · [测试报告](docs/test-report.zh-CN.md) · [路线图](#路线图) · [安全说明](SECURITY.md#中文)
+[English](README.md) · **简体中文** · [使用指南](docs/guide.zh-CN.md) · [测试报告](docs/test-report-v0.1.1.zh-CN.md) · [路线图](#路线图) · [安全说明](SECURITY.md#中文)
 
 </div>
 
@@ -10,12 +10,12 @@
 
 买家可以直接向卖家购买一次 AI 推理。卖家保留设备控制权，双方都能核对报价、签名收据和最终余额。
 
-> **V0.1 · 本地原型**<br>
+> **V0.1.1 · 本地原型**<br>
 > 演示只使用 Anvil 本地链（链 ID `31337`）和无实际价值的 **mUSD 测试币**，无需钱包，尚未接入真实 USDC。合约未经审计。卖家能看到提示词，请只用虚构示例。
 
 ## 跑通第一笔交易
 
-准备 Git、Node.js 22、Python 3.11 及以上版本和 [uv](https://docs.astral.sh/uv/)。模拟交易无需显卡，也不用下载模型。[已有测试记录](docs/test-report.zh-CN.md)使用的是 Linux x86-64。
+准备 Git、Node.js 22、Python 3.11 及以上版本和 [uv](https://docs.astral.sh/uv/)。模拟交易无需显卡，也不用下载模型。每个 PR 都会在 Linux（Python 3.11、3.13）和 Windows（Python 3.12）上[自动测试](docs/test-report-v0.1.1.zh-CN.md)。
 
 ```bash
 git clone https://github.com/Viper-Boss/PeerCompute.git
@@ -31,7 +31,9 @@ uv run python scripts/demo.py config/provider.simulated.toml
 | --- | --- |
 | 付款前自己核对报价 | [分终端运行买家和卖家](docs/guide.zh-CN.md#manual) |
 | 换成 CPU 上运行的真实模型 | [在本机运行 Qwen](docs/guide.zh-CN.md#model) |
-| 断线后找回原订单 | [重新取回结果](docs/guide.zh-CN.md#recover) |
+| 断线或重启后找回原订单 | [查订单、看状态、取回结果](docs/orders.zh-CN.md#recover) |
+| 看推理中强制结束任一方会怎样 | [运行两个独立节点](docs/orders.zh-CN.md#two-nodes)：`uv run python scripts/two_nodes.py` |
+| 暂停接单或限制未结订单 | [控制接单](docs/orders.zh-CN.md#pause) |
 | 逐项核对余额变化 | [查看一笔实测订单](docs/test-report.zh-CN.md#receipt) |
 
 ## 一笔订单如何结算

@@ -1,4 +1,4 @@
-[PeerCompute](../README.zh-CN.md) / 测试报告　·　[English](test-report.en.md)　·　[复现测试](guide.zh-CN.md#tests)
+[PeerCompute](../README.zh-CN.md) / 测试报告　·　[English](test-report.en.md)　·　[复现测试](guide.zh-CN.md#tests)　·　[V0.1.1 报告](test-report-v0.1.1.zh-CN.md)
 
 # V0.1 测试报告
 

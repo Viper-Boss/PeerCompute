@@ -1,11 +1,13 @@
 """Access to the local test chain. Every other chain is refused."""
 
 import json
+import re
 import threading
 import time
 from dataclasses import asdict, dataclass
 from importlib.resources import files
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from eth_utils import keccak
 from web3 import HTTPProvider, Web3
@@ -26,10 +28,13 @@ class Deployment:
 
     @classmethod
     def load(cls, path: Path) -> "Deployment":
-        return cls(**json.loads(Path(path).read_text()))
+        return cls(**json.loads(Path(path).read_text(encoding="utf-8")))
 
     def save(self, path: Path) -> None:
-        Path(path).write_text(json.dumps(asdict(self), indent=2) + "\n")
+        """In one step, so that nobody waiting for the file reads half of it."""
+        temporary = Path(f"{path}.tmp")
+        temporary.write_text(json.dumps(asdict(self), indent=2) + "\n", encoding="utf-8")
+        temporary.replace(path)
 
 
 @dataclass(frozen=True)
@@ -45,7 +50,7 @@ class Order:
 
 
 def load_artifact(name: str) -> dict:
-    return json.loads((files("peercompute") / "artifacts" / f"{name}.json").read_text())
+    return json.loads((files("peercompute") / "artifacts" / f"{name}.json").read_text(encoding="utf-8"))
 
 
 def _error_names() -> dict[str, str]:
@@ -61,12 +66,17 @@ def _error_names() -> dict[str, str]:
 _ERRORS = _error_names()
 
 
-def _explain(error: Exception) -> str:
+UNREACHABLE = (Web3Exception, OSError)  # their messages may quote the RPC url, which can contain an access key
+
+
+def explain(error: Exception) -> str:
+    if isinstance(error, OSError):
+        return f"test chain unreachable: {type(error).__name__}"
     text = str(error)
     for selector, name in _ERRORS.items():
         if selector in text:
             return name
-    return text[:300]
+    return re.sub(r"\S*://\S*", "(url)", text)[:300]
 
 
 def connect(rpc_url: str) -> Web3:
@@ -74,7 +84,9 @@ def connect(rpc_url: str) -> Web3:
     try:
         actual = w3.eth.chain_id
     except Exception as error:
-        raise ChainError(f"cannot reach test chain at {rpc_url}") from error
+        parts = urlsplit(rpc_url)
+        host = f"{parts.hostname}:{parts.port}" if parts.port else parts.hostname
+        raise ChainError(f"cannot reach test chain at {host}") from None
     if actual != CHAIN_ID:
         raise ChainError(f"refusing chain id {actual}: only the local test chain {CHAIN_ID} is allowed")
     return w3
@@ -95,9 +107,13 @@ class Chain:
         if self.escrow.functions.token().call() != deployment.token:
             raise ChainError("escrow uses a different token than configured")
 
+    def block_time(self) -> int:
+        """Time of the latest block. A deadline has passed for the contract only once this is beyond it."""
+        return self.w3.eth.get_block("latest")["timestamp"]
+
     def now(self) -> int:
-        """Chain time. An idle test chain mines no blocks, so its latest block may be old."""
-        return max(int(time.time()), self.w3.eth.get_block("latest")["timestamp"])
+        """Cautious clock for "is there still time?": the later of this computer's and the chain's."""
+        return max(int(time.time()), self.block_time())
 
     def order(self, order_id: str) -> Order:
         raw = self.escrow.functions.getOrder(order_id).call()
@@ -125,7 +141,7 @@ class Chain:
                 sent = self.w3.eth.send_raw_transaction(self.account.sign_transaction(tx).raw_transaction)
                 mined = self.w3.eth.wait_for_transaction_receipt(sent, timeout=30)
         except (Web3Exception, ValueError, OSError) as error:
-            raise ChainError(_explain(error)) from error
+            raise ChainError(explain(error)) from error
         if mined["status"] != 1:
             raise ChainError("transaction reverted")
         return "0x" + bytes(sent).hex()
@@ -133,8 +149,31 @@ class Chain:
     def approve(self, amount: int) -> str:
         return self._send(self.token.functions.approve(self.deployment.escrow, amount))
 
+    def allowance(self) -> int:
+        """How much the escrow may still take from this account."""
+        return self.token.functions.allowance(self.account.address, self.deployment.escrow).call()
+
     def fund(self, quote: Quote, signature: str) -> str:
         return self._send(self.escrow.functions.fund(tuple(quote.model_dump().values()), signature))
+
+    def height(self) -> int:
+        return self.w3.eth.block_number
+
+    def payments(self, first: int, last: int) -> dict[str, int]:
+        """Orders of this seller paid in these blocks, with their delivery deadlines. One query for all of them."""
+        logs = self.escrow.events.Funded.get_logs(
+            argument_filters={"seller": self.account.address}, from_block=first, to_block=last
+        )
+        return {"0x" + bytes(entry["args"]["orderId"]).hex(): entry["args"]["deliverBy"] for entry in logs}
+
+    def paid_until(self, block: int) -> set[str]:
+        """Orders of this seller paid in or before `block`, all judged by the same moment."""
+        return set(self.payments(0, block))
+
+    def find_fund_tx(self, order_id: str) -> str | None:
+        """The payment of an order, in case this buyer stopped before writing it down."""
+        logs = self.escrow.events.Funded.get_logs(argument_filters={"orderId": order_id}, from_block=0)
+        return "0x" + bytes(logs[0]["transactionHash"]).hex() if logs else None
 
     def deliver(self, order_id: str, output_digest: str) -> str:
         return self._send(self.escrow.functions.deliver(order_id, output_digest))

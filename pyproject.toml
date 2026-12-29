@@ -1,6 +1,6 @@
 [project]
 name = "peercompute"
-version = "0.1.0"
+version = "0.1.1"
 description = "Peer-to-peer AI inference trade prototype (local test chain only)"
 readme = "README.md"
 license = "AGPL-3.0-only"
@@ -29,3 +29,4 @@ packages = ["src/peercompute"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["scripts"]
