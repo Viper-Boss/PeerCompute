@@ -78,6 +78,7 @@ class QuoteWanted(Body):
     revision: int = Field(ge=1)
     budget: Amount
     instead_of: OrderId | None = None
+    haggle: bool = False  # bid for less first, never above the budget
 
 
 class StreamWanted(Body):
@@ -317,7 +318,12 @@ class Hall:
         self._confirmed(service, entry)
         priced = None
         if entry.listing.pricing:
-            priced = negotiation.request_priced(service, entry, budget, Tape(service.chain))
+            if wanted.haggle:
+                priced, _ = negotiation.negotiate(service, entry, budget, Tape(service.chain))
+                if priced is None:
+                    raise Problem("no_agreement", "双方的价格范围没有谈拢，没有成交，也没有付款。")
+            else:
+                priced = negotiation.request_priced(service, entry, budget, Tape(service.chain))
         offer = priced.offer if priced else service.request_offer(entry.listing.url, budget, entry.seller)
         trading.check_against_listing(offer, entry, priced)
         info = service.info(entry.listing.url)
@@ -351,9 +357,9 @@ class Hall:
             "seller": d.entry.seller, "model": label(d.offer.terms.model), "price": str(quote.amount),
             "budget": str(d.budget), "fee": str(costs["maintenance_fee"]), "seller_net": str(costs["seller_net"]),
             "if_rejected": {k: str(v) for k, v in costs["if_you_reject"].items()},
-            "pricing": {k: str(v) if k in ("now", "base", "floor", "cap") and v is not None else v
+            "pricing": {k: str(v) if k in trading.PRICES and v is not None else v
                         for k, v in pricing.items()},
-            "price_block": d.priced and d.priced.tag.block,
+            "price_block": d.priced and d.priced.tag.block, "list_price": d.priced and str(d.priced.tag.listAmount),
             "expires_in": max(0, quote.expiresAt - d.service.chain.now()), "held_for": left,
             "delivery_window": quote.deliveryWindow, "review_window": quote.reviewWindow,
             "max_prompt_chars": d.offer.terms.max_prompt_chars, "max_output_tokens": d.offer.terms.max_output_tokens,

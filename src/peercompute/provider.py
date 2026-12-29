@@ -308,7 +308,7 @@ class ProviderService:
         view = self._tape.view(self.address, self._service)
         amount = view.price(rule)
         if amount is None:
-            raise Refused(503, "no_price", f"no automatic price: {view.market.status}")
+            raise Refused(503, "no_price", f"no automatic price: {view.market.reason(rule)}")
         return amount, view
 
     def _price_or_none(self) -> int | None:
@@ -328,7 +328,7 @@ class ProviderService:
             "mode": rule.mode, "rule": rule.model_dump(mode="json"), "rule_digest": rule.digest(),
             "period": view.period, "valid_until": (view.period + 1) * 3600, "block": view.block,
             "block_hash": view.block_hash, "base": base and str(base), "demand_bps": view.market.push(rule),
-            "price": amount and str(amount), "status": view.market.status if rule.mode == "market" else "ok",
+            "price": amount and str(amount), "status": view.market.reason(rule), "source": view.market.source(rule),
         }
 
     def info(self) -> dict:

@@ -12,6 +12,11 @@ Within the band, demand moves the price as in EIP-1559: when more than half of t
 it goes up, otherwise down, by at most an eighth of the band each hour. Nothing is burnt, and the fee of the market is
 the same as for fixed prices. Many invented accounts that trade among themselves can still move a median; floor, cap
 and the buyer's own limit are what protects then.
+
+Rule 2 is the same for `market` with stricter limits, see `GUARDED`: more independent traders, orders from several
+hours, fresher ones, and no more than a quarter up or down within a day, because an eighth in each hour would still be
+seventeen times the price after one day. Where the market says too little, the seller's own `fallback` is charged and
+named as such, or nothing is sold. Listings that name rule 1 keep it, digest and all.
 """
 
 import json
@@ -33,6 +38,22 @@ FULL = 10_000  # basis points
 TARGET = 5_000  # of the capacity
 MIN_SELLERS, MIN_BUYERS, MIN_PAIRS = 3, 5, 8
 OWN_ORDERS, OWN_BUYERS = 5, 3
+
+
+@dataclass(frozen=True)
+class Limits:
+    """What the orders of others must be like to make a price."""
+
+    sellers: int
+    buyers: int
+    pairs: int
+    fresh: int  # hours
+    hours: int = 1  # different ones in which the orders ended, so that one burst makes no market
+    day: int | None = None  # at most one part in so many within a day
+
+
+OPEN = Limits(MIN_SELLERS, MIN_BUYERS, MIN_PAIRS, FRESH)
+GUARDED = Limits(5, 10, 20, 3, 3, 4)
 Amount = Annotated[int, Field(gt=0, lt=2**256, strict=True)]
 Points = Annotated[int, Field(ge=0, le=FULL, strict=True)]
 
@@ -64,6 +85,20 @@ class PriceRule(Message):
         return "0x" + keccak(text=text).hex()
 
 
+class GuardedRule(PriceRule):
+    """Another type and not only another number: a field more would change the digest of every rule 1."""
+
+    rule: Literal[2]
+    mode: Literal["market"]
+    fallback: Amount | None = None  # the seller's own price for as long as the market makes none
+
+    @model_validator(mode="after")
+    def _fallback_fits(self):
+        if self.fallback is not None and not self.floor <= self.fallback <= self.cap:
+            raise ValueError("the fallback must lie between floor and cap")
+        return self
+
+
 @dataclass(frozen=True)
 class Sale:
     """An order that ended with the full payment. Times are those of the blocks."""
@@ -91,6 +126,20 @@ class Supply:
 
 
 @dataclass(frozen=True)
+class Sample:
+    """The orders of others behind a price, or those there are if they are not enough for one."""
+
+    sellers: int = 0
+    buyers: int = 0
+    orders: int = 0
+    newest: int | None = None
+
+    @classmethod
+    def of(cls, sales: list[Sale]) -> "Sample":
+        return cls(len({s.seller for s in sales}), len({s.buyer for s in sales}), len(sales), max((s.closed for s in sales), default=None))
+
+
+@dataclass(frozen=True)
 class Market:
     """What an hour's prices are based on, for one seller and one service."""
 
@@ -99,12 +148,30 @@ class Market:
     demand: int  # -10000 to 10000
     own_demand: int
     status: str  # "ok" or why there is no index
+    seen: int | None = None  # the median itself; the index is still on its way there if the two differ
+    sample: Sample = Sample()
+    guarded: "Market | None" = None  # the same by rule 2
+
+    def by(self, rule: PriceRule) -> "Market":
+        return self.guarded if rule.rule == 2 and self.guarded else self
 
     def base(self, rule: PriceRule) -> int | None:
-        return self.index if rule.mode == "market" else rule.anchor
+        if rule.mode == "anchor":
+            return rule.anchor
+        index = self.by(rule).index
+        return getattr(rule, "fallback", None) if index is None else index
 
     def push(self, rule: PriceRule) -> int:
-        return self.demand if rule.mode == "market" else self.own_demand
+        return self.by(rule).demand if rule.mode == "market" else self.own_demand
+
+    def source(self, rule: PriceRule) -> str | None:
+        """Whose number the price starts from. None: there is no price."""
+        if rule.mode == "anchor":
+            return "own"
+        return "market" if self.by(rule).index is not None else "fallback" if self.base(rule) else None
+
+    def reason(self, rule: PriceRule) -> str:
+        return self.by(rule).status if rule.mode == "market" else "ok"
 
     def price(self, rule: PriceRule) -> int | None:
         return price(rule, self.base(rule), self.push(rule))
@@ -124,17 +191,18 @@ def _median(values: Iterable[int]) -> int:
     return ordered[(len(ordered) - 1) // 2]
 
 
-def reference(window: list[Sale], everything: list[Sale]) -> tuple[int | None, str, list[Sale]]:
+def reference(window: list[Sale], everything: list[Sale], limits: Limits = OPEN) -> tuple[int | None, str, list[Sale]]:
     """A median that one account cannot move by trading a lot: many orders of the same two parties count as one.
 
     window: orders for one service. everything: all orders of the same time, to find those who trade both ways.
-    Returns the price, why there is none, and the orders that were used."""
+    Returns the price, why there is none, and the orders that were used, or that are there but not enough."""
     sold = {(s.seller, s.buyer) for s in everything}
     pairs = defaultdict(list)
     for s in window:
         if (s.buyer, s.seller) not in sold and s.buyer != s.seller:
             pairs[s.seller, s.buyer].append(s.amount)
     prices = {pair: _median(amounts) for pair, amounts in pairs.items()}
+    there = [s for s in window if (s.seller, s.buyer) in prices]
     if not prices:
         return None, "no orders", []
     middle = _median(prices.values())
@@ -144,9 +212,12 @@ def reference(window: list[Sale], everything: list[Sale]) -> tuple[int | None, s
         by_seller[seller].append(p)
     by_seller = {seller: found for seller, found in by_seller.items() if len(found) >= 2}
     used = {pair for pair in prices if pair[0] in by_seller}
-    if len(by_seller) < MIN_SELLERS or len({b for _, b in used}) < MIN_BUYERS or len(used) < MIN_PAIRS:
-        return None, "too few independent orders", []
-    return _median(map(_median, by_seller.values())), "ok", [s for s in window if (s.seller, s.buyer) in used]
+    if len(by_seller) < limits.sellers or len({b for _, b in used}) < limits.buyers or len(used) < limits.pairs:
+        return None, "too few independent orders", there
+    sales = [s for s in window if (s.seller, s.buyer) in used]
+    if len({s.closed // HOUR for s in sales}) < limits.hours:
+        return None, "all within a short time", there
+    return _median(map(_median, by_seller.values())), "ok", sales
 
 
 def utilisation(sales: list[Sale], supply: list[Supply], start: int) -> int | None:
@@ -187,24 +258,39 @@ def replay(sales: Iterable[Sale], supply: Iterable[Supply], seller: str, service
     supply = [s for s in supply if s.service == service]
     same = [s for s in everything if s.service == service]
     others, own = [s for s in same if s.seller != seller], [s for s in same if s.seller == seller]
-    index, demand, status = None, 0, "no orders"
-    for hour, window in _hours(others, period):
-        found, status, used = reference(window, _within(everything, hour))
-        if found is not None and max(s.closed for s in used) < (hour - FRESH) * HOUR:
-            found, status = None, "out of date"
-        if found is None:
-            demand = 0  # the index is kept: a gap must not become a way around the limit of an eighth
-            continue
-        if index is not None:
-            most = max(1, index // STEP)
-            found = max(index - most, min(index + most, found))
-        index = found
-        demand = _pushed(demand, utilisation(used, supply, (hour - 1) * HOUR))
     own_demand = 0
     for hour, window in _hours(own, period):
         known = len(window) >= OWN_ORDERS and len({s.buyer for s in window}) >= OWN_BUYERS
         own_demand = _pushed(own_demand, utilisation(window, supply, (hour - 1) * HOUR)) if known else 0
-    return Market(period, index if status == "ok" else None, demand, own_demand, status)
+    windows = [(hour, window, _within(everything, hour)) for hour, window in _hours(others, period)]
+    guarded = Market(period, *_follow(windows, supply, own_demand, GUARDED))
+    return Market(period, *_follow(windows, supply, own_demand, OPEN), guarded)
+
+
+def _follow(windows: list[tuple], supply: list[Supply], own_demand: int, limits: Limits) -> tuple:
+    """The fields of `Market` from the index on."""
+    index, demand, status, seen, sample, before = None, 0, "no orders", None, Sample(), []
+    for hour, window, everything in windows:
+        seen, status, used = reference(window, everything, limits)
+        sample = Sample.of(used)
+        if seen is not None and sample.newest < (hour - limits.fresh) * HOUR:
+            seen, status = None, "out of date"
+        if seen is None:
+            demand = 0  # the index is kept: a gap must not become a way around the limits
+            continue
+        found = seen
+        if index is not None:
+            most = max(1, index // STEP)
+            found = max(index - most, min(index + most, found))
+            if limits.day:  # compared with every index of the last day, the one it began with included
+                past = [i for h, i in before if h > hour - WINDOW] or [index]
+                past += [i for h, i in before if h <= hour - WINDOW][-1:]
+                low, high = min(past), max(past)
+                found = max(high - max(1, high // limits.day), min(low + max(1, low // limits.day), found))
+        index = found
+        before.append((hour, index))
+        demand = _pushed(demand, utilisation(used, supply, (hour - 1) * HOUR))
+    return index if status == "ok" else None, demand, own_demand, status, seen, sample
 
 
 def _within(sales: list[Sale], hour: int) -> list[Sale]:

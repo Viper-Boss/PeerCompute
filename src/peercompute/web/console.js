@@ -34,7 +34,7 @@ const send = (path, body) => api(path, body || {});
 
 let liveText = "";
 function showLive(s, o) {
-  const text = JSON.stringify([s.paused, s.quotes, s.capacity, s.fleet && {...s.fleet, as_of: Math.floor(s.fleet.as_of / 20)}, s.idle && [s.idle.open, s.idle.reasons], s.price.price, s.speed, s.announced && s.announced.listings.map(x => ({...x, at: Math.floor(x.at / 10), valid_for_s: 0})), s.metered, s.staged, o.orders.map(x => ({...x, until: null}))]);
+  const text = JSON.stringify([s.paused, s.quotes, s.capacity, s.fleet && {...s.fleet, as_of: Math.floor(s.fleet.as_of / 20)}, s.idle && [s.idle.open, s.idle.reasons], s.price.price, s.price.source, s.price.status, s.speed, s.announced && s.announced.listings.map(x => ({...x, at: Math.floor(x.at / 10), valid_for_s: 0})), s.metered, s.staged, o.orders.map(x => ({...x, until: null}))]);
   if (text === liveText) return;
   liveText = text;
   const root = $("live"), c = s.capacity;
@@ -59,7 +59,7 @@ function showLive(s, o) {
     ["推理名额", c.inference.used + " / " + c.inference.limit, "运行中 / 上限"],
     ["已预留", String(c.inference.reserved), "为即将付款的买家保留"],
     ["空闲名额", String(c.inference.free), open ? "现在可以开工" : "暂未接单"],
-    ["当前售价", s.price.price ? money(s.price.price) : "暂无", "mUSD／次"]]) {
+    ["当前售价", s.price.price ? money(s.price.price) : "暂无", s.price.price ? "mUSD／次" + (s.price.source === "fallback" ? "，备用价：" + (NO_MARKET[s.price.status] || "行情不可用") : "") : NO_MARKET[s.price.status] || "mUSD／次"]]) {
     const t = el("div", "panel tile", null, tiles);
     el("small", "dim", name, t); el("div", "big num", value, t); el("small", "dim", hint, t);
   }
@@ -140,23 +140,26 @@ function showPrice(o) {
     read = () => { const n = coins(price, "价格"); return [{price: n, pricing: null}, [["新价格", usd(n)], ["原价格", usd(o.price)]]]; };
   } else {
     const label = el("label", "", "基准", grid), mode = el("select", "", null, label);
-    for (const [value, text] of [["market", "跟随市场成交"], ["anchor", "我的锚价"]]) { const x = el("option", "", text, mode); x.value = value; }
-    mode.value = p.mode;
-    const anchor = field(grid, "锚价（mUSD）", p.anchor && money(p.anchor), "仅锚价模式需要");
+    for (const [value, text] of [["guarded", "跟随市价，加强保护（推荐）"], ["market", "跟随市价，原规则"], ["anchor", "我的价格，上下浮动"]]) { const x = el("option", "", text, mode); x.value = value; }
+    mode.value = p.guarded ? "guarded" : p.mode;
+    const anchor = field(grid, "锚价（mUSD）", p.anchor && money(p.anchor), "仅“我的价格”方式需要");
+    const spare = field(grid, "备用价（mUSD，可不填）", p.fallback && money(p.fallback), "仅加强保护方式可用。行情不足时按此价卖，不填则暂停");
     const floor = field(grid, "底价（mUSD）", money(p.floor)), cap = field(grid, "封顶（mUSD）", money(p.cap));
     const up = field(grid, "最多上浮（%）", p.up_bps / 100), down = field(grid, "最多下浮（%）", p.down_bps / 100);
     const cut = field(grid, "自动让价上限（%）", p.negotiate_bps / 100);
-    const sync = () => { anchor.disabled = mode.value !== "anchor"; };
+    const sync = () => { anchor.disabled = mode.value !== "anchor"; spare.disabled = mode.value !== "guarded"; };
     mode.addEventListener("change", sync);
     sync();
     read = () => {
-      const said = {mode: mode.value, anchor: mode.value === "anchor" ? coins(anchor, "锚价") : null, floor: coins(floor, "底价"), cap: coins(cap, "封顶"),
+      const strict = mode.value === "guarded", said = {mode: mode.value === "anchor" ? "anchor" : "market", guarded: strict,
+        fallback: strict && spare.value.trim() ? coins(spare, "备用价") : null, anchor: mode.value === "anchor" ? coins(anchor, "锚价") : null, floor: coins(floor, "底价"), cap: coins(cap, "封顶"),
         up_bps: percent(up, "上浮"), down_bps: percent(down, "下浮"), negotiate_bps: percent(cut, "让价")};
       if (BigInt(said.floor) > BigInt(said.cap)) throw new Error("底价不能高于封顶。");
-      return [{price: null, pricing: said}, [["锚价", said.anchor && usd(said.anchor)], ["底价", usd(said.floor)], ["封顶", usd(said.cap)],
+      if (said.fallback && (BigInt(said.fallback) < BigInt(said.floor) || BigInt(said.fallback) > BigInt(said.cap))) throw new Error("备用价须在底价和封顶之间。");
+      return [{price: null, pricing: said}, [["方式", mode.selectedOptions[0].textContent], ["锚价", said.anchor && usd(said.anchor)], ["备用价", !strict ? null : said.fallback ? usd(said.fallback) : "不设，行情不足时暂停接单"], ["底价", usd(said.floor)], ["封顶", usd(said.cap)],
         ["浮动", "+" + up.value + "% ／ −" + down.value + "%"], ["自动让价", cut.value + "%"]]];
     };
-    el("p", "dim small", "自动让价上限不会公开。底价、封顶和浮动幅度会写进挂牌。", box);
+    el("p", "dim small", "自动让价上限不会公开。底价、封顶、备用价和浮动幅度会写进挂牌。成交过的订单不受改价影响。", box);
   }
   button(box, "核对并保存价格", "do", async () => {
     const [body, lines] = read();

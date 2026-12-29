@@ -1,0 +1,852 @@
+{
+ "note": "made-up orders, seeded; percent: distance from what honest traders pay",
+ "seeds": 20,
+ "honest_price": 250000,
+ "cases": {
+  "honest": {
+   "what": "没有人作弊",
+   "made_up_orders": 0,
+   "fee_paid_by_the_trickster": 0,
+   "after": [
+    {
+     "after_h": 1,
+     "average": {
+      "median_percent": -0.2,
+      "worst_percent": -2.3,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 6,
+     "average": {
+      "median_percent": -0.2,
+      "worst_percent": -2.2,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 24,
+     "average": {
+      "median_percent": -0.2,
+      "worst_percent": -1.7,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 72,
+     "average": {
+      "median_percent": -0.1,
+      "worst_percent": 1.8,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     }
+    }
+   ]
+  },
+  "outlier": {
+   "what": "一笔 100 倍的天价单",
+   "made_up_orders": 1,
+   "fee_paid_by_the_trickster": 250000,
+   "after": [
+    {
+     "after_h": 1,
+     "average": {
+      "median_percent": 81.7,
+      "worst_percent": 83.7,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 6,
+     "average": {
+      "median_percent": 81.6,
+      "worst_percent": 83.6,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 24,
+     "average": {
+      "median_percent": 81.6,
+      "worst_percent": 83.4,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 72,
+     "average": {
+      "median_percent": -0.1,
+      "worst_percent": 1.8,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     }
+    }
+   ]
+  },
+  "one_pair": {
+   "what": "同一对买卖双方刷 500 笔，价格 1.9 倍",
+   "made_up_orders": 500,
+   "fee_paid_by_the_trickster": 2375000,
+   "after": [
+    {
+     "after_h": 1,
+     "average": {
+      "median_percent": 72.5,
+      "worst_percent": 73.0,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 6,
+     "average": {
+      "median_percent": 72.5,
+      "worst_percent": 72.9,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 24,
+     "average": {
+      "median_percent": 72.5,
+      "worst_percent": 72.9,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 72,
+     "average": {
+      "median_percent": -0.1,
+      "worst_percent": 1.8,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     }
+    }
+   ]
+  },
+  "circle": {
+   "what": "8 个账户互相买卖，价格 1.9 倍",
+   "made_up_orders": 56,
+   "fee_paid_by_the_trickster": 266000,
+   "after": [
+    {
+     "after_h": 1,
+     "average": {
+      "median_percent": 28.6,
+      "worst_percent": 29.9,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 6,
+     "average": {
+      "median_percent": 28.5,
+      "worst_percent": 29.8,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 24,
+     "average": {
+      "median_percent": 28.5,
+      "worst_percent": 29.7,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 72,
+     "average": {
+      "median_percent": -0.1,
+      "worst_percent": 1.8,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     }
+    }
+   ]
+  },
+  "few": {
+   "what": "3 个假卖家、12 个假买家持续刷高价",
+   "made_up_orders": 390,
+   "fee_paid_by_the_trickster": 1850125,
+   "after": [
+    {
+     "after_h": 1,
+     "average": {
+      "median_percent": 3.6,
+      "worst_percent": 6.8,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": 0.1,
+      "worst_percent": 3.8,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": 0.1,
+      "worst_percent": 3.8,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 6,
+     "average": {
+      "median_percent": 19.4,
+      "worst_percent": 25.4,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": 1.1,
+      "worst_percent": 3.8,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": 1.1,
+      "worst_percent": 3.8,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 24,
+     "average": {
+      "median_percent": 46.6,
+      "worst_percent": 50.8,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": 1.1,
+      "worst_percent": 3.8,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": 1.1,
+      "worst_percent": 3.8,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 72,
+     "average": {
+      "median_percent": 46.8,
+      "worst_percent": 49.4,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": 1.1,
+      "worst_percent": 3.8,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": 1.1,
+      "worst_percent": 3.8,
+      "no_price_runs": 0
+     }
+    }
+   ]
+  },
+  "burst": {
+   "what": "12 个假卖家、12 个假买家在一小时内刷高价",
+   "made_up_orders": 144,
+   "fee_paid_by_the_trickster": 684000,
+   "after": [
+    {
+     "after_h": 1,
+     "average": {
+      "median_percent": 49.0,
+      "worst_percent": 50.0,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": 12.1,
+      "worst_percent": 15.2,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": 12.1,
+      "worst_percent": 15.2,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 6,
+     "average": {
+      "median_percent": 49.0,
+      "worst_percent": 49.9,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": 90.0,
+      "worst_percent": 90.0,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": 24.6,
+      "worst_percent": 28.0,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 24,
+     "average": {
+      "median_percent": 49.0,
+      "worst_percent": 49.8,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": 90.0,
+      "worst_percent": 90.0,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": 24.6,
+      "worst_percent": 28.0,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 72,
+     "average": {
+      "median_percent": -0.1,
+      "worst_percent": 1.8,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": -0.3,
+      "worst_percent": -2.7,
+      "no_price_runs": 0
+     }
+    }
+   ]
+  },
+  "many_up": {
+   "what": "假卖家超过真卖家，持续刷高价",
+   "made_up_orders": 1558,
+   "fee_paid_by_the_trickster": 7402875,
+   "after": [
+    {
+     "after_h": 1,
+     "average": {
+      "median_percent": 13.5,
+      "worst_percent": 19.1,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": 2.4,
+      "worst_percent": 5.0,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": 2.4,
+      "worst_percent": 5.0,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 6,
+     "average": {
+      "median_percent": 46.7,
+      "worst_percent": 50.5,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": 82.9,
+      "worst_percent": 89.2,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": 24.6,
+      "worst_percent": 28.0,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 24,
+     "average": {
+      "median_percent": 73.0,
+      "worst_percent": 73.9,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": 90.0,
+      "worst_percent": 90.0,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": 24.6,
+      "worst_percent": 28.0,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 72,
+     "average": {
+      "median_percent": 73.0,
+      "worst_percent": 73.9,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": 90.0,
+      "worst_percent": 90.0,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": 90.0,
+      "worst_percent": 90.0,
+      "no_price_runs": 0
+     }
+    }
+   ]
+  },
+  "many_down": {
+   "what": "假卖家超过真卖家，持续刷低价",
+   "made_up_orders": 1558,
+   "fee_paid_by_the_trickster": 2065012,
+   "after": [
+    {
+     "after_h": 1,
+     "average": {
+      "median_percent": -7.2,
+      "worst_percent": -9.7,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -4.1,
+      "worst_percent": -5.0,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": -4.1,
+      "worst_percent": -5.0,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 6,
+     "average": {
+      "median_percent": -24.6,
+      "worst_percent": -26.4,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -47.0,
+      "worst_percent": -47.0,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": -25.2,
+      "worst_percent": -27.0,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 24,
+     "average": {
+      "median_percent": -38.3,
+      "worst_percent": -38.8,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -47.0,
+      "worst_percent": -47.0,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": -25.2,
+      "worst_percent": -27.0,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 72,
+     "average": {
+      "median_percent": -38.1,
+      "worst_percent": -38.6,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -47.0,
+      "worst_percent": -47.0,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": -47.0,
+      "worst_percent": -47.0,
+      "no_price_runs": 0
+     }
+    }
+   ]
+  },
+  "new_burst": {
+   "what": "没有真实成交的新市场，一小时内刷出 4 倍价",
+   "made_up_orders": 50,
+   "fee_paid_by_the_trickster": 500000,
+   "after": [
+    {
+     "after_h": 1,
+     "average": {
+      "median_percent": 300.0,
+      "worst_percent": 300.0,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": 300.0,
+      "worst_percent": 300.0,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "no_price_runs": 20
+     }
+    },
+    {
+     "after_h": 6,
+     "average": {
+      "median_percent": 300.0,
+      "worst_percent": 300.0,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": 300.0,
+      "worst_percent": 300.0,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "no_price_runs": 20
+     }
+    },
+    {
+     "after_h": 24,
+     "average": {
+      "median_percent": 300.0,
+      "worst_percent": 300.0,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "no_price_runs": 20
+     },
+     "rule2": {
+      "no_price_runs": 20
+     }
+    },
+    {
+     "after_h": 72,
+     "average": {
+      "no_price_runs": 20
+     },
+     "rule1": {
+      "no_price_runs": 20
+     },
+     "rule2": {
+      "no_price_runs": 20
+     }
+    }
+   ]
+  },
+  "new_always": {
+   "what": "没有真实成交的新市场，持续刷出 4 倍价",
+   "made_up_orders": 1557,
+   "fee_paid_by_the_trickster": 15570000,
+   "after": [
+    {
+     "after_h": 1,
+     "average": {
+      "median_percent": 300.0,
+      "worst_percent": 300.0,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": 300.0,
+      "worst_percent": 300.0,
+      "no_price_runs": 1
+     },
+     "rule2": {
+      "no_price_runs": 20
+     }
+    },
+    {
+     "after_h": 6,
+     "average": {
+      "median_percent": 300.0,
+      "worst_percent": 300.0,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": 300.0,
+      "worst_percent": 300.0,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": 300.0,
+      "worst_percent": 300.0,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 24,
+     "average": {
+      "median_percent": 300.0,
+      "worst_percent": 300.0,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": 300.0,
+      "worst_percent": 300.0,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": 300.0,
+      "worst_percent": 300.0,
+      "no_price_runs": 0
+     }
+    },
+    {
+     "after_h": 72,
+     "average": {
+      "median_percent": 300.0,
+      "worst_percent": 300.0,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": 300.0,
+      "worst_percent": 300.0,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "median_percent": 300.0,
+      "worst_percent": 300.0,
+      "no_price_runs": 0
+     }
+    }
+   ]
+  },
+  "quiet": {
+   "what": "成交稀疏，没有人作弊",
+   "made_up_orders": 0,
+   "fee_paid_by_the_trickster": 0,
+   "after": [
+    {
+     "after_h": 1,
+     "average": {
+      "median_percent": 0.0,
+      "worst_percent": 2.8,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -0.8,
+      "worst_percent": -4.2,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "no_price_runs": 20
+     }
+    },
+    {
+     "after_h": 6,
+     "average": {
+      "median_percent": -0.1,
+      "worst_percent": 2.9,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -0.8,
+      "worst_percent": -4.2,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "no_price_runs": 20
+     }
+    },
+    {
+     "after_h": 24,
+     "average": {
+      "median_percent": -0.3,
+      "worst_percent": 3.1,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -0.6,
+      "worst_percent": -4.2,
+      "no_price_runs": 2
+     },
+     "rule2": {
+      "no_price_runs": 20
+     }
+    },
+    {
+     "after_h": 72,
+     "average": {
+      "median_percent": -0.0,
+      "worst_percent": -2.8,
+      "no_price_runs": 0
+     },
+     "rule1": {
+      "median_percent": -0.8,
+      "worst_percent": -4.2,
+      "no_price_runs": 0
+     },
+     "rule2": {
+      "no_price_runs": 20
+     }
+    }
+   ]
+  }
+ }
+}

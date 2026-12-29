@@ -59,7 +59,7 @@ REFUSALS = {
     "no_fleet": "这个卖家程序没有开启跨机容量。", "paused": "卖家已暂停接单。", "busy": "卖家现在没有空位。", "full": "卖家的订单已满。",
     "expired": "报价已过期，请重新获取报价。", "reservation_over": "这份报价的预留已结束，请重新获取报价。",
     "too_many_reservations": "你最近有未付款的预留，卖家要求稍后再试。",
-    "insufficient_balance": "你的测试币余额不足。", "no_price": "成交数据不够，卖家暂时无法自动报价。",
+    "insufficient_balance": "你的测试币余额不足。", "no_price": "市场成交不足或行情已过期，卖家暂时无法自动报价。没有付款。",
     "rate_limited": "请求太频繁，请稍后再试。", "running": "卖家还在推理，请稍后再取。",
     "not_started": "卖家还没有开始处理，请稍后再取。", "refunded": "卖家无法完成这一单，正在退款。",
     "inference_failed": "卖家推理失败，正在退款。", "erased": "卖家已删除这份结果，无法再次取回。",

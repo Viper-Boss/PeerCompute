@@ -11,7 +11,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from itertools import pairwise
 from typing import Annotated, Literal
 
@@ -23,7 +23,7 @@ from .chain import ChainError, MarketChain, NodeMarketChain
 from .config import ProviderConfig
 from .evidence import HOUR, PoolConfig
 from .nodes import current_binding, read_bindings, read_nodes
-from .pricing import PriceRule
+from .pricing import GuardedRule, PriceRule
 from .protocol import STATES, Address, Binding, Message, Offer, PricedOffer, ProtocolError, Terms, UInt, _canonical, fee_on
 from .tape import Tape, View, service_of
 
@@ -46,7 +46,7 @@ class Listing(Message):
     review_window: UInt
     terms: Terms
     binding: Binding | None = None
-    pricing: PriceRule | None = None
+    pricing: GuardedRule | PriceRule | None = None  # in this order: written as the first that fits
 
     @property
     def service(self) -> str:
@@ -155,8 +155,14 @@ def choose(entries: list[Entry], model: str = "", max_price: int | None = None, 
                                         e.price, e.stable))
 
 
+PRICES = ("now", "base", "floor", "cap", "fallback", "seen")  # amounts in the following, for whoever writes them as text
+
+
 def price_view(entry: Entry) -> dict:
-    """How the current price came about, computed by the reader. Fixed prices say so."""
+    """How the current price came about, computed by the reader. Fixed prices say so.
+
+    `source` is whose number it starts from; without one, `status` says why there is no price. Only orders that ended
+    before `as_of` count. `seen` is what they were paid; `base` may still be on its way there."""
     rule = entry.listing.pricing
     if rule is None:
         return {"mode": "fixed"}
@@ -164,8 +170,10 @@ def price_view(entry: Entry) -> dict:
     return {
         "mode": rule.mode, "now": entry.price, "base": base, "demand_bps": market.push(rule),
         "up_bps": rule.up_bps, "down_bps": rule.down_bps, "floor": rule.floor, "cap": rule.cap,
-        "negotiable": rule.negotiable, "status": market.status if rule.mode == "market" else "ok",
-        "valid_until": (market.period + 1) * HOUR,
+        "negotiable": rule.negotiable, "status": market.reason(rule), "source": market.source(rule), "rule": rule.rule,
+        "as_of": market.period * HOUR, "valid_until": (market.period + 1) * HOUR,
+        **({"seen": market.by(rule).seen, "sample": asdict(market.by(rule).sample)} if rule.mode == "market" else {}),
+        **({"fallback": rule.fallback} if rule.rule == 2 else {}),
     }
 
 
