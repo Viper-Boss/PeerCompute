@@ -10,16 +10,18 @@ permissions:
 
 jobs:
   test:
-    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}${{ matrix.part }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, python: "3.11" }
-          - { os: ubuntu-24.04, python: "3.13" }
-          - { os: windows-2025, python: "3.12" }
+          - { os: ubuntu-24.04, python: "3.11", halves: "1 0" }
+          - { os: ubuntu-24.04, python: "3.13", halves: "1 0" }
+          # Slower, so each half has a machine of its own. Both on one came to the limit of the job.
+          - { os: windows-2025, python: "3.12", halves: "1", part: " / first half" }
+          - { os: windows-2025, python: "3.12", halves: "0", part: " / second half" }
     env:
       UV_PYTHON: ${{ matrix.python }}
     steps:
@@ -44,13 +46,13 @@ jobs:
       - name: Committed contract artifacts are current
         run: uv run --locked python scripts/sync_artifacts.py --check
       - name: Python tests
-        # Every file, in two halves side by side: one after the other they come close to the limit of the job on Windows.
+        # Every file, in two halves, side by side where one machine does both.
         # Not with `&`: programs started that way ignore the interrupt that the acceptance runs end them with.
         shell: bash
         run: |
           failed=0
-          printf '%s\n' 1 0 | xargs -P 2 -I{} sh -c 'uv run --locked pytest -ra --durations=10 $(ls tests/test_*.py | awk "NR % 2 == {}") > half-{}.log 2>&1' || failed=1
-          cat half-1.log half-0.log
+          printf '%s\n' ${{ matrix.halves }} | xargs -P 2 -I{} sh -c 'uv run --locked pytest -ra --durations=10 $(ls tests/test_*.py | awk "NR % 2 == {}") > half-{}.log 2>&1' || failed=1
+          cat half-*.log
           exit $failed
         env:
           TWO_NODES_REPORT: two-nodes-report.json
@@ -63,31 +65,31 @@ jobs:
       - name: Report of the two-node acceptance run
         if: always()
         shell: bash
-        run: cat two-nodes-report.json
+        run: cat two-nodes-report.json || ${{ matrix.part != '' }}
       - name: Report of the acceptance run of the market
         if: always()
         shell: bash
-        run: cat market-report.json
+        run: cat market-report.json || ${{ matrix.part != '' }}
       - name: Report of the acceptance run of nodes and the simulated World ID check
         if: always()
         shell: bash
-        run: cat certified-report.json
+        run: cat certified-report.json || ${{ matrix.part != '' }}
       - name: Report of the acceptance run of the trading hall and the console
         if: always()
         shell: bash
-        run: cat hall-report.json
+        run: cat hall-report.json || ${{ matrix.part != '' }}
       - name: Report of the acceptance run of answers paid by use
         if: always()
         shell: bash
-        run: cat streaming-report.json
+        run: cat streaming-report.json || ${{ matrix.part != '' }}
       - name: Reports of the acceptance runs of an upgrade and the way back
         if: always()
         shell: bash
-        run: cat upgrade-report.709e59c.json upgrade-report.af4d387.json
+        run: cat upgrade-report.709e59c.json upgrade-report.af4d387.json || ${{ matrix.part != '' }}
       - name: Report of the acceptance run of a separate client and two markets
         if: always()
         shell: bash
-        run: cat interop-report.json
+        run: cat interop-report.json || ${{ matrix.part != '' }}
       - name: Comparison page and load report, offline
         run: |
           node tests/test_comparison_ui.cjs

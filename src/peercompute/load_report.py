@@ -120,6 +120,15 @@ class LoadReport:
             self._holds[key] = until
             return True
 
+    def prolong(self, key: str, until: int) -> None:
+        """Keep a slot that is kept already until then instead. Gives none to who has none."""
+        with self._lock:
+            if self._reserved() and key in self._holds:
+                self._holds[key] = until
+                if self.pool:
+                    self.pool.cancel(key)
+                    self.pool.reserve(key, until)
+
     def cancel(self, key: str) -> None:
         with self._lock:
             if self._holds.pop(key, None) and self.pool:

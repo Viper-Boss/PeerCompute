@@ -58,6 +58,7 @@ from .tape import Tape, View, service_of
 log = logging.getLogger("peercompute.provider")
 FETCH_MAX_AGE = 120
 CHAIN_MARGIN = 10  # seconds kept free for the delivery transaction
+WAITING_FOR_BLOCKS = 30  # seconds the slot of a paid order is kept after each question whether it may start
 # Against buyers who only occupy slots. Many funded addresses could still do it; that cannot be prevented here.
 UNPAID_LIMIT, UNPAID_WINDOW = 3, 600
 SLOTS_NOTE = (
@@ -697,13 +698,15 @@ class ProviderService:
             log.warning("result discarded, order was closed meanwhile order=%s", order_id)
         return self._existing(order_id)
 
-    def _commit(self, order_id: str) -> Delivery:
-        """Put the output digest on chain before showing the output to anyone."""
+    def _commit(self, order_id: str, again: bool = False) -> Delivery:
+        """Put the output digest on chain before showing the output to anyone.
+
+        again: the chain has just shown the order as not delivered, so that an earlier transaction no longer counts."""
         row = self.store.get(order_id)
         if row is None or row["delivery"] is None:
             raise Refused(410, "erased", "the result was erased after its retention period")
         delivery = Delivery.model_validate_json(row["delivery"])
-        if delivery.deliver_tx is None:
+        if delivery.deliver_tx is None or again:
             try:
                 tx = self.chain.deliver(order_id, delivery.receipt.outputDigest)
             except (ChainError, *UNREACHABLE) as error:
@@ -738,6 +741,18 @@ class ProviderService:
         if order.deliver_by - self.chain.now() < self.config.offer.inference_timeout + CHAIN_MARGIN:
             self._give_back(order_id, "quoted")
             raise Refused(409, "too_late", "not enough time left; the order is being refunded")
+        self.require_depth(self.chain, order_id)
+
+    def require_depth(self, chain: Chain, order_id: str) -> None:
+        """A payment in one of the latest blocks may still be taken back by the chain. Until it is deep enough the
+        model does not start. The buyer hears "busy", tries again, and keeps its slot as long as it does."""
+        if (needed := self.config.offer.payment_blocks) == 1:
+            return
+        latest, paid = chain.height(), chain.paid_in(order_id)
+        depth = 0 if paid is None else max(0, latest - paid + 1)
+        if depth < needed:
+            self._slots.prolong(order_id, int(time.time()) + WAITING_FOR_BLOCKS)
+            raise Refused(503, "busy", f"the payment is in {depth} of the {needed} blocks that this seller waits for", 1)
 
     def _give_back(self, order_id: str, state: str) -> None:
         # Only refund what is still in the state we decided on; another request may have started it.
@@ -791,7 +806,7 @@ class ProviderService:
                 elif state == "done":
                     order = self.chain.order(order_id)
                     if order.state == "Funded" and now <= order.deliver_by:
-                        self._commit(order_id)
+                        self._commit(order_id, again=True)
                     elif order.state in ("Funded", "Refunded"):
                         self._give_back(order_id, "done")
                     elif order.state == "None":

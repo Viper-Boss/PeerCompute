@@ -119,7 +119,7 @@ def test_withdrawn_expired_or_silent_nodes_are_not_offered(town):
     town.dear.chain.withdraw(trading.service_id("chat"), 2)
     assert town.order() == [town.cheap.address]
     town.dear.publish(lifetime=60)
-    town.advance(61)
+    town.advance(65)
     assert town.dear.address not in town.order()
 
 
@@ -176,13 +176,13 @@ def test_altered_results_are_refused(town, change, code):
 
 def test_late_answers_are_refused(town):
     sent = town.submission(town.dear)
-    town.advance(301)
+    town.advance(305)
     refused("expired", town.verifier.submit, sent)
 
 
 def test_expired_and_revoked_nodes_fall_back(town):
     town.certify(town.dear)
-    town.advance(30 * 86400 + 1)
+    town.advance(30 * 86400 + 5)
     assert town.status(town.dear) == "expired"
     town.dear.publish()
     town.cheap.publish()

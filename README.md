@@ -73,6 +73,7 @@ The commands work like the first trade: a temporary test chain, disposable accou
 | **Streaming, paid by use.** Answers read while they are written, paid up to an agreed limit, and one local API for programs. A trial. | [Streaming](docs/streaming.zh-CN.md) · [confirmed in steps, disputes](docs/metered-disputes.zh-CN.md)<br>`uv run python scripts/streaming_nodes.py` |
 | **Spending limit for answers paid by use.** They stop before they cost more, whatever the seller does. | [Buyer's budget](docs/budget.zh-CN.md) |
 | **Look at one step first.** Pay only for the terms that were shown, and leave when nothing comes. | [Preview and ways out](docs/buyer-shield.zh-CN.md) |
+| **The seller is protected too.** Work starts only for a payment that is on the right contract and deep enough. What the buyer confirmed is paid even if the buyer stalls, rejects or disappears, as long as the seller delivers in time. | [Seller protection](docs/seller-shield.zh-CN.md) |
 | **Upgrade and go back** with open orders, tried with the real programs of two earlier versions. | [Upgrades](docs/upgrade-lab.zh-CN.md)<br>`uv run python scripts/upgrade_nodes.py` |
 | **Open format.** A small separate client, and two markets that never mix. We wrote the client ourselves. No third-party implementation exists yet. | [Interoperability](docs/interop.zh-CN.md)<br>`uv run python scripts/interop_nodes.py` |
 
