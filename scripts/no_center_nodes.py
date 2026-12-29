@@ -34,6 +34,7 @@ class NoCenterRun(StreamingRun):
     buyers = ("buyer", "dora")
     readers = ("dora", "bob")
     scenarios = 11
+    hall_of = "dora"
     secret_count = 14  # as in `streaming_nodes.py`, and the key of the second buyer
 
     def set_up(self) -> None:
@@ -47,7 +48,7 @@ class NoCenterRun(StreamingRun):
         self.accounts |= {"contract by use": self.plain.deployment.staged_market, "contracts by use without fee": self.plain.deployment.staged}
         self.by_use = self.market.by_use()
         self.start_api()
-        self.hall = Page(self, "dora", "market", "hall")
+        self.hall = Page(self, self.hall_of, "market", "hall")
 
     def start(self, node: str, *parts):
         process = super().start(node, *parts)
@@ -91,9 +92,13 @@ class NoCenterRun(StreamingRun):
 
     # -- measuring ----------------------------------------------------------------------------------
     def buyer_orders(self) -> dict:
-        fixed, by_use = self.together(lambda: json.loads(self.cli(self.who, "buyer", "orders").stdout),
-                                      lambda: json.loads(self.cli(self.who, "market", "streams").stdout)["orders"])
-        return {o["order"]: o["state"] for o in (*fixed, *by_use)}
+        """From the chain. The buyer's own commands say the same, but take seconds to start; the scenarios try them."""
+        buyer, found = {"buyer": self.parties[self.who]}, {}
+        for contract in (self.market, self.plain, *self.by_use):
+            for paid in contract.escrow.events.Funded.get_logs(from_block=0, argument_filters=buyer):
+                order = "0x" + bytes(paid["args"]["orderId"]).hex()
+                found[order] = contract.order(order).state
+        return found
 
     def measure(self) -> dict:
         sent = self.plain.w3.eth.get_transaction_count(self.parties[self.who]) if "contract by use" in self.accounts else 0
