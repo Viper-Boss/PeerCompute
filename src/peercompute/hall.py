@@ -218,8 +218,9 @@ class Hall:
                     continue
                 if stream and stream.listing in rows and _shown(stream.offer.terms) == rows[stream.listing]["terms"] \
                         and stream.end and (stream.first_ms is not None or stream.speed):
+                    # The file changes again with every decision about the order, perhaps days after the answer.
                     found.setdefault(stream.listing, []).append(
-                        (at, stream.first_ms, stream.speed, stream.offer.terms.backend == "simulated"))
+                        (min(at, stream.end.receipt.completedAt), stream.first_ms, stream.speed, stream.offer.terms.backend == "simulated"))
         return {ref: {
             "measured": {**summary([s[1:3] for s in seen], int(max(s[0] for s in seen))), "answers": len(seen),
                          "simulated": any(s[3] for s in seen)},

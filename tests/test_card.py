@@ -157,6 +157,35 @@ def test_owner_gets_the_memory_after_the_running_answer(rig):
     assert models(slots) == []
 
 
+def test_a_start_that_came_too_late_does_not_keep_the_model(rig):
+    """The owner comes back between the last check of the order and its slot."""
+    slots = rig.program("m", 16)
+    slots.leave()
+    slots.release(slots.acquire(key="1"))  # let in, and then not started
+    assert models(slots) == []
+    slots.back()
+    slots.release(slots.acquire(key="2"))
+    assert models(slots) == ["m"]
+
+
+def test_an_answer_that_ended_while_loading_is_no_example(rig):
+    one, two = rig.program("one", 16, stay=0), rig.program("two", 16, stay=0)
+    for n in range(5):
+        one.release(one.acquire(key=str(n)))
+        one.leave()  # so that it is loaded once more
+    one.acquire(key="5")
+    assert two.plan()["start_typical_s"] is None and two.plan()["start_within_s"] == 81
+
+
+def test_a_clock_that_is_set_back(rig):
+    slots = rig.program("m", 16, load=10)
+    run = slots.acquire(key="1")
+    rig.clock.now = -5000
+    assert slots.card.loading() == 10 and slots.loading() == 10 and slots.card.view()["models"][0]["loading_s"] == 10
+    slots.release(run)
+    assert slots.plan()["start_within_s"] <= 10
+
+
 def test_a_program_that_dies_leaves_nothing_behind(rig):
     dead, other = rig.program("dead", 16), rig.program("other", 16)
     ticket = dead.acquire(key="1")
@@ -268,6 +297,7 @@ def test_configuration():
         with pytest.raises(ValidationError):
             ProviderConfig.model_validate({**CONFIG, "card": {**CARD, **wrong}})
     for more in ({"offer": {**CONFIG["offer"], "max_concurrency": 2}}, {"fleet": {"simulated": True}},
+                 {"offer": {**CONFIG["offer"], "inference_timeout": 100, "delivery_window": 115}},
                  {"idle": {**RULES, "min_vram_gb": 8, "signals_file": "x"}}):
         with pytest.raises(ValidationError):
             ProviderConfig.model_validate({**CONFIG, "card": CARD, **more})
@@ -367,6 +397,55 @@ def test_buyers_are_told_when_another_model_has_the_card(house):
     assert "big" not in json.dumps(info), "what else the owner sells there is not told"
     house.small.service.paused = True
     assert "queue" not in house.small.service.info()
+
+
+def test_a_paid_order_starts_only_if_there_is_time_for_loading_too(house, monkeypatch):
+    order = house.fund(house.big, reserve=True)
+    monkeypatch.setattr(house.big.service._slots, "loading", lambda: CONFIG["offer"]["delivery_window"])
+    with pytest.raises(ProviderRefused, match="not enough time left"):
+        house.buyer.collect(order, wait=5)
+    house.big.service.sweep()
+    assert house.chain.order(order.order_id).state == "Refunded" and house.chain.balance(house.address) == START
+
+
+@pytest.fixture
+def streaming(rpc, tmp_path):
+    from metered_world import make_world
+
+    from peercompute import devchain
+
+    w = make_world(rpc, tmp_path, devchain.deploy(rpc))
+    yield w
+    w.close()
+
+
+def test_loading_is_neither_a_slow_answer_nor_one_that_takes_too_long(streaming, monkeypatch):
+    w = streaming
+    w.config.offer.__dict__["inference_timeout"] = 1  # the file would not allow so little for this time of loading
+    write = w.backend.stream
+
+    def slow(*args):  # as `card.CardBackend` does it
+        time.sleep(1.3)
+        for piece in write(*args):
+            yield piece
+            time.sleep(0.05)
+
+    monkeypatch.setattr(w.backend, "stream", slow)
+    monkeypatch.setattr(w.service._slots, "switched", lambda ticket: 1.3)
+    stream = w.buyer().run(w.buy(w.buyer()))
+    assert stream.problems == [] and stream.text
+    [(first, pace_)] = w.streams.speeds(0, 2**40)
+    assert first >= 1300 and pace_ > 10
+    [row] = w.service.status()["metered"]["orders"]
+    assert row["chars_per_s"] > 10
+
+
+def test_figures_of_another_model_are_not_told_as_those_of_this_one(streaming):
+    w = streaming
+    w.buyer().run(w.buy(w.buyer()))
+    assert len(w.streams.speeds(0, 2**40)) == 1
+    w.service.config = w.config.model_copy(update={"terms": w.config.terms.model_copy(update={"model": "another"})})
+    assert w.streams.speeds(0, 2**40) == [] and w.service.status()["speed"]["answers"] == 0
 
 
 # -- what a seller says about the start -------------------------------------------------------------

@@ -58,7 +58,7 @@ async function main() {
       const now = Math.floor(Date.now() / 1000), box = el("div", "panel", null, $("excluded"));
       box.id = "made-up";
       el("h3", "", "虚构数据：满 20 次以后的样子", box);
-      const row = {observed_at: now, terms: {backend: "simulated"}, load: {slots: 2, running: 2, free_within_s: 71},
+      const row = {observed_at: now, revision: 1, terms: {backend: "simulated"}, load: {slots: 2, running: 2, free_within_s: 71},
         queue: {simulated: true, start_typical_s: 14, start_within_s: 81, why: "other model",
           past: {foreseen_p50: 6, foreseen_p95: 16.7, wait_p50: 6.2, wait_p95: 48, in_time_percent: 98, samples_at_least: 200}},
         measured: {answers: 24, simulated: true, first_ms_p50: 6400, first_ms_p95: 31000, chars_per_s_p50: 41.5, chars_per_s_p5: 33.1},
@@ -67,7 +67,7 @@ async function main() {
       for (const why of ["one slow window only", "too few answers"]) pairs(box, knownLines({...row, pace: {...row.pace, status: "unknown", why}}).filter(l => l[0] === "产能核对"));
       return box.textContent;
     });
-    for (const text of ["通常 14 秒，最迟 81 秒后（显卡正在跑别的模型）卖家自报模拟", "预测 P50 6 秒，P95 16.7 秒；实测 P50 6.2 秒，P95 48 秒；98% 不晚于预测上限",
+    for (const text of ["通常 14 秒，最迟 81 秒后（显卡正在跑别的模型）卖家自报模拟", "预测 P50 6 秒，P95 17 秒；实测 P50 6.2 秒，P95 48 秒；98% 不晚于预测上限",
       "P50 6.4 秒，P95 31.0 秒模拟", "P50 41.5 字符/秒，P95 33.1 字符/秒", "异常：多个时段的吞吐量低于卖家自报", "首字偏慢，多为排队或换模型，不算产能异常", "证据不足：只有一个时段偏慢",
       "证据不足：同一时段的样本太少"]) assert.ok(lines.includes(text), text + " in " + lines);
     assert.ok(!/造假|欺诈|作弊/.test(lines));

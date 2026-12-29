@@ -86,6 +86,8 @@ def schedule(seed: int, hours: float = 6, every: float = 22) -> dict:
             if closed():
                 count["refused while the owner needed the computer"] += 1
                 continue
+            for one in slots.values():
+                one.back()
             if what == "reserve":
                 if slots[name].reserve(key, int(START + now[0]) + 120):
                     held[key] = name, key

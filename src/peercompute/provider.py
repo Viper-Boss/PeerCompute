@@ -241,6 +241,7 @@ class ProviderService:
                 self._mode = "paused"
                 log.warning("still paused: cannot check paid orders: %s", type(error).__name__)
                 raise Refused(503, "still_paused", "cannot check paid orders on the test chain; retry") from None
+            self._slots.back()
             self._mode = "open"
             log.info("taking orders again, for payments after block %s", block)
             for order_id in refunds:
@@ -616,7 +617,7 @@ class ProviderService:
                     delivery = self._run(order_id, offer, sent, request_digest, ticket)
                 finally:
                     self._leave_seat(order_id)
-                self._answered(order_id, waited, time.monotonic() - asked)
+                self._answered(order_id, waited + self._slots.switched(ticket), time.monotonic() - asked)
                 return delivery
         finally:
             self._slots.release(ticket)
@@ -749,7 +750,7 @@ class ProviderService:
             raise Refused(402, "not_funded", "on-chain order differs from the quote")
         # Remember it before anything else can fail or refuse: from here on the order must not be taken for unpaid.
         self.store.note_payments({order_id: order.deliver_by})
-        if order.deliver_by - self.chain.now() < self.config.offer.inference_timeout + CHAIN_MARGIN:
+        if order.deliver_by - self.chain.now() < self.config.offer.inference_timeout + self._slots.loading() + CHAIN_MARGIN:
             self._give_back(order_id, "quoted")
             raise Refused(409, "too_late", "not enough time left; the order is being refunded")
 

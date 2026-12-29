@@ -76,9 +76,13 @@ class CardPool(Pool):
             card = json.loads(read_private(self.folder / "card.json"))
         except FileNotFoundError:
             return {"id": secrets.token_hex(16), "is": self._is(), "models": {}, "holds": {}, "runs": {}, "took": {}}
-        for size, since, ready, _ in card["models"].values():
-            if not all(type(n) in (int, float) for n in (size, since, ready)):
+        now = self._clock()
+        for name, times in card["models"].items():
+            size, since, ready, used = times
+            if not all(type(n) in (int, float) for n in times):
                 raise ValueError("damaged")
+            if since > now:  # the clock was set back; nobody shall wait for a time that was over
+                card["models"][name] = [size, now, max(now, ready - since + now), min(used, now)]
         if card["is"] != self._is():
             raise ValueError("another card")
         return {name: card[name] for name in ("id", "is", "models", "holds", "runs", "took")}
@@ -181,8 +185,10 @@ class CardPool(Pool):
             name, began = card["runs"].pop(str(number), (None, 0))
             if name in card["models"]:
                 ready = card["models"][name][2]
-                card["took"][name] = [*card["took"].get(name, []), round(self._clock() - max(began, ready), 3)][-50:]
-                card["models"][name][3] = self._clock()
+                now = self._clock()
+                if (took := round(now - max(began, ready), 3)) > 0:  # one that ended while loading tells nothing
+                    card["took"][name] = [*card["took"].get(name, []), took][-50:]
+                card["models"][name][3] = now
                 self._keep(card)
         os.close(handle)
 
@@ -329,7 +335,6 @@ class Slots(LoadReport):
     def reserve(self, key: str, until: int) -> bool:
         if not super().reserve(key, until):
             return False
-        self._leaving = False
         self._foresee(key, True)
         return True
 
@@ -354,7 +359,6 @@ class Slots(LoadReport):
                 return None
             self._first.pop(key)
             said_at, *said = self._foreseen.pop(key, (now, None, None))
-        self._leaving = False
         loading = self.card.loading() if self.card else 0.0
         self._switch[ticket] = loading
         # Both count from the first try to start: of a forecast made with the reservation, what was left of it then.
@@ -375,10 +379,18 @@ class Slots(LoadReport):
         return done
 
     def leave(self) -> None:
-        """The owner needs the computer: the model goes, or as soon as the running answer is finished."""
+        """The owner needs the computer: the model goes, or as soon as the running answer is finished. Until `back`, also
+        for a run that was let in at that very moment."""
         self._leaving = True
         if self.card:
             self.card.unload()
+
+    def back(self) -> None:
+        self._leaving = False
+
+    def loading(self) -> float:
+        """Seconds that an order would have to wait for its model if it had a slot now. The time for the answer comes on top."""
+        return self.plan(True)["start_within_s"] or 0.0
 
     # -- for people -----------------------------------------------------------------------------------
     def waits(self, since: float, until: float, least: int = 1) -> dict | None:

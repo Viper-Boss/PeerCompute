@@ -1,6 +1,7 @@
 """The simulated passing on of listings in the buyer's hall and at the seller, up to the payment."""
 
 import json
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -515,6 +516,9 @@ def test_streams_wait_for_the_statement_and_leave_a_figure(rpc, tmp_path):
         [row] = pick()["rows"]
         mine = row["measured"]
         assert mine["answers"] == 1 and mine["simulated"] and mine["first_ms_p50"] == done["view"]["first_ms"]
+        record = page.hall.streams.buyers["staged"].orders / f"{done['order']}.json"
+        os.utime(record, (time.time() + 10**6,) * 2)  # decided about it much later: the answer was given when it was given
+        assert abs(pick()["rows"][0]["measured"]["sampled_until"] - time.time()) < 600
         assert row["pace"] == {"status": "unknown", "why": "no claim", "waiting": None, "answers": 0, "windows": []}
         until(lambda: w.service.status()["speed"]["answers"] == 1)
         assert w.service.status()["queue"]["past"]["answers"] == 1

@@ -182,6 +182,8 @@ class ProviderConfig(Strict):
             raise ValueError("min_vram_gb of [idle] must be at least model_gb of [card]")
         if 2 * self.card.load_seconds > self.offer.inference_timeout:
             raise ValueError("load_seconds must not exceed half of inference_timeout")
+        if self.offer.delivery_window < self.offer.inference_timeout + self.card.load_seconds + 15:
+            raise ValueError("delivery_window must exceed inference_timeout and load_seconds by at least 15 seconds")
         return self
 
     @model_validator(mode="after")
