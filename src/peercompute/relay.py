@@ -41,7 +41,7 @@ class Announcer:
         self._service, self._wall, self._lock = service, wall, threading.Lock()
         self._read_at, self._listed = None, {}  # name -> (text of the listing, revision)
         self._gone: dict[str, tuple[str, int]] = {}  # name -> (text, until when to say that it was withdrawn)
-        self._said: tuple[float, list[Announcement]] | None = None
+        self._said: tuple[float, bool, list[Announcement]] | None = None
 
     def look_again(self) -> None:
         """The owner has just changed the notice board."""
@@ -98,9 +98,10 @@ class Announcer:
                 self._read(now)
             except (ChainError, *UNREACHABLE):
                 return []
-            if self._said and 0 <= now - self._said[0] < SAY_AGAIN:
-                return self._said[1]
             view, gateway, fleet = seats
+            # Whether it can say anything at all is news at once: nobody shall see an outage that is over, or miss one.
+            if self._said and 0 <= now - self._said[0] < SAY_AGAIN and self._said[1] == bool(view["confirmed"]):
+                return self._said[2]
             texts = [(text, False) for text, _ in self._listed.values()] + [(text, True) for text, _ in self._gone.values()]
             made = []
             if texts:
@@ -109,7 +110,7 @@ class Announcer:
                 service.store.put("announced", number)
                 made = [announce(service.chain.account, service.escrow, gateway, text, number, view, int(now), fleet,
                                  withdrawn=gone) for text, gone in texts[:MOST_AT_ONCE]]
-            self._said = now, made
+            self._said = now, bool(view["confirmed"]), made
             return made
 
     def view(self) -> dict:
