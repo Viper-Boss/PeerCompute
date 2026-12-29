@@ -4,6 +4,7 @@ import json
 import os
 import threading
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -421,6 +422,10 @@ def test_buyers_are_told_when_another_model_has_the_card(house):
     said = comparison.queue(info, now)
     assert said["why"] == "other model" and said["start_typical_s"] is None and said["start_within_s"] > 60
     assert "big" not in json.dumps(info), "what else the owner sells there is not told"
+    of = lambda p: p.service.announcer._seats()[2]
+    assert of(house.big) != of(house.small), "of two addresses"
+    house.small.service.address = house.big.service.address
+    assert of(house.big) == of(house.small), "the same seats, which count once"
     house.small.service.paused = True
     assert "queue" not in house.small.service.info()
 
@@ -575,6 +580,8 @@ def test_a_model_that_nobody_measured_makes_the_hour_unknown():
     twice = hours({"big": 3, "small": 0})
     assert result(twice)[0] == 0.35
     assert result([*twice, *hours({"big": 1})]) == (1.0, []), "two answers for one model"
+    other = [replace(r, outputs=frozenset(replace(c, key="other " + c.key) for c in r.outputs)) for r in hours({"big": 1})]
+    assert result([*twice, *other]) == (1.0, []), "also if they are about different output"
     assert result(hours({"big": 3, "small": 0, "third": 0}, ceilings={**CEILING, "third": 1.0})) == (1.0, [])
     assert result(hours({"big": 3, "small": 0}, ceilings={"big": 20.0, "small": 0.0})) == (1.0, [])
 
