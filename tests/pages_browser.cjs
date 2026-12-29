@@ -41,7 +41,7 @@ async function main() {
   // An appeal from the seller's console, the buyer's answer and correction. No money moves.
   async function dispute(page, order, buyer, start) {
     const money = await page.locator("#who").textContent();
-    await order.getByRole("button", {name: "争议与更正"}).click();
+    await order.getByRole("button", {name: "争议中心"}).click();
     await order.getByText("未申诉").waitFor();
     assert.equal(await order.getByRole("button", {name: "登记我的说明"}).count(), 0, "nothing to answer yet");
     const seller = await open(urls.console, 1280);
@@ -56,8 +56,8 @@ async function main() {
     await cases.getByText("已申诉，待复核").waitFor({timeout: 15000});
     await fits(seller, "cases wide");
     if (folder) await piece(cases, path.join(folder, "cases-wide.png"));
-    await order.getByRole("button", {name: "争议与更正"}).click();
-    await order.getByRole("button", {name: "争议与更正"}).click();
+    await order.getByRole("button", {name: "争议中心"}).click();
+    await order.getByRole("button", {name: "争议中心"}).click();
     await order.getByRole("button", {name: "登记我的说明"}).click();
     await page.locator("dialog textarea").fill("示例说明");
     await page.locator("dialog").getByRole("checkbox").nth(1).check();
@@ -70,14 +70,14 @@ async function main() {
     }
     await order.getByRole("button", {name: "更正：我拒收错了"}).click();
     await page.locator("dialog textarea").fill("示例更正：当时点错了");
-    await page.locator("dialog").getByRole("checkbox").nth(1).check();
+    await page.locator("dialog").getByRole("checkbox").last().check();
     await page.getByRole("button", {name: "确认更正"}).click();
     await order.getByText("买家已更正拒收").waitFor({timeout: 15000});
     await order.getByText("已拒收，已分账").or(order.getByText("已拒收")).first().waitFor();
     assert.equal(await order.locator(".why b").count(), 0);
     assert.equal(await nonce(buyer), start + 2, "one entry each");
     assert.equal(await page.locator("#who").textContent(), money, "money moved");
-    await order.getByRole("button", {name: "争议与更正"}).click();
+    await order.getByRole("button", {name: "争议中心"}).click();
     await page.getByRole("tab", {name: "找算力"}).click();
     await page.locator("#f-budget").fill("0.3");
     const card = page.locator('.offer[data-price="0.25"]').first();

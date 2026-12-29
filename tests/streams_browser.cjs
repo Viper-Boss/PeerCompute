@@ -50,7 +50,7 @@ async function main() {
     await seller.getByText("已申诉").first().waitFor({timeout: 15000});
     await fits(seller, "appeal of the seller");
     await picture(seller, "metered-appeal");
-    await card.getByRole("button", {name: "争议与更正"}).click();
+    await card.getByRole("button", {name: "争议中心"}).click();
     await card.getByText("已申诉，待复核").waitFor();
     await card.getByRole("button", {name: "更正：我拒收错了"}).click();
     await enter(page, "买家的私下说明", "确认更正");

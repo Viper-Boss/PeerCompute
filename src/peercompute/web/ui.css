@@ -163,6 +163,17 @@ dialog::backdrop {background:#05090fcc}
   .market td.act::before {display:none} .market .act .do,.market .act .link {min-height:42px}
   .market tr.more>td {padding:12px 0 0}
 }
+/* a case: countdown, both sides, what can be proven, and the line of events (web/case.js) */
+.case {border-top:1px solid var(--line); padding-top:16px}
+.case h4 {margin:0 0 6px; font-size:14px; font-weight:600}
+.case .halves {display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:16px 36px}
+.case ul,.case ol {margin:0; padding:0; list-style:none; font-size:14px}
+.case li {padding:6px 0; border-top:1px solid var(--line)} .case li:first-child {border-top:0}
+.case li>.pill {margin-right:8px}
+.case .line li {display:grid; grid-template-columns:150px 1fr; gap:2px 14px; border-top:0; border-left:2px solid var(--edge); padding:3px 0 10px 14px}
+.case .line li.breach {border-color:var(--red)} .case .line li.word {border-color:var(--warn)}
+.case .line small {grid-column:2}
+
 @media (max-width:760px) {
   .split {grid-template-columns:1fr}
   .tiles {grid-template-columns:1fr 1fr} .tiles .tile:nth-child(odd) {padding-left:0; border-left:0}
@@ -173,6 +184,7 @@ dialog::backdrop {background:#05090fcc}
   nav {order:3; flex:1 0 100%; overflow-x:auto; scrollbar-width:none; margin-inline:calc(-1*var(--gap)); padding-inline:calc(var(--gap) - 10px)}
   nav button {min-height:44px; padding-inline:10px}
   main {padding-top:12px}
+  .case .line li {grid-template-columns:1fr} .case .line small {grid-column:1}
   .limits {font-size:12.5px; line-height:1.5; margin-bottom:12px}
   table:not(.market):not(.vs table) thead {position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%)}
   table:not(.market):not(.vs table) tr {display:block; padding:10px 0; border-bottom:1px solid var(--line)}
