@@ -24,10 +24,10 @@ from .advice import advise
 from .api import Requests, Wish
 from .buyer import BuyerError, BuyerService, Purchase, SavedAnswer, UnusableRecord, stored_purchase
 from .chain import UNREACHABLE, ChainError, MarketChain
-from .fees import FeeIndex
 from .market import Entry
 from .performance import summary
 from .protocol import NOT_PROOF, Offer, PricedOffer, digest, fee_on
+from .rebuild import Rebuild
 from .relay import Relay
 from .tape import Tape
 from .webui import BLOCKED, Problem, Yes, explain, label, new_app
@@ -155,7 +155,7 @@ class Hall:
                  relay: Relay | None = None):
         self.chain, self.home, self.client, self.trust, self.evidence = chain, home, client, trust, evidence
         self.address = chain.account.address
-        self.fees = FeeIndex(chain)
+        self.fees = Rebuild(chain)
         self.jobs: dict[str, Job] = {}
         self._drafts: dict[str, Draft] = {}
         self._lock, self._order_locks = threading.Lock(), {}

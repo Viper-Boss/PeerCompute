@@ -45,6 +45,7 @@ from .owner import Owner
 from .procs import interrupt_on_termination
 from .protocol import NOT_PROOF, Objection, ProtocolError, new_salt, salted_digest, sign
 from .provider import BodyLimit, ProviderService, admin_app, public_app
+from .rebuild import VISIBLE, Rebuild, look_for, private_texts
 from .relay import Relay
 from .relaynode import cli as relay_cli
 from .store import NewerFormat, Store
@@ -1533,6 +1534,27 @@ def market_fees(rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
     view = FeeIndex(_market(rpc, deployment)).view()
     typer.echo(_plain_json(view))
     if not view["books_agree"]:
+        raise typer.Exit(1)
+
+
+@market.command("rebuild")
+def market_rebuild(
+    details: Annotated[Path | None, typer.Option(help="Also write every order and every entry of a dispute to this file. Not for passing on.")] = None,
+    private: Annotated[list[Path] | None, typer.Option(
+        help="Folder of a buyer or seller: search the whole chain for the questions, answers and statements kept there. Repeatable.")] = None,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT,
+):
+    """Orders, disputes, volume and fees, rebuilt from the chain alone and checked block by block. Only reads. The weekly
+    figures leave out what is too small to share. Exit code 1 if events are missing or a private text was found."""
+    chain = _market(rpc, deployment)
+    found = Rebuild(chain).result()
+    said = {k: v for k, v in found.items() if k not in ("orders", "entries")} | {"visible_on_the_chain_anyway": VISIBLE}
+    if details:
+        write_private(details, _plain_json(found))
+    if private:
+        said["private_texts"] = look_for(chain, [t for home in private for t in private_texts(home)])
+    typer.echo(_plain_json(said))
+    if private and said["private_texts"]["found"]:
         raise typer.Exit(1)
 
 
