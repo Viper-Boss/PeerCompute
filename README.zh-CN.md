@@ -52,6 +52,18 @@ uv run python scripts/demo.py config/provider.simulated.toml
 
 卖家可能只提交摘要却不给答案，买家也可能读完答案再拒收。**当前没有仲裁机制。** 在确认提示里选“否”只会让订单保持待处理。要按拒收规则分账，须在期限内[主动执行拒收命令](docs/guide.zh-CN.md#recover)。
 
+## 本地还能试什么
+
+命令的用法与第一笔交易相同：临时测试链、一次性账户、无价值的 mUSD，不运行真实模型。
+
+<!-- features -->
+| 功能 | 说明与命令 |
+| --- | --- |
+| **去中心化市场。** 两个卖家自主挂牌，买家比价购买，合约从卖家收入中扣 1% 维护费。直接交易不收费。 | [市场指南](docs/market.zh-CN.md)<br>`uv run python scripts/market_nodes.py` |
+| **自愿 World ID 认证。** 在合格报价中，认证过的卖家优先显示。目前仅为本地模拟，从未验证过真实身份，也不能证明硬件或模型。 | [节点与认证](docs/worldid.zh-CN.md) |
+
+**挂牌信息由卖家声明。** 任何人都能随意挂牌。目前没有信誉评分，也无法阻止一个卖家冒充多个。
+
 ## 路线图
 
 卖家自主选择模型、价格和可用容量。项目计划把订单分配给合适的授权设备，并始终保留点对点直连。任务路由不会自动叠加多台机器的显存。
@@ -65,7 +77,7 @@ uv run python scripts/demo.py config/provider.simulated.toml
 
 **评审中的功能** · [市场与收费](https://github.com/Viper-Boss/PeerCompute/pull/4) · [动态定价与闲时出售](https://github.com/Viper-Boss/PeerCompute/pull/8) · [分段计费与争议](https://github.com/Viper-Boss/PeerCompute/pull/15) · [挂牌转发](https://github.com/Viper-Boss/PeerCompute/pull/16)
 
-市场方案拟按成交额收取 1% 维护费。本页演示的直连合约不收服务费。[交易所图解与开发计划](https://github.com/Viper-Boss/PeerCompute/pull/6)包含协议设计和升级路径。
+市场成交从卖家收入中扣 1% 维护费。直连合约不收服务费。[交易所图解与开发计划](https://github.com/Viper-Boss/PeerCompute/pull/6)包含协议设计和升级路径。
 
 <details>
 <summary>现有技术与研究方向</summary>

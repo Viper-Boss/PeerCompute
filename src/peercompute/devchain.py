@@ -6,6 +6,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from eth_utils import to_checksum_address
+
 from .chain import ChainError, Deployment, connect, load_artifact
 from .protocol import CHAIN_ID
 
@@ -57,8 +59,10 @@ def stop_anvil(process: subprocess.Popen) -> None:
         process.wait()
 
 
-def deploy(rpc_url: str) -> Deployment:
+def deploy(rpc_url: str, maintenance: str | None = None) -> Deployment:
+    """`maintenance` receives the market's fee. By default one of Anvil's own accounts, used for nothing else."""
     w3 = connect(rpc_url)
+    maintenance = to_checksum_address(maintenance or w3.eth.accounts[-1])
     deployer = w3.eth.accounts[0]
 
     def create(name: str, *args) -> str:
@@ -68,7 +72,14 @@ def deploy(rpc_url: str) -> Deployment:
         return w3.eth.wait_for_transaction_receipt(tx)["contractAddress"]
 
     token = create("MockUSD")
-    return Deployment(CHAIN_ID, create("PeerComputeEscrow", token, MAX_ORDER), token)
+    escrow = create("PeerComputeEscrow", token, MAX_ORDER)
+    market = create("PeerComputeMarket", token, MAX_ORDER, maintenance)
+    listings, nodes = create("PeerComputeListings"), create("PeerComputeNodes")
+    return Deployment(
+        CHAIN_ID, escrow, token, market, listings, maintenance,
+        create("PeerComputeNodeMarket", token, MAX_ORDER, maintenance, nodes), nodes,
+        create("PeerComputeAttestations", nodes),
+    )
 
 
 def faucet(rpc_url: str, deployment: Deployment, address: str, amount: int) -> None:

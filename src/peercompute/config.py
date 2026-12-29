@@ -47,11 +47,32 @@ class BackendConfig(Strict):
     weights_file: Path | None = None
 
 
+class NodeConfig(Strict):
+    """Declared by the owner and published; nobody verifies it. Never put serial numbers or names of people here."""
+
+    # `id` and `pool` are kept for good, like an account number: with another `id` this is a new node.
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,31}$")
+    pool: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,31}$", description="the hardware; nodes may share it")
+    gpu: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,59}$")
+    gpu_count: int = Field(ge=0, le=1024)
+    vram_gb: int = Field(ge=0, le=100_000, description="of all cards together")
+    engine: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,59}$")
+    pool_concurrency: int = Field(1, ge=1, le=64, description="for all nodes that share the pool")
+    pool_folder: Path | None = Field(None, description="the same private folder for all of them; not published")
+
+
 class ProviderConfig(Strict):
     server: ServerConfig = ServerConfig()
     offer: OfferConfig
     terms: Terms
     backend: BackendConfig = BackendConfig()
+    node: NodeConfig | None = None
+
+    @model_validator(mode="after")
+    def _fits_the_pool(self):
+        if self.node and self.offer.max_concurrency > self.node.pool_concurrency:
+            raise ValueError("max_concurrency must not exceed pool_concurrency")
+        return self
 
     @classmethod
     def load(cls, path: Path) -> "ProviderConfig":

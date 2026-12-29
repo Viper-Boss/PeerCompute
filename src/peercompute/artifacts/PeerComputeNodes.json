@@ -1,0 +1,205 @@
+{
+ "abi": [
+  {
+   "type": "constructor",
+   "inputs": [],
+   "stateMutability": "nonpayable"
+  },
+  {
+   "type": "function",
+   "name": "MAX_DATA",
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "",
+     "type": "uint256",
+     "internalType": "uint256"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "configure",
+   "inputs": [
+    {
+     "name": "name",
+     "type": "bytes32",
+     "internalType": "bytes32"
+    },
+    {
+     "name": "poolName",
+     "type": "bytes32",
+     "internalType": "bytes32"
+    },
+    {
+     "name": "version",
+     "type": "uint64",
+     "internalType": "uint64"
+    },
+    {
+     "name": "data",
+     "type": "bytes",
+     "internalType": "bytes"
+    }
+   ],
+   "outputs": [],
+   "stateMutability": "nonpayable"
+  },
+  {
+   "type": "function",
+   "name": "getNode",
+   "inputs": [
+    {
+     "name": "node",
+     "type": "bytes32",
+     "internalType": "bytes32"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "",
+     "type": "tuple",
+     "internalType": "struct PeerComputeNodes.Node",
+     "components": [
+      {
+       "name": "seller",
+       "type": "address",
+       "internalType": "address"
+      },
+      {
+       "name": "version",
+       "type": "uint64",
+       "internalType": "uint64"
+      },
+      {
+       "name": "since",
+       "type": "uint64",
+       "internalType": "uint64"
+      },
+      {
+       "name": "pool",
+       "type": "bytes32",
+       "internalType": "bytes32"
+      }
+     ]
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "nodeId",
+   "inputs": [
+    {
+     "name": "seller",
+     "type": "address",
+     "internalType": "address"
+    },
+    {
+     "name": "name",
+     "type": "bytes32",
+     "internalType": "bytes32"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "",
+     "type": "bytes32",
+     "internalType": "bytes32"
+    }
+   ],
+   "stateMutability": "pure"
+  },
+  {
+   "type": "function",
+   "name": "poolId",
+   "inputs": [
+    {
+     "name": "seller",
+     "type": "address",
+     "internalType": "address"
+    },
+    {
+     "name": "name",
+     "type": "bytes32",
+     "internalType": "bytes32"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "",
+     "type": "bytes32",
+     "internalType": "bytes32"
+    }
+   ],
+   "stateMutability": "pure"
+  },
+  {
+   "type": "event",
+   "name": "Configured",
+   "inputs": [
+    {
+     "name": "seller",
+     "type": "address",
+     "indexed": true,
+     "internalType": "address"
+    },
+    {
+     "name": "node",
+     "type": "bytes32",
+     "indexed": true,
+     "internalType": "bytes32"
+    },
+    {
+     "name": "version",
+     "type": "uint64",
+     "indexed": false,
+     "internalType": "uint64"
+    },
+    {
+     "name": "pool",
+     "type": "bytes32",
+     "indexed": false,
+     "internalType": "bytes32"
+    },
+    {
+     "name": "since",
+     "type": "uint64",
+     "indexed": false,
+     "internalType": "uint64"
+    },
+    {
+     "name": "data",
+     "type": "bytes",
+     "indexed": false,
+     "internalType": "bytes"
+    }
+   ],
+   "anonymous": false
+  },
+  {
+   "type": "error",
+   "name": "InvalidNode",
+   "inputs": [
+    {
+     "name": "reason",
+     "type": "string",
+     "internalType": "string"
+    }
+   ]
+  },
+  {
+   "type": "error",
+   "name": "WrongVersion",
+   "inputs": [
+    {
+     "name": "expected",
+     "type": "uint64",
+     "internalType": "uint64"
+    }
+   ]
+  }
+ ],
+ "bytecode": "0x6080604052348015600e575f5ffd5b5046617a691460635760405162461bcd60e51b815260206004820152601560248201527f6c6f63616c207465737420636861696e206f6e6c790000000000000000000000604482015260640160405180910390fd5b610558806100705f395ff3fe608060405234801561000f575f5ffd5b5060043610610055575f3560e01c806350c946fe146100595780638009426214610135578063a0b0607f1461014a578063b464a64014610161578063ed2f98b714610174575b5f5ffd5b6100e66100673660046103f3565b604080516080810182525f808252602082018190529181018290526060810191909152505f9081526020818152604091829020825160808101845281546001600160a01b03811682526001600160401b03600160a01b909104811693820193909352600182015490921692820192909252600290910154606082015290565b6040805182516001600160a01b031681526020808401516001600160401b0390811691830191909152838301511691810191909152606091820151918101919091526080015b60405180910390f35b61014861014336600461040a565b610187565b005b61015361040081565b60405190815260200161012c565b61015361016f3660046104a3565b610336565b6101536101823660046104a3565b6103a4565b801580610195575061040081115b156101d557604051630d57c57360e41b81526004016101cc906020808252600490820152636461746160e01b604082015260600190565b60405180910390fd5b5f6101e033876103a4565b5f818152602081905260408120549192509061020d90600160a01b90046001600160401b031660016104d8565b9050806001600160401b0316856001600160401b03161461024c576040516382e71e1f60e01b81526001600160401b03821660048201526024016101cc565b5f6102573388610336565b60408051608081018252338082526001600160401b03808b16602080850191825242808416868801908152606087018981525f8d815293849052928890209651875494518616600160a01b026001600160e01b03199095166001600160a01b03919091161793909317865591516001860180549190941667ffffffffffffffff19909116179092559051600290930192909255915192935085927f19d7356246148aa7ca56a0c5bb09bee03ae879ded001bb94e14c22f7d094e1c391610324918b9187918c908c90610503565b60405180910390a35050505050505050565b5f828260405160200161038592919060608082526010908201526f1419595c90dbdb5c1d5d19481c1bdbdb60821b60808201526001600160a01b03929092166020830152604082015260a00190565b6040516020818303038152906040528051906020012090505b92915050565b5f828260405160200161038592919060608082526010908201526f50656572436f6d70757465206e6f646560801b60808201526001600160a01b03929092166020830152604082015260a00190565b5f60208284031215610403575f5ffd5b5035919050565b5f5f5f5f5f6080868803121561041e575f5ffd5b853594506020860135935060408601356001600160401b0381168114610442575f5ffd5b925060608601356001600160401b0381111561045c575f5ffd5b8601601f8101881361046c575f5ffd5b80356001600160401b03811115610481575f5ffd5b886020828401011115610492575f5ffd5b959894975092955050506020019190565b5f5f604083850312156104b4575f5ffd5b82356001600160a01b03811681146104ca575f5ffd5b946020939093013593505050565b6001600160401b03818116838216019081111561039e57634e487b7160e01b5f52601160045260245ffd5b6001600160401b03861681528460208201526001600160401b038416604082015260806060820152816080820152818360a08301375f81830160a090810191909152601f909201601f1916010194935050505056"
+}

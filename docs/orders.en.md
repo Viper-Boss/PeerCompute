@@ -55,6 +55,10 @@ uv run peercompute buyer status ORDER_ID
 uv run peercompute buyer fetch ORDER_ID
 ```
 
+`buyer fetch` first asks for an existing result with a signed request that does not contain your question. The question is sent, to start the inference, only if the seller clearly says that it has not started and the chain shows the order as paid and within its delivery time. After a timeout, a rate limit or a failed read of the chain it asks for the result again and does not send the question.
+
+An answer is checked before it is shown. If a check fails, only the reason, the review deadline and the choices appear, with exit code 3, and nothing is confirmed or rejected for you. You can `fetch` again later. A correct answer received earlier is never overwritten.
+
 `buyer status` reads only the local record and the test chain. It contacts neither the provider nor the model, sends no transaction and creates no file. An excerpt:
 
 ```json

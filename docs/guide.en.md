@@ -4,6 +4,8 @@
 
 For a first run, skip to [installation](#install). Use the manual workflow to inspect quotes and decide when to release payment. All examples use **V0.1.1** with disposable accounts, a local chain and valueless mUSD. Never use a real wallet key.
 
+Several sellers, comparison and the 1% maintenance fee are in the [market guide](market.zh-CN.md) (Chinese). The direct trade on this page is free.
+
 [Components](#architecture) · [One order](#order) · [Install](#install) · [Manual run](#manual) · [Local model](#model) · [Two computers](#network) · [Limits](#limits) · [Tests](#tests)
 
 <a name="architecture"></a>

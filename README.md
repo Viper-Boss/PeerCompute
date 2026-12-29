@@ -54,6 +54,18 @@ The buyer and provider exchange the prompt and answer directly. Only the deliver
 
 A provider can post a digest and withhold the answer. A buyer can read the answer and still reject it. **No one arbitrates a rejection.** Declining the confirmation prompt leaves the order open. Use [the explicit reject command](docs/guide.en.md#recover) before the deadline to request a split.
 
+## More to run locally
+
+The commands work like the first trade: a temporary test chain, disposable accounts and valueless mUSD, no real model. The detailed pages are in Chinese.
+
+<!-- features -->
+| What it shows | Read and run |
+| --- | --- |
+| **Open marketplace.** Two sellers list themselves, and a buyer compares and buys. The contract keeps 1% of the seller's proceeds for maintenance. Direct trades stay free. | [Market guide](docs/market.zh-CN.md)<br>`uv run python scripts/market_nodes.py` |
+| **Optional World ID.** Sellers whose operator was checked come first among the offers that fit. Local simulation only. No real identity was ever checked, and it proves nothing about hardware or models. | [Nodes and World ID](docs/worldid.zh-CN.md) |
+
+**A listing is only a claim.** Anyone can list anything. There is no reputation yet, and nothing stops one seller from posing as many.
+
 ## Roadmap
 
 Providers choose their models, price and capacity. The goal is to route jobs across authorized machines while keeping direct trades available. Each job runs on a suitable node. This does not pool GPU memory across machines.
@@ -67,7 +79,7 @@ Providers choose their models, price and capacity. The goal is to route jobs acr
 
 **Work in review** · [Marketplace and fees](https://github.com/Viper-Boss/PeerCompute/pull/4) · [Pricing and idle capacity](https://github.com/Viper-Boss/PeerCompute/pull/8) · [Metered orders and disputes](https://github.com/Viper-Boss/PeerCompute/pull/15) · [Listing relay](https://github.com/Viper-Boss/PeerCompute/pull/16)
 
-The proposed marketplace charges 1% on trades. The direct contract in this demo charges no service fee. [Exchange design notes in Chinese](https://github.com/Viper-Boss/PeerCompute/pull/6) cover the proposed protocols and upgrade path.
+Marketplace trades pay 1% out of the seller's proceeds. The direct contract charges no service fee. [Exchange design notes in Chinese](https://github.com/Viper-Boss/PeerCompute/pull/6) cover the proposed protocols and upgrade path.
 
 <details>
 <summary>Implementation and research directions</summary>

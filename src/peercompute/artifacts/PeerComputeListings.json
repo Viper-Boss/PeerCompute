@@ -1,0 +1,190 @@
+{
+ "abi": [
+  {
+   "type": "constructor",
+   "inputs": [],
+   "stateMutability": "nonpayable"
+  },
+  {
+   "type": "function",
+   "name": "MAX_DATA",
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "",
+     "type": "uint256",
+     "internalType": "uint256"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "MAX_LIFETIME",
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "",
+     "type": "uint64",
+     "internalType": "uint64"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "publish",
+   "inputs": [
+    {
+     "name": "serviceId",
+     "type": "bytes32",
+     "internalType": "bytes32"
+    },
+    {
+     "name": "revision",
+     "type": "uint64",
+     "internalType": "uint64"
+    },
+    {
+     "name": "expiresAt",
+     "type": "uint64",
+     "internalType": "uint64"
+    },
+    {
+     "name": "data",
+     "type": "bytes",
+     "internalType": "bytes"
+    }
+   ],
+   "outputs": [],
+   "stateMutability": "nonpayable"
+  },
+  {
+   "type": "function",
+   "name": "revisionOf",
+   "inputs": [
+    {
+     "name": "seller",
+     "type": "address",
+     "internalType": "address"
+    },
+    {
+     "name": "serviceId",
+     "type": "bytes32",
+     "internalType": "bytes32"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "",
+     "type": "uint64",
+     "internalType": "uint64"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "withdraw",
+   "inputs": [
+    {
+     "name": "serviceId",
+     "type": "bytes32",
+     "internalType": "bytes32"
+    },
+    {
+     "name": "revision",
+     "type": "uint64",
+     "internalType": "uint64"
+    }
+   ],
+   "outputs": [],
+   "stateMutability": "nonpayable"
+  },
+  {
+   "type": "event",
+   "name": "Listed",
+   "inputs": [
+    {
+     "name": "seller",
+     "type": "address",
+     "indexed": true,
+     "internalType": "address"
+    },
+    {
+     "name": "serviceId",
+     "type": "bytes32",
+     "indexed": true,
+     "internalType": "bytes32"
+    },
+    {
+     "name": "revision",
+     "type": "uint64",
+     "indexed": false,
+     "internalType": "uint64"
+    },
+    {
+     "name": "expiresAt",
+     "type": "uint64",
+     "indexed": false,
+     "internalType": "uint64"
+    },
+    {
+     "name": "data",
+     "type": "bytes",
+     "indexed": false,
+     "internalType": "bytes"
+    }
+   ],
+   "anonymous": false
+  },
+  {
+   "type": "event",
+   "name": "Withdrawn",
+   "inputs": [
+    {
+     "name": "seller",
+     "type": "address",
+     "indexed": true,
+     "internalType": "address"
+    },
+    {
+     "name": "serviceId",
+     "type": "bytes32",
+     "indexed": true,
+     "internalType": "bytes32"
+    },
+    {
+     "name": "revision",
+     "type": "uint64",
+     "indexed": false,
+     "internalType": "uint64"
+    }
+   ],
+   "anonymous": false
+  },
+  {
+   "type": "error",
+   "name": "InvalidListing",
+   "inputs": [
+    {
+     "name": "reason",
+     "type": "string",
+     "internalType": "string"
+    }
+   ]
+  },
+  {
+   "type": "error",
+   "name": "WrongRevision",
+   "inputs": [
+    {
+     "name": "expected",
+     "type": "uint64",
+     "internalType": "uint64"
+    }
+   ]
+  }
+ ],
+ "bytecode": "0x6080604052348015600e575f5ffd5b5046617a691460635760405162461bcd60e51b815260206004820152601560248201527f6c6f63616c207465737420636861696e206f6e6c790000000000000000000000604482015260640160405180910390fd5b6104ee806100705f395ff3fe608060405234801561000f575f5ffd5b5060043610610055575f3560e01c80631afae17b146100595780632ba2a665146100a65780637f7745ef146100b0578063a0b0607f146100c5578063b1bf94d0146100dc575b5f5ffd5b610089610067366004610347565b5f6020818152928152604080822090935290815220546001600160401b031681565b6040516001600160401b0390911681526020015b60405180910390f35b61008962278d0081565b6100c36100be366004610397565b6100ef565b005b6100ce61080081565b60405190815260200161009d565b6100c36100ea3660046103c1565b6101a1565b335f908152602081815260408083208584529091528120546001600160401b031690036101535760405163177d55d560e01b815260206004820152600c60248201526b1b995d995c881b1a5cdd195960a21b60448201526064015b60405180910390fd5b61015d82826102a2565b6040516001600160401b0382168152829033907f7a086900a644c2116748367a5d8c79e354674eb0087e8c737f96b412d0552c349060200160405180910390a35050565b42836001600160401b03161115806101cd57506101c162278d0042610468565b836001600160401b0316115b156102045760405163177d55d560e01b815260206004820152600660248201526565787069727960d01b604482015260640161014a565b801580610212575061080081115b156102495760405163177d55d560e01b815260040161014a906020808252600490820152636461746160e01b604082015260600190565b61025385856102a2565b84336001600160a01b03167fd0e0a70ae8697e2d728cce290c2468d8c697c007a50a37e61433c54344a74c7e868686866040516102939493929190610481565b60405180910390a35050505050565b335f908152602081815260408083208584529091528120546102ce906001600160401b031660016104cf565b9050806001600160401b0316826001600160401b03161461030d57604051631749fef560e31b81526001600160401b038216600482015260240161014a565b50335f9081526020818152604080832094835293905291909120805467ffffffffffffffff19166001600160401b03909216919091179055565b5f5f60408385031215610358575f5ffd5b82356001600160a01b038116811461036e575f5ffd5b946020939093013593505050565b80356001600160401b0381168114610392575f5ffd5b919050565b5f5f604083850312156103a8575f5ffd5b823591506103b86020840161037c565b90509250929050565b5f5f5f5f5f608086880312156103d5575f5ffd5b853594506103e56020870161037c565b93506103f36040870161037c565b925060608601356001600160401b0381111561040d575f5ffd5b8601601f8101881361041d575f5ffd5b80356001600160401b03811115610432575f5ffd5b886020828401011115610443575f5ffd5b959894975092955050506020019190565b634e487b7160e01b5f52601160045260245ffd5b8082018082111561047b5761047b610454565b92915050565b6001600160401b03851681526001600160401b038416602082015260606040820152816060820152818360808301375f818301608090810191909152601f909201601f191601019392505050565b6001600160401b03818116838216019081111561047b5761047b61045456"
+}

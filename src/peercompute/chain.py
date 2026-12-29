@@ -4,7 +4,7 @@ import json
 import re
 import threading
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from importlib.resources import files
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -13,7 +13,7 @@ from eth_utils import keccak
 from web3 import HTTPProvider, Web3
 from web3.exceptions import Web3Exception
 
-from .protocol import CHAIN_ID, STATES, Quote
+from .protocol import CHAIN_ID, FEE_BPS, STATES, Offer, Quote
 
 
 class ChainError(RuntimeError):
@@ -23,8 +23,16 @@ class ChainError(RuntimeError):
 @dataclass(frozen=True)
 class Deployment:
     chain_id: int
-    escrow: str
+    escrow: str  # the contract to settle with; in the file, the one without a fee
     token: str
+    # The market. Missing in files of earlier versions, which still work for direct orders.
+    market: str | None = None
+    listings: str | None = None
+    maintenance: str | None = None
+    # Orders bound to nodes: a second market contract next to the first, which keeps its orders.
+    node_market: str | None = None
+    nodes: str | None = None
+    attestations: str | None = None
 
     @classmethod
     def load(cls, path: Path) -> "Deployment":
@@ -47,6 +55,7 @@ class Order:
     review_by: int
     state: str
     output_digest: str
+    fee_bps: int = 0  # part of the seller's proceeds that goes to maintenance
 
 
 def load_artifact(name: str) -> dict:
@@ -55,7 +64,7 @@ def load_artifact(name: str) -> dict:
 
 def _error_names() -> dict[str, str]:
     names = {}
-    for contract in ("PeerComputeEscrow", "MockUSD"):
+    for contract in ("PeerComputeEscrow", "MockUSD", "PeerComputeListings", "PeerComputeNodes", "PeerComputeAttestations"):
         for item in load_artifact(contract)["abi"]:
             if item["type"] == "error":
                 types = ",".join(i["type"] for i in item["inputs"])
@@ -93,19 +102,51 @@ def connect(rpc_url: str) -> Web3:
 
 
 class Chain:
+    """One settlement contract on the test chain: here the one without a fee."""
+
+    artifact, fee_bps, bound = "PeerComputeEscrow", 0, False
+
     def __init__(self, rpc_url: str, deployment: Deployment, account=None):
         self.w3 = connect(rpc_url)
         if deployment.chain_id != CHAIN_ID:
             raise ChainError("deployment file is for another chain")
         self.deployment = deployment
+        self.base_escrow = deployment.escrow  # the contract without a fee
         self.account = account
         self._send_lock = threading.Lock()
-        self.escrow = self.w3.eth.contract(deployment.escrow, abi=load_artifact("PeerComputeEscrow")["abi"])
+        self._rpc_url, self._others = rpc_url, {}
+        self.escrow = self.w3.eth.contract(deployment.escrow, abi=load_artifact(self.artifact)["abi"])
         self.token = self.w3.eth.contract(deployment.token, abi=load_artifact("MockUSD")["abi"])
         if not self.w3.eth.get_code(deployment.escrow):
             raise ChainError("no escrow contract at the configured address")
         if self.escrow.functions.token().call() != deployment.token:
             raise ChainError("escrow uses a different token than configured")
+
+    def market(self) -> "MarketChain":
+        return self._other(MarketChain)
+
+    def node_market(self) -> "NodeMarketChain":
+        return self._other(NodeMarketChain)
+
+    def _other(self, kind: type) -> "MarketChain":
+        if type(self) is kind:
+            return self
+        if kind not in self._others:
+            self._others[kind] = kind(self._rpc_url, self.deployment, self.account)
+            self._others[kind].base_escrow = self.base_escrow
+        return self._others[kind]
+
+    def markets(self) -> list["MarketChain"]:
+        """Every settlement contract of the market that the deployment file names."""
+        known = ((self.deployment.market, self.market), (self.deployment.node_market, self.node_market))
+        return [get() for address, get in known if address]
+
+    def settling(self, escrow: str) -> "Chain | None":
+        """The one of the known contracts that has this address."""
+        if escrow == self.deployment.escrow:
+            return self
+        return {self.deployment.market: self.market, self.deployment.node_market: self.node_market}.get(
+            escrow, lambda: None)()
 
     def block_time(self) -> int:
         """Time of the latest block. A deadline has passed for the contract only once this is beyond it."""
@@ -120,13 +161,14 @@ class Chain:
         # web3 may return a tuple or a named structure; positions are the same.
         buyer, seller, amount, deliver_by, window, review_by, state, output = tuple(raw)
         return Order(
-            buyer, seller, amount, deliver_by, window, review_by, STATES[state], "0x" + bytes(output).hex()
+            buyer, seller, amount, deliver_by, window, review_by, STATES[state], "0x" + bytes(output).hex(),
+            self.fee_bps,
         )
 
     def balance(self, address: str) -> int:
         return self.token.functions.balanceOf(address).call()
 
-    def _send(self, call) -> str:
+    def _send(self, call, spare_gas: int = 0) -> str:
         if self.account is None:
             raise ChainError("no account configured")
         try:
@@ -138,6 +180,7 @@ class Chain:
                         "chainId": CHAIN_ID,
                     }
                 )
+                tx["gas"] += spare_gas
                 sent = self.w3.eth.send_raw_transaction(self.account.sign_transaction(tx).raw_transaction)
                 mined = self.w3.eth.wait_for_transaction_receipt(sent, timeout=30)
         except (Web3Exception, ValueError, OSError) as error:
@@ -155,6 +198,9 @@ class Chain:
 
     def fund(self, quote: Quote, signature: str) -> str:
         return self._send(self.escrow.functions.fund(tuple(quote.model_dump().values()), signature))
+
+    def fund_offer(self, offer: Offer) -> str:
+        return self.fund(offer.quote, offer.signature)
 
     def height(self) -> int:
         return self.w3.eth.block_number
@@ -182,3 +228,100 @@ class Chain:
         if action not in ("confirm", "reject", "claim", "refund"):
             raise ValueError(action)
         return self._send(self.escrow.functions[action](order_id))
+
+
+class MarketChain(Chain):
+    """The settlement contract of the market, checked against the rules this program knows, and its notice board."""
+
+    artifact, fee_bps, needed = "PeerComputeMarket", FEE_BPS, ("market", "listings", "maintenance")
+
+    def __init__(self, rpc_url: str, deployment: Deployment, account=None):
+        if not all(getattr(deployment, name) for name in self.needed):
+            raise ChainError("the deployment file names no market of this kind; `dev chain` of this version creates one")
+        super().__init__(rpc_url, replace(deployment, escrow=getattr(deployment, self.needed[0])), account)
+        self.base_escrow = deployment.escrow
+        rules = self.escrow.functions
+        try:
+            found = (rules.MARKET_VERSION().call(), rules.FEE_BPS().call(), rules.maintenance().call())
+        except Web3Exception:
+            raise ChainError("the configured market contract is not one with a maintenance fee") from None
+        if found != (1, FEE_BPS, deployment.maintenance):
+            raise ChainError("the fee rules of the market contract differ from the configured ones")
+        self.maintenance = deployment.maintenance
+        if account is not None and account.address == self.maintenance:
+            raise ChainError("the maintenance address must not trade")
+        if not self.w3.eth.get_code(deployment.listings):
+            raise ChainError("no notice board at the configured address")
+        self.board = self.w3.eth.contract(deployment.listings, abi=load_artifact("PeerComputeListings")["abi"])
+
+    def max_amount(self) -> int:
+        return self.escrow.functions.maxOrderAmount().call()
+
+    def logs(self, last: int, *events, **filters) -> list:
+        """Entries of these events up to block `last`, in the order in which they happened."""
+        found = [entry for event in events
+                 for entry in event.get_logs(argument_filters=filters or None, from_block=0, to_block=last)]
+        return sorted(found, key=lambda entry: (entry["blockNumber"], entry["logIndex"]))
+
+    def revision(self, service_id: bytes) -> int:
+        """The last one this account used for a service."""
+        return self.board.functions.revisionOf(self.account.address, service_id).call()
+
+    def publish(self, service_id: bytes, revision: int, expires_at: int, data: bytes) -> str:
+        return self._send(self.board.functions.publish(service_id, revision, expires_at, data))
+
+    def withdraw(self, service_id: bytes, revision: int) -> str:
+        return self._send(self.board.functions.withdraw(service_id, revision))
+
+
+@dataclass(frozen=True)
+class Node:
+    seller: str
+    version: int
+    since: int
+    pool: str
+
+
+class NodeMarketChain(MarketChain):
+    """The market contract that ties every order to a node of the seller and its declared configuration."""
+
+    artifact, bound = "PeerComputeNodeMarket", True
+    needed = ("node_market", "listings", "maintenance", "nodes", "attestations")
+
+    def __init__(self, rpc_url: str, deployment: Deployment, account=None):
+        super().__init__(rpc_url, deployment, account)
+        self.nodes = self.w3.eth.contract(deployment.nodes, abi=load_artifact("PeerComputeNodes")["abi"])
+        self.attestations = self.w3.eth.contract(
+            deployment.attestations, abi=load_artifact("PeerComputeAttestations")["abi"])
+        try:
+            same = {c.functions.nodes().call() for c in (self.escrow, self.attestations)} == {deployment.nodes}
+        except Web3Exception:
+            same = False
+        if not same:
+            raise ChainError("market, nodes and attestations of the deployment file do not belong together")
+
+    def node_id(self, name: str) -> str:
+        return "0x" + bytes(self.nodes.functions.nodeId(self.account.address, keccak(text=name)).call()).hex()
+
+    def node(self, node: str) -> Node | None:
+        """Its current version, or None if it was never registered."""
+        seller, version, since, pool = tuple(self.nodes.functions.getNode(node).call())
+        return Node(seller, version, since, "0x" + bytes(pool).hex()) if version else None
+
+    def configure(self, name: str, pool: str, version: int, data: bytes) -> str:
+        # Storing the time is cheaper if it did not change. An estimate within the second of the previous version
+        # assumes that, but the transaction may be mined in the next one.
+        return self._send(self.nodes.functions.configure(keccak(text=name), keccak(text=pool), version, data), 10_000)
+
+    def fund_offer(self, offer: Offer) -> str:
+        if offer.binding is None:
+            raise ChainError("this market takes only orders for a node")
+        return self._send(self.escrow.functions.fundBound(
+            tuple(offer.quote.model_dump().values()), offer.signature, offer.terms.hash(), offer.binding.node,
+            offer.binding.version))
+
+    def attest(self, node: str, environment: int, expires_at: int) -> str:
+        return self._send(self.attestations.functions.attest(node, environment, expires_at))
+
+    def revoke(self, node: str) -> str:
+        return self._send(self.attestations.functions.revoke(node))

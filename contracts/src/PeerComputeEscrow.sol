@@ -102,7 +102,7 @@ contract PeerComputeEscrow is EIP712, ReentrancyGuard {
         return _orders[orderId];
     }
 
-    function fund(Quote calldata q, bytes calldata sellerSignature) external nonReentrant returns (bytes32 orderId) {
+    function fund(Quote calldata q, bytes calldata sellerSignature) public virtual nonReentrant returns (bytes32 orderId) {
         if (msg.sender != q.buyer) revert NotAllowed();
         if (q.buyer == q.seller) revert InvalidQuote("buyer is seller");
         if (q.token != address(token)) revert InvalidQuote("token");
@@ -176,7 +176,7 @@ contract PeerComputeEscrow is EIP712, ReentrancyGuard {
         if (window < MIN_WINDOW || window > MAX_WINDOW) revert InvalidQuote("window");
     }
 
-    function _close(bytes32 orderId, Order storage o, State state, uint256 toBuyer) private {
+    function _close(bytes32 orderId, Order storage o, State state, uint256 toBuyer) internal virtual {
         uint256 toSeller = o.amount - toBuyer;
         o.state = state;
         emit Closed(orderId, state, toBuyer, toSeller);
