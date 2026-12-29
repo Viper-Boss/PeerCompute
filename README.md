@@ -73,6 +73,7 @@ The commands work like the first trade: a temporary test chain, disposable accou
 | **Streaming, paid by use.** Answers read while they are written, paid up to an agreed limit, and one local API for programs. A trial. | [Streaming](docs/streaming.zh-CN.md) · [confirmed in steps, disputes](docs/metered-disputes.zh-CN.md)<br>`uv run python scripts/streaming_nodes.py` |
 | **Upgrade and go back** with open orders, tried with the real programs of two earlier versions. | [Upgrades](docs/upgrade-lab.zh-CN.md)<br>`uv run python scripts/upgrade_nodes.py` |
 | **Open format.** A small separate client, and two markets that never mix. We wrote the client ourselves. No third-party implementation exists yet. | [Interoperability](docs/interop.zh-CN.md)<br>`uv run python scripts/interop_nodes.py` |
+| **Separate Node programs** that buy and sell by use, confirm in steps, go on after a crash and never take a weaker rule without a word. Written by us, simulated answers only. | [Trade by use in both directions](docs/interop-by-use.zh-CN.md) |
 
 **A listing is only a claim.** The experimental score uses seller history, and one seller can operate several addresses. **Market prices can be manipulated** by invented accounts that trade among themselves, so set a floor, a cap and a spending limit.
 

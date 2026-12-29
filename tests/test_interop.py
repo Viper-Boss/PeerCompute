@@ -141,8 +141,22 @@ def test_nothing_private_in_the_examples():
     assert not any(k in text for k in keys)
 
 
+# The first port that is chosen for the separate seller is taken by the time it starts, as it happened once in the CI.
+TAKEN = """
+import socket, sys, interop_nodes
+other, choose, begin = socket.create_server(("127.0.0.1", 0)), interop_nodes.free_port, interop_nodes.InteropRun.start_separate_seller
+def start(run):
+    interop_nodes.free_port = lambda: (setattr(interop_nodes, "free_port", choose), other.getsockname()[1])[1]
+    log = begin(run)
+    assert interop_nodes.free_port is choose and run.node_port != other.getsockname()[1]
+    return log
+interop_nodes.InteropRun.start_separate_seller = start
+sys.exit(interop_nodes.main())
+"""
+
+
 def test_run_with_two_markets(tmp_path):
-    report = finish(start(tmp_path, Path(interop_nodes.__file__), "--timeout", 280), tmp_path, 320)
+    report = finish(start(tmp_path, "-c", TAKEN, "--timeout", 280), tmp_path, 320)
     if path := os.environ.get("INTEROP_REPORT"):
         Path(path).write_text(json.dumps(report, indent=2), encoding="utf-8")
     assert report["passed"], json.dumps(report, indent=2)

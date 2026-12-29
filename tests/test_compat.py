@@ -103,7 +103,9 @@ def test_no_quiet_change_to_a_fixed_price(desk, monkeypatch, change, billing):  
 
 def test_fixed_price_after_a_plain_no_is_said_aloud(desk, world):  # noqa: F811
     d = desk(world(metered=None))
-    chosen = d.ask("a", peercompute={"max_output_chars": None}).json()["peercompute"]
+    unsaid = d.ask("a", peercompute={"max_output_chars": None})
+    assert (unsaid.status_code, unsaid.json()["error"]["code"]) == (409, "fixed_only") and d.funded() == d.spent() == 0
+    chosen = d.ask("a", peercompute={"max_output_chars": None}, max_tokens=8).json()["peercompute"]  # tokens: only a fixed price has them
     assert chosen["billing"] == "fixed" and chosen["fixed_because"] == "the seller does not sell by use"
     asked = d.ask("b", "second", peercompute={"billing": "fixed", "max_output_chars": None}).json()["peercompute"]
     assert asked["fixed_because"] == "asked for"

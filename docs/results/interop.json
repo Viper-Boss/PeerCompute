@@ -1,5 +1,5 @@
 {
-  "scope": "one computer, loopback only, test tokens, no real model; the other client was written by the same authors",
+  "scope": "one computer, loopback only, test tokens, no real model; the separate programs were written by the same authors",
   "price": 250000,
   "fee_percent": 1,
   "passed": true,
@@ -22,7 +22,7 @@
         "maintenance b": 2500
       },
       "inferences": 3,
-      "seconds": 1.8
+      "seconds": 2.3
     },
     {
       "name": "rejected",
@@ -38,7 +38,7 @@
         "maintenance a": 1250
       },
       "inferences": 1,
-      "seconds": 0.5
+      "seconds": 0.7
     },
     {
       "name": "paid by use",
@@ -58,7 +58,32 @@
         "maintenance b": 55
       },
       "inferences": 3,
-      "seconds": 1.7
+      "seconds": 1.9
+    },
+    {
+      "name": "paid by use in steps, both ways",
+      "passed": true,
+      "checks": {
+        "answer, receipt and contract agree": true,
+        "the client expected this cost and fee": true,
+        "every character was confirmed": true,
+        "the same request again is the same order": true,
+        "this program understands the separate seller": true,
+        "in steps, and at the same price": true,
+        "accepted": true,
+        "the contract has the confirmed characters": true,
+        "the separate seller says nothing about the order": true,
+        "balance changes": true
+      },
+      "balance_changes": {
+        "seller-a": 10890,
+        "client": -11000,
+        "buyer": -11000,
+        "node-seller": 10890,
+        "maintenance a": 220
+      },
+      "inferences": 1,
+      "seconds": 4.3
     },
     {
       "name": "nothing of one market in the other",
@@ -75,7 +100,7 @@
       },
       "balance_changes": {},
       "inferences": 0,
-      "seconds": 1.0
+      "seconds": 0.9
     },
     {
       "name": "fees of each market",
@@ -86,12 +111,13 @@
         "the books of market b agree": true,
         "its fee went to its own address (b)": true,
         "no order is in both": true,
-        "each market lists its own seller": true,
+        "the client's price for gas does not climb": true,
+        "each market lists its own sellers": true,
         "balance changes": true
       },
       "balance_changes": {},
       "inferences": 0,
-      "seconds": 3.8
+      "seconds": 4.6
     }
   ],
   "logs_are_clean": true,

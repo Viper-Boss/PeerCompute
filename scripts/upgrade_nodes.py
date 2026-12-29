@@ -279,7 +279,8 @@ class UpgradeRun(Run):
         def ask(name: str, seller: str, billing: str) -> dict:
             ours = {"listing": f"{self.parties[seller]}/chat", "billing": billing, **({"max_output_chars": LONGEST} if billing == "metered" else {})}
             return http.post("/chat/completions", headers={"idempotency-key": name}, json={
-                "model": "auto", "messages": [{"role": "user", "content": PROMPT}], "peercompute": ours}).json()
+                "model": "auto", "messages": [{"role": "user", "content": PROMPT}], "peercompute": ours,
+                **({"max_tokens": 32} if billing == "auto" else {})}).json()
 
         before = len(self.payments())
         refused = ask("by use, earlier", "old-seller", "metered")
