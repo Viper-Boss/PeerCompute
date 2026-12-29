@@ -60,14 +60,14 @@ JOURNAL_STATES = ("quoted", "running", "done", "closed", "failed", "refunded")
 
 
 class Failed(Exception):
-    """Carries only words written in this file, so that it can be reported as it is.
+    """Carries only words written in these scripts or in the program, so that it can be reported as it is.
 
     Categories: check failed, timeout, program ended early, wrong exit code. Besides these the report knows
     "interrupted" and "unexpected error"."""
 
-    def __init__(self, category: str, step: str, **numbers: int | None):
+    def __init__(self, category: str, step: str, **more: int | str | None):
         super().__init__(category)
-        self.details = {"category": category, "step": step, **numbers}
+        self.details = {"category": category, "step": step, **more}
 
 
 def describe(error: BaseException) -> dict:
