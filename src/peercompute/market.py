@@ -23,7 +23,9 @@ from .chain import ChainError, MarketChain, NodeMarketChain
 from .config import ProviderConfig
 from .evidence import HOUR, PoolConfig
 from .nodes import current_binding, read_bindings, read_nodes
-from .protocol import STATES, Address, Binding, Message, Offer, ProtocolError, Terms, UInt, _canonical, fee_on
+from .pricing import PriceRule
+from .protocol import STATES, Address, Binding, Message, Offer, PricedOffer, ProtocolError, Terms, UInt, _canonical, fee_on
+from .tape import Tape, View, service_of
 
 NAME = r"[a-z0-9][a-z0-9-]{0,39}"
 MAX_LISTING = 2048  # bytes; the contract refuses more
@@ -32,16 +34,23 @@ MAX_LISTING = 2048  # bytes; the contract refuses more
 class Listing(Message):
     """What a seller publishes. For this prototype only sellers on this very computer can be listed."""
 
-    version: Literal[1, 2]  # 2: for a node, whose current configuration it names
+    # 2: for a node, whose current configuration it names. 3: with a price that moves, with or without a node.
+    # Earlier versions of this program do not know 3 and leave such a listing out; they never misread its price.
+    version: Literal[1, 2, 3]
     name: str = Field(pattern=f"^{NAME}$")
     url: str = Field(pattern=r"^http://127\.0\.0\.1:[1-9][0-9]{0,4}$")
     market: Address  # the settlement contract; it stands for the token and the fee rules, too
-    price: Annotated[int, Field(gt=0, lt=2**256, strict=True)]
+    price: Annotated[int, Field(gt=0, lt=2**256, strict=True)]  # the total, or with a rule its cap
     capacity: Annotated[int, Field(ge=1, le=64, strict=True)]  # inferences at the same time
     delivery_window: UInt
     review_window: UInt
     terms: Terms
     binding: Binding | None = None
+    pricing: PriceRule | None = None
+
+    @property
+    def service(self) -> str:
+        return service_of(self.terms.hash(), self.delivery_window, self.review_window)
 
     def to_bytes(self) -> bytes:
         return _canonical(self.model_dump(exclude_none=True))
@@ -63,6 +72,9 @@ class Entry:
     state: str  # "active", "expired", "withdrawn" or "invalid"
     expires_at: int | None = None
     listing: Listing | None = None
+    # What one request costs now, as this reader computes it. None if a price that follows the market has no ground.
+    price: int | None = field(default=None, compare=False)
+    basis: View | None = field(default=None, compare=False, repr=False)
 
     @property
     def stable(self) -> str:
@@ -97,7 +109,20 @@ def read_board(chain: MarketChain, *, block: int | None = None) -> tuple[list[En
         if log["event"] == "Listed":
             entry.expires_at, entry.listing = args["expiresAt"], _parse(args["data"], key, chain, known)
             entry.state = "invalid" if entry.listing is None else "active" if entry.expires_at > now else "expired"
+    _set_prices(chain, latest.values())
     return list(latest.values()), len(seen) - len(latest)
+
+
+def _set_prices(chain: MarketChain, entries) -> None:
+    tape = None
+    for entry in entries:
+        if entry.state != "active":
+            continue
+        entry.price = entry.listing.price
+        if rule := entry.listing.pricing:
+            tape = tape or Tape(chain)
+            entry.basis = tape.view(entry.seller, entry.listing.service)
+            entry.price = entry.basis.price(rule)
 
 
 def _parse(data: bytes, key: tuple[str, bytes], chain: MarketChain, known: dict) -> Listing | None:
@@ -105,7 +130,9 @@ def _parse(data: bytes, key: tuple[str, bytes], chain: MarketChain, known: dict)
         listing = Listing.model_validate_json(data)
     except (ValidationError, ValueError):
         return None
-    if listing.version == 1:
+    if (listing.version == 3) != (listing.pricing is not None) or listing.pricing and listing.price != listing.pricing.cap:
+        return None
+    if listing.version == 1 or listing.version == 3 and listing.binding is None:
         settled_by, belongs = chain.deployment.market, listing.binding is None
     else:  # the node must be the publisher's own, and the configuration still the current one
         settled_by, bound = chain.deployment.node_market, listing.binding
@@ -121,11 +148,25 @@ def choose(entries: list[Entry], model: str = "", max_price: int | None = None, 
     """Active listings that fit: nodes with a valid certification first, then by score, then by total price.
 
     The rest of the order only has to be the same for everybody and to survive a new name for a listing."""
-    found = [e for e in entries if e.state == "active" and model.casefold() in e.listing.terms.model.casefold()
-             and (max_price is None or e.listing.price <= max_price)
+    found = [e for e in entries if e.state == "active" and e.price is not None and model.casefold() in e.listing.terms.model.casefold()
+             and (max_price is None or e.price <= max_price)
              and (seller is None or e.seller.lower() == seller.lower())]
     return sorted(found, key=lambda e: (e.node is None or e.node not in certified, -(scores or {}).get(e.ref, 0),
-                                        e.listing.price, e.stable))
+                                        e.price, e.stable))
+
+
+def price_view(entry: Entry) -> dict:
+    """How the current price came about, computed by the reader. Fixed prices say so."""
+    rule = entry.listing.pricing
+    if rule is None:
+        return {"mode": "fixed"}
+    market, base = entry.basis.market, entry.basis.market.base(rule)
+    return {
+        "mode": rule.mode, "now": entry.price, "base": base, "demand_bps": market.push(rule),
+        "up_bps": rule.up_bps, "down_bps": rule.down_bps, "floor": rule.floor, "cap": rule.cap,
+        "negotiable": rule.negotiable, "status": market.status if rule.mode == "market" else "ok",
+        "valid_until": (market.period + 1) * HOUR,
+    }
 
 
 def find(entries: list[Entry], ref: str) -> Entry:
@@ -143,11 +184,12 @@ def readiness(entry: Entry, info: dict, *, reserved: bool = False) -> str:
     """With a reservation, the order already has its place and its slot, which others see as taken."""
     listing = entry.listing
     binding = listing.binding and listing.binding.model_dump()
-    if (info.get("seller"), info.get("escrow"), info.get("price"), info.get("terms"),
-        info.get("delivery_window"), info.get("review_window"), info.get("node")) != (
-        entry.seller, listing.market, str(listing.price), listing.terms.model_dump(),
-        listing.delivery_window, listing.review_window, binding
-    ):
+    rule = listing.pricing and listing.pricing.model_dump()
+    if (info.get("seller"), info.get("escrow"), info.get("terms"), info.get("delivery_window"),
+        info.get("review_window"), info.get("node"), info.get("pricing")) != (
+        entry.seller, listing.market, listing.terms.model_dump(), listing.delivery_window, listing.review_window,
+        binding, rule
+    ) or rule is None and info.get("price") != str(listing.price):  # a price that moves is checked with the quote
         return "differs from listing"
     if info.get("accepting") is not True:
         return "paused"
@@ -168,7 +210,7 @@ def availability(service: BuyerService, entry: Entry) -> str:
         return "unreachable"
 
 
-def recheck(service: BuyerService, entry: Entry, offer: Offer) -> None:
+def recheck(service: BuyerService, entry: Entry, offer: Offer, priced: PricedOffer | None = None) -> None:
     """After human confirmation and again after a new token approval, each time with a reserved slot.
     Nothing can prevent an update of the listing while the funding transaction is in flight.
     """
@@ -180,7 +222,7 @@ def recheck(service: BuyerService, entry: Entry, offer: Offer) -> None:
     if current != entry:
         raise BuyerError("the listing changed before payment; look again with market quote")
     service.check_offer(offer, entry.listing.price, entry.seller)
-    check_against_listing(offer, current)
+    check_against_listing(offer, current, priced)
 
 
 def availabilities(service: BuyerService, entries: list[Entry]) -> list[str]:
@@ -205,11 +247,20 @@ def costs(chain: MarketChain, amount: int) -> dict:
     }
 
 
-def check_against_listing(offer: Offer, entry: Entry) -> None:
-    """The signed quote decides what is paid; it must be what the buyer chose. A lower price is a change, too."""
+def check_against_listing(offer: Offer, entry: Entry, priced: PricedOffer | None = None) -> None:
+    """The signed quote decides what is paid; it must be what the buyer chose. A lower price is a change, too.
+
+    For a price that moves, the quote must come with its ground, already checked by `negotiation.check_priced`.
+    A seller cannot get around that by answering like an earlier version."""
     listing, quote = entry.listing, offer.quote
+    if rule := listing.pricing:
+        if priced is None or priced.offer != offer:
+            raise ProtocolError("the quote says nothing about how its price came about; nothing was paid")
+        right = rule.floor <= quote.amount <= rule.cap and priced.tag.rule == rule.digest()
+    else:
+        right = priced is None and quote.amount == listing.price
     for what, same in (
-        ("price", quote.amount == listing.price),
+        ("price", right),
         ("terms", offer.terms == listing.terms),
         ("node", offer.binding == listing.binding),
         ("deadlines", (quote.deliveryWindow, quote.reviewWindow) == (listing.delivery_window, listing.review_window)),
@@ -221,12 +272,14 @@ def check_against_listing(offer: Offer, entry: Entry) -> None:
 # -- selling ----------------------------------------------------------------------------------------
 def listing_from(config: ProviderConfig, name: str, chain: MarketChain) -> Listing:
     offer = config.offer
-    if offer.price > chain.max_amount():
+    rule = config.pricing.rule() if config.pricing else None
+    price = rule.cap if rule else offer.price
+    if price > chain.max_amount():
         raise ChainError(f"the market accepts at most {chain.max_amount()} per order")
     try:
         listing = Listing(
-            version=2 if chain.bound else 1, binding=current_binding(chain, config) if chain.bound else None, name=name, url=f"http://127.0.0.1:{config.server.public_port}", market=chain.deployment.escrow,
-            price=offer.price, capacity=offer.max_concurrency, delivery_window=offer.delivery_window,
+            version=3 if rule else 2 if chain.bound else 1, pricing=rule, binding=current_binding(chain, config) if chain.bound else None, name=name, url=f"http://127.0.0.1:{config.server.public_port}", market=chain.deployment.escrow,
+            price=price, capacity=offer.max_concurrency, delivery_window=offer.delivery_window,
             review_window=offer.review_window, terms=config.terms,
         )
     except ValidationError:

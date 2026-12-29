@@ -326,7 +326,7 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, eviden
             _row(
                 e.ref,
                 e.listing.terms.model,
-                e.listing.price,
+                e.price,
                 e.revision,
                 trades,
                 events,
@@ -343,6 +343,7 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, eviden
             signals[e.seller] = [k for k in ("concentrated", "reciprocal") if signal[k] is True]
         rows[-1].update(expires_at=e.expires_at, observed_at=observed, signals=signals[e.seller],
                         stable=e.stable, scope="node" if e.node else "seller")
+        rows[-1]["pricing"] = market.price_view(e)
         rows[-1]["evidence"] = capacity.view(e.node, rows[-1]["raw"])
         if capacity.flagged[e.seller] - set(capacity.lately.get(e.node, ())):
             # Nobody knows whether the same hardware is at work here, so this lowers no score.
@@ -375,6 +376,7 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, eviden
         "timestamp": now,
         "scope": "node, or seller without one",
         "evidence": capacity.account,
+        "without_a_price": sum(e.price is None for e in board),
         "rows": sorted(ranked, key=lambda r: r["state"] not in ("available", "unchecked")),
     }
 
@@ -474,6 +476,9 @@ def render(report):
     data = {**report, "rows": []}
     for row in report["rows"]:
         clean = {**row, "price": str(row["price"]), "fee": str(row["fee"])}
+        if "pricing" in row:
+            clean["pricing"] = {k: str(v) if k in ("now", "base", "floor", "cap") and v is not None else v
+                                for k, v in row["pricing"].items()}
         if row["weekly"]:
             clean["weekly"] = {**row["weekly"], "volume": str(row["weekly"]["volume"])}
         data["rows"].append(clean)

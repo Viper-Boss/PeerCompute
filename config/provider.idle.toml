@@ -1,0 +1,29 @@
+# 闲时出售的示例。只读取模拟信号，不读取任何真实设备。说明见 docs/idle.zh-CN.md
+[offer]
+price = 250000
+
+[terms]
+model = "simulated"
+revision = "none"
+weights_sha256 = "none"
+quantization = "none"
+license = "none"
+backend = "simulated"
+max_prompt_chars = 8000
+max_output_tokens = 512
+
+[idle]
+enabled = false           # 默认关闭。改成 true 后还需要运行 provider idle-allow
+signals_file = "idle-signals.json"   # 模拟信号文件
+signal_timeout = 5        # 信号超过 5 秒未更新，就当作有人在用
+min_idle_seconds = 600    # 机主离开至少 10 分钟
+min_vram_gb = 16          # 可用显存至少 16 GB
+max_power_w = 200         # 功耗上限
+max_temperature_c = 70    # 温度上限
+margin_percent = 10       # 重新开放前，功耗和温度须低于上限 10%
+hours = ["22:00-08:00"]   # 允许出售的本机时段；[] 表示全天
+settle_seconds = 60       # 所有条件连续满足 60 秒才开放
+listing_lifetime = 21600  # 挂牌有效期 6 小时，快到期时自动续期
+withdraw_after = 1800     # 持续关闭 30 分钟后才下架
+min_change_interval = 900 # 两次挂牌交易至少间隔 15 分钟
+max_changes_per_day = 12  # 每天最多 12 次挂牌交易

@@ -236,6 +236,13 @@ class Store:
             now, paused, now,
         )
 
+    def end_all_reservations(self, now: int) -> list[str]:
+        """Those that keep a slot right now. Nobody is waiting for it any more."""
+        kept = [row["order_id"] for row in self.held(now)]
+        for order_id in kept:
+            self.end_reservation(order_id, now)
+        return kept
+
     def quoted_ids(self) -> list[str]:
         return [row["id"] for row in self._all("SELECT id FROM orders WHERE state='quoted'")]
 

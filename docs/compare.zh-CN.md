@@ -92,6 +92,8 @@ uv run peercompute market compare --verifiers trust.toml --evidence evidence.jso
 
 抢不到名额时不会授权也不会付款，并显示多久后可以重试。
 
+浮动价格的挂牌显示当前这一小时的价格，由你的电脑按链上订单重算。算不出价格的挂牌不参与比较，会单独列出，详见[定价与议价](pricing-rule1.zh-CN.md)。
+
 ## 9. 隐私
 
 - 成交量只按完整自然周显示，而且至少 20 笔正常结算、10 个不同买家
