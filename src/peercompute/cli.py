@@ -17,7 +17,7 @@ import uvicorn
 from requests import RequestException
 from web3.exceptions import Web3Exception
 
-from . import comparison, compat, devchain, disputes, failover, idle, metering, negotiation, nodes, sampling, selection, upgrade, webui, worldid
+from . import adaptive, comparison, compat, devchain, disputes, failover, idle, metering, negotiation, nodes, sampling, selection, upgrade, webui, worldid
 from . import review as reviewing
 from . import market as trading
 from .advice import advise, as_text, deadline_view, deadlines, moment, passed
@@ -1619,6 +1619,26 @@ def check_simulate(
         sampling.save(report, path)
     if not out:
         typer.echo(sampling.markdown(report))
+    typer.echo(sampling.SIMULATED, err=True)
+
+
+@check_cli.command("stages")
+def check_stages(
+    out: Annotated[list[Path] | None, typer.Option(help="New file for the report: .md or .svg for people, otherwise JSON. Can be repeated.")] = None,
+    checks: Annotated[int, typer.Option(min=20, max=adaptive.CHECKS, help="Checks for each scenario; fewer are the first ones.")] = adaptive.CHECKS,
+    seed: Annotated[int, typer.Option(min=0)] = adaptive.SEED,
+):
+    """Compare fixed spot checks with one that asks in stages, on the same simulated answers.
+
+    The limits are fixed before the blind samples are made. Needs no chain, no key and no seller; no model runs."""
+    for path in out or ():
+        if path.exists():
+            raise BuyerError(f"{path} exists already")
+    report = adaptive.study(seed, checks)
+    for path in out or ():
+        adaptive.save(report, path)
+    if not out:
+        typer.echo(adaptive.markdown(report))
     typer.echo(sampling.SIMULATED, err=True)
 
 

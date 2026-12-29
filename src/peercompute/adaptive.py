@@ -369,16 +369,18 @@ def save(report: dict, out: Path) -> None:
 
 
 COLOURS = {"different": "#257de0", "similar": "#f47230", "uncertain": "#8a8f98"}
-SHOWN = ("match", SLIGHT, CLOSE)
+SHOWN = {"match": "应判为未见变差，蓝色为误报", SLIGHT: "应判为明显变差，橙色为漏报", CLOSE: "应判为明显变差，橙色为漏报",
+         "missing": "一成以上没有回答，应为不确定", "short budget, slightly degraded": "预算只够一阶段，灰色为不确定"}
 
 
 def picture(report: dict) -> str:
     """How often each way was right, wrong or without a verdict, and what it needed."""
-    left, wide, right, row, top = 190, 420, 660, 26, 112
+    left, wide, row, top = 190, 370, 26, 112
+    columns = (625, 690, 765, 815, 875)  # right ends
     out, y = [], top
-    for name in SHOWN:
+    for name, meaning in SHOWN.items():
         out.append(f'<text x="24" y="{y + 14}" class="h">{NAMES[name]}</text>'
-                   f'<text x="{left}" y="{y + 14}" class="d">{"应判为明显变差，橙色为漏报" if name in SHOULD_DIFFER else "应判为未见变差，蓝色为误报"}</text>')
+                   f'<text x="{left}" y="{y + 14}" class="d">{meaning}</text>')
         y += 24
         for arm in ARMS:
             r = report["blind"][name][arm]
@@ -391,16 +393,15 @@ def picture(report: dict) -> str:
                     out.append(f'<rect x="{x:.1f}" y="{y + 2}" width="{max(w - 2, 1):.1f}" height="16" fill="{COLOURS[kind]}"/>')
                 x += w
             wrong = r["misses"] or r["false_alarms"]
-            out.append(f'<text x="{left + wide + 6}" y="{y + 14}">{wrong["rate"]:.1%}</text>'
-                       f'<text x="{right + 100}" y="{y + 14}" class="n">{r["samples"]["mean"]:.0f}</text>'
-                       f'<text x="{right + 150}" y="{y + 14}" class="n">{r["samples"]["p95"]}</text>'
-                       f'<text x="{right + 215}" y="{y + 14}" class="n">{_money(r["cost"]["mean"])}</text>')
+            out.append("".join(f'<text x="{at}" y="{y + 14}" class="n">{said}</text>' for at, said in zip(columns, (
+                f'{wrong["rate"]:.1%}', f'{r["uncertain"]["rate"]:.1%}', f'{r["samples"]["mean"]:.0f}', r["samples"]["p95"],
+                _money(r["cost"]["mean"])), strict=True)))
             y += row
         y += 16
     legend = "".join(f'<rect x="{24 + i * 120}" y="66" width="12" height="12" fill="{COLOURS[k]}"/><text x="{42 + i * 120}" y="77">{FINDINGS[k]}</text>'
                      for i, k in enumerate(COLOURS))
-    heads = "".join(f'<text x="{x}" y="{top - 8}" class="{c}">{t}</text>' for x, t, c in (
-        (left + wide + 6, "误判率", "d"), (right + 100, "平均题数", "n d"), (right + 150, "95%", "n d"), (right + 215, "成本", "n d")))
+    heads = "".join(f'<text x="{at}" y="{top - 8}" class="n d">{said}</text>'
+                    for at, said in zip(columns, ("误判率", "不确定", "平均题数", "95%", "成本"), strict=True))
     return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 {y + 34}" width="900" height="{y + 34}" role="img" aria-label="五种抽检方案的模拟对照">
 <style>text{{font:13px "Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;fill:#191919}}.h{{font-size:15px;font-weight:600}}.t{{font-size:18px;font-weight:600}}.d{{fill:#666;font-size:12px}}.e,.n{{text-anchor:end}}.b{{font-weight:700}}</style>
 <rect width="100%" height="100%" fill="#fff"/>

@@ -388,3 +388,23 @@ def test_other_listings_can_be_bought_as_well(fair, kind):
         assert fees["booked"] == str(FEE) and fees["books_agree"]
     finally:
         page.hall.close()
+
+
+def test_checks_in_stages_touch_nobody(page, fair, monkeypatch):
+    """The page shows evidence and budget of a simulation. No order, no money, no place in the list changes."""
+    from peercompute import hall
+    monkeypatch.setattr(hall, "STAGED_CHECKS", 20)
+
+    def rows():
+        return [{k: r[k] for k in ("node", "score", "price") if k in r} for r in page.get("market")["rows"]]
+
+    def sent_by_all():
+        return [fair.chain.w3.eth.get_transaction_count(a) for a in (fair.buyer.address, fair.alice.address, fair.bob.address)]
+
+    before = rows(), payments(fair), sent_by_all()
+    said = page.post("checks/stages", {})
+    assert (rows(), payments(fair), sent_by_all()) == before and before[0]
+    assert said["checks"] == 20 and said["effects"] == {"score": "none", "ranking": "none", "money": "none"} and not said["proves_model"]
+    assert {x["strength"] for x in said["one_check"]} >= {"strong", "none"}
+    assert all(int(x["looks"][-1]["spent"]) <= int(x["budget"]) for x in said["one_check"])
+    page.post("checks/stages", {"checks": 5}, 422)

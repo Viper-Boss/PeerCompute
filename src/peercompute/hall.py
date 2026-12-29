@@ -17,7 +17,7 @@ from typing import Annotated, Literal
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import comparison, disputes, failover, negotiation, sampling, selection
+from . import adaptive, comparison, disputes, failover, negotiation, sampling, selection
 from . import review as reviewing
 from . import market as trading
 from .advice import advise
@@ -32,6 +32,7 @@ from .webui import BLOCKED, Problem, Yes, explain, label, new_app
 
 log = logging.getLogger("peercompute.hall")
 MAX_DRAFTS, MAX_ORDERS = 20, 100
+STAGED_CHECKS = 300  # of the 1000 in the published result, so that nobody waits long
 KEEP = 8  # seconds for which the answers of the sellers are used again
 Amount = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,30}$")]  # base units, as text: browsers round large numbers
 OrderId = Annotated[str, Field(pattern=r"^0x[0-9a-f]{64}$")]
@@ -216,6 +217,11 @@ class Hall:
         """The simulated study of spot checks. It looks at no seller, and nothing here keeps or uses the result."""
         with self._check_lock:  # one at a time
             return sampling.study(seed)
+
+    def staged_check(self) -> dict:
+        """The simulated comparison of fixed and staged checks, with its first blind checks only. Nothing uses it."""
+        with self._check_lock:
+            return adaptive.study(checks=STAGED_CHECKS)
 
     def market(self, report: dict | None = None) -> dict:
         """Asks the listed sellers of this computer how they are. No quote, no key and no money is involved."""
@@ -613,6 +619,10 @@ def hall_app(hall: Hall) -> FastAPI:
     @app.post("/api/checks")
     def check(wanted: CheckWanted):
         return hall.check(wanted.seed)
+
+    @app.post("/api/checks/stages")
+    def staged(wanted: Body):
+        return hall.staged_check()
 
     @app.post("/api/orders/{order}/{action}")
     def act(order: OrderId, action: Literal["confirm", "reject", "refund"], wanted: ActionWanted):

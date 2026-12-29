@@ -66,7 +66,7 @@ Why an offer was chosen or left out, how to go to another seller once an order h
 uv run python scripts/hall_demo.py
 ```
 
-Simulated spot checks of model behaviour, with their error rates (they prove no model), and an exercise of appeals that moves no money / 模拟抽检及其误报漏报（不能证明模型）、不涉及资金的申诉演练: **[模型与质量抽检（中文）](docs/sampling.zh-CN.md)** · **[争议与申诉（中文）](docs/disputes.zh-CN.md)**
+Simulated spot checks of model behaviour, with their error rates (they prove no model), and an exercise of appeals that moves no money / 模拟抽检及其误报漏报（不能证明模型）、不涉及资金的申诉演练: **[模型与质量抽检（中文）](docs/sampling.zh-CN.md)** · **[分阶段抽检（中文）](docs/adaptive.zh-CN.md)** · **[争议与申诉（中文）](docs/disputes.zh-CN.md)**
 
 ```bash
 uv run python scripts/dispute_nodes.py

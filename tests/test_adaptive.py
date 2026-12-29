@@ -4,8 +4,9 @@ import json
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
-from peercompute import adaptive, sampling
+from peercompute import adaptive, cli, sampling
 from peercompute.adaptive import MARGIN, MOST, STAGE, Pair, Plan
 from peercompute.sampling import Sample, StandIn
 
@@ -178,3 +179,40 @@ def test_nothing_private_and_no_claim_about_the_model(small):
     assert small["proves_model"] is False and not any(x["proves_model"] for x in small["one_check"])
     assert small["effects"] == {"score": "none", "ranking": "none", "money": "none"} and small["cost"]["really_paid"] == "0"
     assert "没有运行模型" in adaptive.markdown(small) and "不能证明" in adaptive.markdown(small) and "没有运行模型" in adaptive.picture(small)
+
+
+def test_command(tmp_path):
+    out = [tmp_path / f"a.{kind}" for kind in ("json", "md", "svg")]
+    options = ["check", "stages", "--checks", "20", *(part for path in out for part in ("--out", str(path)))]
+    done = CliRunner().invoke(cli.app, options)
+    assert done.exit_code == 0 and "SIMULATED" in done.output
+    assert json.loads(out[0].read_text(encoding="utf-8"))["checks"] == 20
+    assert out[1].read_text(encoding="utf-8").startswith("# 分阶段抽检") and out[2].read_text(encoding="utf-8").startswith("<svg")
+    assert isinstance(CliRunner().invoke(cli.app, options).exception, cli.BuyerError)  # never overwritten
+
+
+# -- the published result ---------------------------------------------------------------------------
+DOCS = Path(__file__).resolve().parents[1] / "docs"
+
+
+@pytest.fixture(scope="module")
+def published():
+    return json.loads((DOCS / "results" / "adaptive.json").read_text(encoding="utf-8"))
+
+
+def test_the_published_result_can_be_made_again(published):
+    """All of it, with every blind check."""
+    assert adaptive.study() == published and published["plan"]["digest"] == FIXED_FIRST
+    assert (DOCS / "results" / "adaptive.zh-CN.md").read_text(encoding="utf-8") == adaptive.markdown(published)
+    assert (DOCS / "images" / "adaptive.svg").read_text(encoding="utf-8") == adaptive.picture(published)
+
+
+def test_what_the_published_result_says(published):
+    """The aims were met, and the ways it is not better are not hidden either."""
+    match, slight, close = (published["blind"][n] for n in ("match", "slightly degraded", "close substitute"))
+    assert match["staged"]["false_alarms"]["rate"] <= 0.05 and slight["staged"]["misses"]["rate"] <= 0.10
+    assert all(arms["staged"]["uncertain"]["count"] == 0 for arms in (match, slight, close)), "not by giving no verdict"
+    assert slight["staged"]["found"]["rate"] > 0.9 > 2 * slight["rule of 40"]["found"]["rate"]
+    assert slight["fixed most"]["misses"]["rate"] < slight["staged"]["misses"]["rate"] < slight["fixed mean"]["misses"]["rate"]
+    assert int(slight["staged"]["cost"]["mean"]) > int(slight["rule of 40"]["cost"]["mean"])
+    assert close["fixed 40"]["misses"]["rate"] > close["rule of 40"]["misses"]["rate"]
