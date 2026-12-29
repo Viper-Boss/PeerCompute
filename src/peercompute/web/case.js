@@ -6,9 +6,9 @@ const caseApi = SELLER_SIDE
     enter: (order, body) => api("appeal", {order, ...body})}
   : {view: order => api("orders/" + order + "/case"), check: (order, files) => api("orders/" + order + "/case/check", {files}),
     files: (order, all) => api("orders/" + order + "/case/evidence", {with_answer: all}), enter: (order, body) => api("orders/" + order + "/dispute", body)};
-const WHO = {buyer: SELLER_SIDE ? "买家" : "你", seller: SELLER_SIDE ? "你" : "卖家", anyone: "任何人", contract: "合约", "somebody else": "其他地址",
+const WHO = {buyer: SELLER_SIDE ? "买家" : "你", seller: SELLER_SIDE ? "你" : "卖家", anyone: "任何人", contract: "合约", maintenance: "维护费账户", "somebody else": "其他地址",
   "trusted reviewer": "你信任的复核方", "unknown reviewer": "其他复核方，不采信", reviewer: "复核方"};
-const HAPPENED = {paid: "锁定款项", counted: "上报字数", delivered: "交付（只有摘要上链）", confirmed: "已签名确认收到", objected: "提出异议", fee: "扣除维护费", settled: "结算", refunded: "全额退款", rejected: "拒收"};
+const HAPPENED = {paid: "锁定款项", counted: "上报字数", delivered: "交付（只有摘要上链）", confirmed: "已签名确认收到", objected: "提出异议", fee: "扣除维护费", kept: "转账失败，款项由合约留给", settled: "结算", refunded: "全额退款", rejected: "拒收"};
 const POSITION = {"against the rejection": "支持申诉", "for the rejection": "支持拒收", unclear: "无法判断", "taken back": "撤回"};
 const CLOCK = {delivery: ["交付还剩", "交付期限已过", "到期未交付，买家可以单独全额退款，不需要任何人同意。"], review: ["异议还剩", "异议期已过", "到期没有异议，卖家可以单独收款，不需要任何人同意。"],
   appeal: ["申诉还剩", "申诉期已过", "到期不申诉，记录保持原样。"], statements: ["说明和复核还剩", "说明期已过", "到期没人回应也会结束，不判定谁有错，款项不变。"]};
@@ -60,6 +60,7 @@ function worstFor(root, c) {
     half("buyer", WHO.buyer + (SELLER_SIDE ? "" : "（买家）"), [["退回", usd(c.final.back)], ["共付出", usd(String(BigInt(c.amount) - BigInt(c.final.back)))]]);
     half("seller", WHO.seller + (SELLER_SIDE ? "（卖家）" : ""), [["净得", usd(c.final.seller_net)], ["维护费", usd(c.final.fee)]]);
     el("p", "small dim", "已经结束，款项不会再变。" + (c.final.adds_up ? "三项相加等于锁定的 " + usd(c.amount) + "。" : "三项相加与锁定金额不符，请核对。"), root);
+    if (Object.keys(c.final.failed_then).length) note(root, "结束时有款项没能转出，可能当时币被暂停或账户被冻结。款项由合约留着，只能付给本人，领取后到账。", "amber");
     return;
   }
   const s = c.stakes;
@@ -75,7 +76,7 @@ function events(root, c) {
     el("span", "dim num", moment(e.at), item);
     item.append(said);
     said.append((WHO[e.by] || "未知") + "：" + (HAPPENED[e.what] || NEXT_STEP[e.what] || ENTRIES[e.what]) + (e.position ? "，" + POSITION[e.position] : "")
-      + (e.characters ? "，问题 " + e.characters[0] + " + 回答 " + e.characters[1] + " 字符" : "") + (e.amount ? "，" + usd(e.amount) : ""));
+      + (e.characters ? "，问题 " + e.characters[0] + " + 回答 " + e.characters[1] + " 字符" : "") + (e.for ? WHO[e.for === "somebody else" ? "maintenance" : e.for] : "") + (e.amount ? "，" + usd(e.amount) : ""));
     // One's own words only when asked for: somebody else may look at the screen.
     if (e.text) button(el("div", "", null, said), "看我写的说明", "link", () => said.lastChild.replaceChildren(el("div", "said", "“" + e.text + "”")));
     if (e.text_missing) el("div", "amber", "本机的正文已丢失或被改动，与链上摘要对不上。", said);

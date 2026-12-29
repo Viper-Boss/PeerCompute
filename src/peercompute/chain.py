@@ -5,13 +5,14 @@ import re
 import threading
 import time
 from dataclasses import asdict, dataclass, replace
+from functools import cached_property
 from importlib.resources import files
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from eth_utils import keccak
 from web3 import HTTPProvider, Web3
-from web3.exceptions import Web3Exception
+from web3.exceptions import BadFunctionCallOutput, ContractLogicError, Web3Exception
 
 from . import usdc
 from .protocol import CHAIN_ID, FEE_BPS, PRICED_UNITS, STATES, UNIT, Offer, Quote, SignedProgress
@@ -285,6 +286,33 @@ class Chain:
 
     def balance(self, address: str) -> int:
         return self.token.functions.balanceOf(address).call()
+
+    # -- payments that failed, see contracts/src/Payouts.sol ------------------------------------------
+    @cached_property
+    def keeps_payments(self) -> bool:
+        """Contracts of earlier versions do not: there one payment that fails holds up the whole order until it works again."""
+        try:
+            return self.escrow.functions.PAYOUTS_VERSION().call() == 1
+        except (ContractLogicError, BadFunctionCallOutput):
+            return False
+
+    def owed(self, account: str | None = None) -> int:
+        """What this contract keeps for an account, by default for all of them, because a payment to it failed."""
+        if not self.keeps_payments:
+            return 0
+        there = self.escrow.functions
+        return (there.owed(account) if account else there.totalOwed()).call()
+
+    def collecting(self, account: str):
+        """The call that has it sent to its owner. Anybody may send it."""
+        return self.escrow.functions["withdraw"](account)
+
+    def collect(self, account: str | None = None) -> str:
+        return self._send(self.collecting(account or self.account.address))
+
+    def settlement_contracts(self) -> list["Chain"]:
+        """Every contract of this deployment that can hold the money of an order."""
+        return [*self.contracts(), *self.by_use()]
 
     def unsigned(self, call, spare_gas: int = 0) -> dict:
         """The whole transaction, with everything that a signature will cover."""

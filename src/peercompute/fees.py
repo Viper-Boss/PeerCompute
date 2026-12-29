@@ -70,6 +70,9 @@ class FeeIndex:
             for name in names:
                 found += [(address, log) for log in contract.events[name].get_logs(**span)]
         token, box = self.chain.token.events.Transfer, self.chain.maintenance
+        for address, contract, way in self._contracts():  # fees whose payment failed, and what was collected of them later
+            for name in ("Owed", "Withdrawn") if way in CHARGED else ():
+                found += [(address, log) for log in contract.events[name].get_logs(argument_filters={"account": box}, **span)]
         for way in ({"to": box}, {"from": box}):
             found += [(self.chain.deployment.token, log) for log in token.get_logs(argument_filters=way, **span)]
         return [Event(log["blockNumber"], log["logIndex"], "0x" + bytes(log["blockHash"]).hex(),
@@ -142,8 +145,13 @@ class FeeIndex:
         by_tx: dict[tuple[str, str], list[Event]] = {}
         for e in income:
             by_tx.setdefault((e.block_hash, e.tx), []).append(e)
+        kept = 0  # fees booked for the maintenance address that a contract still keeps
         for e in events:
             if e.kind == "Transfer":
+                continue
+            if e.kind == "Withdrawn":
+                kept -= e.args["amount"]
+                used |= {t.key for t in by_tx.get((e.block_hash, e.tx), ()) if (t.args["from"], t.args["value"]) == (e.contract, e.args["amount"])}
                 continue
             key = (e.contract, "0x" + bytes(e.args["orderId"]).hex())
             if e.kind == "Funded":
@@ -154,6 +162,9 @@ class FeeIndex:
                 raise Incomplete(f"the payment of order {key[1]} is missing among the events")
             if e.kind == "Delivered":
                 order["state"] = "Delivered"
+            elif e.kind == "Owed":
+                kept += e.args["amount"]
+                order["paid"] += e.args["amount"]
             elif e.kind == "Closed":
                 order |= {"state": STATES[e.args["state"]], "back": e.args["toBuyer"], "net": e.args["toSeller"],
                           "block": e.block, "tx": e.tx}
@@ -201,7 +212,7 @@ class FeeIndex:
         others = [e for e in income if e.key not in used]
         spent = [e for e in moved if e.args["from"] == box]
         inflow, outflow = sum(e.args["value"] for e in others), sum(e.args["value"] for e in spent)
-        balanced = booked + inflow - outflow == held
+        balanced = booked - kept + inflow - outflow == held
         rows.sort(key=lambda r: (-r["block"], r["order"]))
         return {
             "maintenance_address": box, "fee_percent": "1",
@@ -211,9 +222,9 @@ class FeeIndex:
             "other_income": {"total": str(inflow), "entries": [_moved(e) for e in others[::-1][:limit]]},
             "spending": {"total": str(outflow), "entries": [
                 {**_moved(e), "purpose": None, "purpose_status": "unverified"} for e in spent[::-1][:limit]]},
-            "balance": str(held), "balance_agrees": balanced,
+            "kept_after_failed_payments": str(kept), "balance": str(held), "balance_agrees": balanced,
             "orders_that_do_not_add_up": wrong,
-            "books_agree": balanced and not wrong and sum(contracts.values()) >= locked,
+            "books_agree": balanced and not wrong and sum(contracts.values()) >= locked + kept,
         }
 
 

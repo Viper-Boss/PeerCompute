@@ -2,7 +2,6 @@
 pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {PeerComputeEscrow} from "./PeerComputeEscrow.sol";
 
 /// @title The escrow for orders made through the market: 1% of what a seller earns goes to maintenance.
@@ -12,8 +11,6 @@ import {PeerComputeEscrow} from "./PeerComputeEscrow.sol";
 ///         contract, so its order can be settled nowhere else and under no other fee. There is no owner.
 ///         The buyer never pays more than the quoted amount, and a refund is always complete.
 contract PeerComputeMarket is PeerComputeEscrow {
-    using SafeERC20 for IERC20;
-
     uint256 public constant MARKET_VERSION = 1;
     uint256 public constant FEE_BPS = 100;
     address public immutable maintenance;
@@ -41,8 +38,8 @@ contract PeerComputeMarket is PeerComputeEscrow {
         o.state = state;
         emit Closed(orderId, state, toBuyer, gross - fee);
         if (gross > 0) emit FeePaid(orderId, maintenance, gross, fee);
-        if (toBuyer > 0) token.safeTransfer(o.buyer, toBuyer);
-        if (gross > 0) token.safeTransfer(o.seller, gross - fee);
-        if (fee > 0) token.safeTransfer(maintenance, fee);
+        _payOut(orderId, o.buyer, toBuyer);
+        _payOut(orderId, o.seller, gross - fee);
+        _payOut(orderId, maintenance, fee);
     }
 }

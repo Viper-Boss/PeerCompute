@@ -20,7 +20,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from . import casefile, disputes, idle, market
+from . import casefile, disputes, idle, market, settlement
 from .chain import UNREACHABLE, ChainError, StagedOrder
 from .config import ProviderConfig
 from .income import Income
@@ -294,6 +294,10 @@ class Owner:
                 raise Refused(409, "erased", "the answer is no longer kept here")
         with _words():
             return disputes.submit(self.service.chain, self.home, wanted.entry, wanted.order, wanted.text, output=output)
+
+    def collect(self, _wanted: Wanted) -> dict:
+        """Payments to this seller that failed when an order ended. They go to its own address, and cost only gas."""
+        return {"collected": settlement.collect(self.service.chain)}
 
     # -- changing -----------------------------------------------------------------------------------
     def _change(self, version: str, section: str, changes: dict) -> None:

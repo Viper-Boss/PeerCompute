@@ -43,7 +43,7 @@ from .protocol import (
 
 MAX_FILES = 10
 LOOK_BACK = 200  # orders that are looked at for the seller's list
-MONEY = ("Funded", "Used", "Delivered", "Confirmed", "Disputed", "Closed", "FeePaid")
+MONEY = ("Funded", "Used", "Delivered", "Confirmed", "Disputed", "Closed", "FeePaid", "Owed")
 CLOSED = {3: "settled", 4: "refunded", 5: "rejected"}
 AFTER_DELIVERY = ("Delivered", "Settled", "Rejected")
 
@@ -165,7 +165,7 @@ def _history(contract, found, order: str, block: int, role) -> list[dict]:
             if number not in times:
                 times[number] = w3.eth.get_block(number)["timestamp"]
             what, by, more = {"Funded": "paid", "Used": "counted", "Delivered": "delivered", "Confirmed": "confirmed",
-                              "Disputed": "objected", "FeePaid": "fee"}.get(name), None, {}
+                              "Disputed": "objected", "FeePaid": "fee", "Owed": "kept"}.get(name), None, {}
             if name == "Funded":
                 by, more = "buyer", {"amount": str(args["amount"])}
             elif name == "Delivered":
@@ -175,6 +175,8 @@ def _history(contract, found, order: str, block: int, role) -> list[dict]:
                 more = {"characters": [args["inputUnits"], args["outputUnits"]]}
             elif name == "FeePaid":
                 by, more = "contract", {"amount": str(args["fee"])}
+            elif name == "Owed":  # the coin refused this payment when the order ended
+                by, more = "contract", {"amount": str(args["amount"]), "for": role(args["account"])}
             else:
                 what = CLOSED[args["state"]]
                 by = role(w3.eth.get_transaction(log["transactionHash"])["from"])
@@ -393,6 +395,8 @@ def view(chain: Chain, order: str, side: Literal["buyer", "seller"], me: str, he
     if end:
         fee = sum(int(e["amount"]) for e in history if e["what"] == "fee")
         final = {"back": end["to_buyer"], "seller_net": end["to_seller"], "fee": str(fee), "by": end["by"],
+                 # Not paid out when the order ended. The owner may have collected it since, in one sum with others.
+                 "failed_then": {e["for"]: e["amount"] for e in history if e["what"] == "kept"},
                  "adds_up": int(end["to_buyer"]) + int(end["to_seller"]) + fee == found.amount}
     return base | {
         "state": found.state, "kind": "staged" if isinstance(found, StagedOrder) else "metered" if prices else "fixed",

@@ -18,7 +18,7 @@ from typing import Annotated, Literal
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import adaptive, casefile, comparison, disputes, failover, negotiation, pace, sampling, selection, wallet
+from . import adaptive, casefile, comparison, disputes, failover, negotiation, pace, sampling, selection, settlement, wallet
 from . import review as reviewing
 from . import market as trading
 from .advice import advise
@@ -686,6 +686,15 @@ def hall_app(hall: Hall) -> FastAPI:
     @app.get("/api/wallet")
     def wallet_():
         return {"wallet": hall.wallet and hall.wallet.view()}
+
+    @app.get("/api/owed")
+    def owed():
+        """Payments to this buyer that failed and are kept in a contract."""
+        return {"owed": settlement.waiting(hall.chain, hall.address)}
+
+    @app.post("/api/owed/collect")
+    def collect(_wanted: Body):
+        return {"collected": settlement.collect(hall.chain)}
 
     @app.post("/api/wallet/{what}")
     def answer_wallet(what: Literal["decide", "switch", "again"], said: WalletAnswer):

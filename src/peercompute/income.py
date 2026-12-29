@@ -1,7 +1,7 @@
 """What one seller has earned and what is still to come, read from the events of the test chain.
 
 Two things are never added up: what was paid out, and what open orders would bring if the buyers accept them.
-A buyer may still reject, so nothing here promises an amount.
+A buyer may still reject, so nothing here promises an amount. A payment that failed has not arrived: it is named by itself.
 """
 
 from .chain import Chain
@@ -29,10 +29,11 @@ class Income(FeeIndex):
             own |= {e.args["orderId"] for e in self._events.values() if e.contract == address and e.kind == "Funded"}
             if not own:
                 continue
-            names = ("Delivered", "Closed", *(("Used",) if hasattr(chain, "deliver_use") else ()), *(("FeePaid",) if chain.fee_bps else ()))
+            names = ("Delivered", "Closed", "Owed", *(("Used",) if hasattr(chain, "deliver_use") else ()), *(("FeePaid",) if chain.fee_bps else ()))
             logs += [log for name in names for log in events[name].get_logs(**span) if bytes(log["args"]["orderId"]) in own]
+            logs += events.Withdrawn.get_logs(argument_filters={"account": self.seller}, **span)
             found += [Event(log["blockNumber"], log["logIndex"], "0x" + bytes(log["blockHash"]).hex(), "", address, log["event"],
-                            dict(log["args"]) | {"orderId": bytes(log["args"]["orderId"])}) for log in logs]
+                            dict(log["args"]) | {"orderId": bytes(log["args"].get("orderId", b""))}) for log in logs]
         return found
 
     def view(self) -> dict:
@@ -59,11 +60,22 @@ class Income(FeeIndex):
 
     def _sum(self, head: int) -> dict:
         now, orders, bps = self._time(head), {}, {c.deployment.escrow: c.fee_bps for c in self._found}
+        kept, arrived = {}, []  # payments that failed and are kept in a contract; (block, amount) of what really came
         for e in self._in_order():
+            if e.kind == "Owed":
+                if e.args["account"] == self.seller:
+                    kept[e.contract] = kept.get(e.contract, 0) + e.args["amount"]
+                    arrived.append((e.block, -e.args["amount"]))
+                continue
+            if e.kind == "Withdrawn":  # always all of it. If this address bought something too, some was a refund
+                arrived.append((e.block, kept.pop(e.contract, 0)))
+                continue
+            if e.kind == "Closed":
+                arrived.append((e.block, e.args["toSeller"]))
             orders.setdefault((e.contract, e.args["orderId"]), {})[e.kind] = e
         closed = [o for o in orders.values() if "Closed" in o]
         paid = [o for o in closed if o["Closed"].args["state"] != REFUNDED]
-        recent = self._since(head, now - DAY) if paid else 0
+        recent = self._since(head, now - DAY) if arrived else 0
         waiting = [(key, o) for key, o in orders.items() if "Closed" not in o and "Delivered" in o]
         working = [(key, o) for key, o in orders.items() if "Closed" not in o and "Delivered" not in o]
 
@@ -77,9 +89,9 @@ class Income(FeeIndex):
         return {
             "block": head, "as_of": now,
             "earned": {"orders": many(SETTLED), "rejected": many(REJECTED), "refunded": many(REFUNDED),
-                       "net": str(sum(o["Closed"].args["toSeller"] for o in paid)),
+                       "net": str(sum(amount for _, amount in arrived)), "kept": str(sum(kept.values())),
                        "fee": str(sum(o["FeePaid"].args["fee"] for o in paid if "FeePaid" in o)),
-                       "last_day": str(sum(o["Closed"].args["toSeller"] for o in paid if o["Closed"].block >= recent))},
+                       "last_day": str(sum(amount for block, amount in arrived if block >= recent))},
             "waiting": {"orders": len(waiting), "net": str(sum(net(*w) for w in waiting)),
                         "claim_from": min((o["Delivered"].args["reviewBy"] for _, o in waiting), default=None)},
             "working": {"orders": len(working), "at_most": str(sum(net(*w) for w in working))},

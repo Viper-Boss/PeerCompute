@@ -24,7 +24,7 @@ from web3.exceptions import Web3Exception
 
 from . import disputes
 from .chain import ChainError, MarketChain, load_artifact
-from .fees import FIXED, Event, FeeIndex, Incomplete
+from .fees import CHARGED, FIXED, Event, FeeIndex, Incomplete
 from .protocol import CHAIN_ID, STATES
 
 SPAN = 1000  # blocks that are asked for at once
@@ -32,7 +32,8 @@ WEEK, MONDAY = 604_800, 345_600  # the first Monday after 1970-01-01
 MIN_ORDERS, MIN_BUYERS, MIN_SELLERS = 20, 10, 5  # below that a week is withheld
 MIN_COUNT, MIN_PARTIES = 5, 3  # below that a single number is. Counts are rounded down to a multiple of the first
 DIGITS = 2  # amounts are rounded to so many leading digits
-FEE_KINDS = ("Funded", "Delivered", "Closed", "FeePaid", "Transfer")
+FEE_KINDS = ("Funded", "Delivered", "Closed", "FeePaid", "Owed", "Withdrawn", "Transfer")
+KEPT = ("Owed", "Withdrawn")  # payments that failed and wait in the contract for their owner, see settlement.py
 AFTER = {"Funded": (None,), "Delivered": ("Funded",), "Settled": ("Delivered",), "Rejected": ("Delivered",), "Refunded": ("Funded",)}
 VISIBLE = {
     "addresses": "buyer and seller of every order; whoever knows whose address it is knows the orders",
@@ -147,13 +148,17 @@ class Rebuild(FeeIndex):
 
     # -- putting it together ------------------------------------------------------------------------
     def _account(self, events: list[Event], *more) -> dict:
-        return super()._account([e for e in events if e.kind in FEE_KINDS], *more)
+        """Of the payments that failed only those of the fee belong here."""
+        def of_the_fee(e: Event) -> bool:
+            return e.kind not in KEPT or self._ways[e.contract] in CHARGED and e.args["account"] == self.chain.maintenance
+
+        return super()._account([e for e in events if e.kind in FEE_KINDS and of_the_fee(e)], *more)
 
     def _replay(self) -> tuple[dict[str, Order], dict[str, disputes.Case]]:
         """An order number commits to its contract, so it is enough to tell orders apart."""
         orders, cases = {}, {}
         for e in self._in_order():
-            if e.kind == "Transfer":
+            if e.kind == "Transfer" or e.kind in KEPT:  # whether a payment arrived at once changes nothing about its order
                 continue
             number, said, at = _hex(e.args["orderId"]), e.args, self._times[e.block_hash]
             if e.contract in self._registers:

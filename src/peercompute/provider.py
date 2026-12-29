@@ -1089,7 +1089,7 @@ def admin_app(service: ProviderService, token: str, owner=None) -> FastAPI:
         return {"orders": getattr(service.recovery, what)(), **service.recovery.view()}
 
     if owner is not None:
-        from .owner import Agreed, AppealWanted, CaseFiles, CaseWanted, Cut, IdleWanted, Listed, Named, PriceWanted
+        from .owner import Agreed, AppealWanted, CaseFiles, CaseWanted, Cut, IdleWanted, Listed, Named, PriceWanted, Wanted
 
         guarded = {"dependencies": [Depends(authorize)]}
         app.add_api_route("/owner", owner.view, methods=["GET"], **guarded)
@@ -1098,6 +1098,10 @@ def admin_app(service: ProviderService, token: str, owner=None) -> FastAPI:
         @app.post("/owner/appeal", **guarded)
         def appeal(wanted: AppealWanted):
             return owner.appeal(wanted)
+
+        @app.post("/owner/collect", **guarded)
+        def collect(wanted: Wanted):
+            return owner.collect(wanted)
 
         @app.post("/owner/case", **guarded)
         def case(wanted: CaseWanted):

@@ -8,6 +8,19 @@ const path = require("node:path");
 const {chromium} = require("playwright");
 const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = process.argv[3];
 
+// The simulated issuer is an open account of the test chain of this demo.
+let coin;
+async function issuer(page, what) {
+  const ask = async (method, params) => {
+    const said = await (await fetch(urls.chain, {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({jsonrpc: "2.0", id: 1, method, params})})).json();
+    if (said.error) throw new Error(said.error.message);
+    return said.result;
+  };
+  const selector = {"issuer()": "0x1d143848", "pause()": "0x8456cb59", "unpause()": "0x3f4ba83a"}, from = await ask("eth_call", [{to: coin, data: selector["issuer()"]}, "latest"]);
+  const hash = await ask("eth_sendTransaction", [{from: "0x" + from.slice(26), to: coin, data: selector[what]}]);
+  while (!await ask("eth_getTransactionReceipt", [hash])) await new Promise(r => setTimeout(r, 100));
+}
+
 async function main() {
   const browser = await chromium.launch(), seen = [];
   for (const [size, width] of [["wide", 1280], ["narrow", 390]]) {
@@ -15,7 +28,7 @@ async function main() {
     page.on("pageerror", e => seen.push("error " + e.message));
     page.on("console", m => { if (m.type() === "error" && !/409/.test(m.text())) seen.push("console " + m.text()); });
     page.on("request", r => { if (!r.url().startsWith("http://127.0.0.1:")) seen.push("outside " + r.url()); });
-    page.on("response", async r => { if (/\/api\/wallet/.test(r.url())) { const said = await r.text().catch(() => ""); if (/"key"|private/i.test(said)) seen.push("a key in " + r.url()); } });
+    page.on("response", async r => { if (/\/api\/wallet/.test(r.url())) { const said = await r.text().catch(() => ""); if (/"key"|private/i.test(said)) seen.push("a key in " + r.url()); coin ||= /"coin": ?\{[^}]*"address": ?"(0x[0-9a-fA-F]{40})"/.exec(said)?.[1]; } });
     const wallet = page.locator("#wallet"), money = () => page.locator("#who").textContent();
     const value = async name => wallet.getByText(name, {exact: true}).locator("xpath=following-sibling::*[1]").textContent();
     const picture = async name => { if (folder) await wallet.screenshot({path: path.join(folder, name + "-" + size + ".png")}); };
@@ -37,6 +50,7 @@ async function main() {
       await wallet.getByText("模拟钱包：确认付款").waitFor({timeout: 15000});
     };
     await page.goto(urls.hall);
+    await page.waitForFunction(() => /[0-9]/.test(document.querySelector("#who").textContent));
     const before = await money();
     // A no, by the key Escape.
     await order();
@@ -88,6 +102,33 @@ async function main() {
     await page.locator("#w-yes").click();
     await card.waitFor({state: "detached", timeout: 15000});
     await page.locator("#orders article", {hasText: "已拒收"}).first().waitFor();
+    // The issuer pauses the coin just when the next order ends. The money stays in the contract until it is collected.
+    await order();
+    await page.locator("#w-yes").click();
+    await wallet.waitFor({state: "detached"});
+    await page.getByRole("tab", {name: "我的订单"}).click();
+    await card.waitFor({timeout: 30000});
+    await issuer(page, "pause()");
+    await card.getByRole("button", {name: "拒收"}).click();
+    await box.getByRole("checkbox").check();
+    await box.getByRole("button").first().click();
+    await wallet.getByText("模拟钱包：确认操作").waitFor({timeout: 15000});
+    await page.locator("#w-yes").click();
+    await card.waitFor({state: "detached", timeout: 15000});
+    const kept = page.locator("#owed");
+    await kept.waitFor({timeout: 20000});
+    assert.match(await kept.textContent(), /有 [0-9.]+ simUSDC 没能转给你/);
+    await issuer(page, "unpause()");
+    if (folder) await kept.screenshot({path: path.join(folder, "owed-" + size + ".png")});
+    const poor = await money();
+    await page.locator("#owed-collect").click();
+    await wallet.getByText("模拟钱包：确认操作").waitFor({timeout: 15000});
+    await wallet.getByText("提取待领款项").first().waitFor();
+    await fits();
+    if (folder) await picture("wallet-collect");
+    await page.locator("#w-yes").click();
+    await kept.waitFor({state: "detached", timeout: 15000});
+    await page.waitForFunction(old => document.querySelector("#who").textContent !== old, poor, {timeout: 10000});
     await context.close();
   }
   await browser.close();
