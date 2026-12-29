@@ -74,13 +74,13 @@ uv run python scripts/dispute_nodes.py
 
 Capacity shared by several machines in two simulated network segments, never sold twice / 两个模拟网段里的跨机容量，断网时不超卖: **[分布式发现与跨机容量（中文）](docs/discovery.zh-CN.md)**
 
-Listings passed on between two simulated segments inside the trading hall, with source, age and unknowns marked / 大厅里的挂牌转发模拟，标明来源、时间和未知项: **[大厅里的挂牌转发（中文）](docs/relay.zh-CN.md)**
-
 ```bash
 uv run python scripts/segments_demo.py
 ```
 
 Orders, disputes, corrections, volume and fees rebuilt from the test chain alone: gaps, repeats and replaced blocks are noticed, and small samples are withheld. **Addresses, amounts and use on the chain stay public** / 只凭测试链重建订单、争议、更正、成交量和维护费，能发现漏读、重复和区块替换，样本太小不公布。**链上的地址、金额和用量仍然公开**: **[重建账目与每周汇总（中文）](docs/rebuild.zh-CN.md)**
+
+Listings passed on between two simulated segments inside the trading hall, with source, age and unknowns marked / 大厅里的挂牌转发模拟，标明来源、时间和未知项: **[大厅里的挂牌转发（中文）](docs/relay.zh-CN.md)**
 
 Moving orders to a new version and back, tried with the real programs of two earlier versions / 带着在途订单升级和回退，用两个真实旧版程序实测: **[升级、回退与兼容矩阵（中文）](docs/upgrade-lab.zh-CN.md)**
 
