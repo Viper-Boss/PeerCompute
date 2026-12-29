@@ -389,12 +389,15 @@ def test_a_fleet_without_a_majority(halls, fair, tmp_path):  # noqa: F811
         assert said.beacon.fleet == whole.members.digest() and said.beacon.gateway == service.fleet.account.address
         whole.wires.cut = True
         service.fleet.tidy()
-        service.announcer.look_again()
         _, out, all_of_it = halls.pick()
         alice = out["alice"]["relay"]
         assert (alice["why"], alice["free"], alice["free_within_s"], alice["may_order"]) == ("unconfirmed", None, None, False)
         assert all_of_it["capacity"] == {"groups": 1, "seats": 1, "free": 1, "unknown_groups": 1}
         assert service.announcer.view()["listings"][0]["free"] is None
+        whole.wires.cut = False
+        service.fleet.tidy()
+        found, _, _ = halls.pick()
+        assert found["alice"]["relay"]["may_order"], "the end of an outage is news at once, too"
     finally:
         service.fleet.close()
         service.fleet = None
