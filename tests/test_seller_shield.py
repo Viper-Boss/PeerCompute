@@ -75,7 +75,7 @@ def test_model_waits_until_the_payment_is_deep_enough(staged):
         with pytest.raises(Refused, match=f"in {depth} of the 3 blocks") as refused:
             w.streams.start(stream.sent)
         assert (refused.value.code, refused.value.retry_after) == ("busy", 1)
-        assert state(w, stream.order_id) == "quoted" and w.service._slots.reserved() == 1  # and its slot is still kept
+        assert state(w, stream.order_id) == "quoted" and w.service._slots.reserved == 1  # and its slot is still kept
         if depth == 1:
             mine(buyer.chain)
     reader = reading(buyer, stream)
@@ -119,7 +119,7 @@ def test_payment_taken_back_while_writing(staged):
     before = ask(buyer.chain, "evm_snapshot")
     stream = buyer.buy(w.url, offer, "hello")
     reader = reading(buyer, stream)
-    until(lambda: stream.confirmed == 18)
+    until(lambda: stream.confirmed == 18 and units(w.streams.live[stream.order_id].text) == 20)
     ask(buyer.chain, "evm_revert", before)
     w.backend.go.set()
     until(lambda: state(w, stream.order_id) == "done")
@@ -223,25 +223,26 @@ class Uneven(Writer):
             yield piece
 
 
-@pytest.mark.parametrize("slow, ends", [(1, "gone"), (2, "reject"), (4, "gone"), (4, "reject")])
+@pytest.mark.parametrize("slow, ends", [(1, "gone"), (2, "reject"), (11, "gone"), (11, "reject")])
 def test_buyer_who_is_as_slow_as_it_may_be(staged, monkeypatch, slow, ends):
     """It confirms each step at the last moment, so that the time for the delivery might run out. It does not."""
     monkeypatch.setattr(streaming, "MARGIN", 2)
-    # 14 s: 6 for the model, 2 for the delivery, 2 x 2 for the buyer, 2 left over.
-    w = staged(backend=Uneven(slow, 5), inference_timeout=6, delivery_window=30, metered={**STEP, "confirm_wait": 2})
-    w.service.config.offer.delivery_window = 14
+    # 17 s: 9 for the model, 2 for the delivery, 2 x 2 for the buyer, 2 left over. A seller that does not keep the time of
+    # the model free gets to the slow step number 11 after eleven seconds, and is then too late with everything.
+    w = staged(backend=Uneven(slow, 8.4), inference_timeout=9, delivery_window=30, metered={**STEP, "confirm_wait": 2})
+    w.service.config.offer.delivery_window = 17
     buyer = w.buyer()
     said = buyer._received
 
     def late(stream, asked=False):
         if asked:
-            time.sleep(1.6)
+            time.sleep(0.9)  # less than a second, after which it would be asked once more
             said(stream, True)
     buyer._received = late
     stream = w.buy(buyer)
     own = buyer.chain.w3.eth.get_transaction_count(buyer.address)
     reader = reading(buyer, stream)
-    until(lambda: buyer.chain.order(stream.order_id).state != "Funded", 25)
+    until(lambda: buyer.chain.order(stream.order_id).state != "Funded", 30)
     reader.join(20)
     order = buyer.chain.order(stream.order_id)
     assert (order.state, w.backend.calls, stream.end.receipt.finish) == ("Delivered", 1, 3)
