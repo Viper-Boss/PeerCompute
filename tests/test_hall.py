@@ -121,14 +121,14 @@ def test_no_payment_without_a_reservation_or_above_the_budget(page, fair):
 
 def test_expired_quote_is_not_paid(page, fair):
     draft = page.quote()
-    fair.advance(61)
+    fair.advance(65)
     assert page.post(f"quotes/{draft['id']}/pay", page.wanted(), 409)["error"] == "expired"
     assert (sent(fair), payments(fair)) == (0, 0)
 
 
 def test_quote_that_expires_during_the_payment(page, fair, monkeypatch):
     draft, approve = page.quote(), fair.chain.approve
-    monkeypatch.setattr(fair.chain, "approve", lambda amount: (approve(amount), fair.advance(61))[0])
+    monkeypatch.setattr(fair.chain, "approve", lambda amount: (approve(amount), fair.advance(65))[0])
     order = page.post(f"quotes/{draft['id']}/pay", page.wanted())["order"]
     stop = time.monotonic() + 20
     while (now := page.get("quotes/" + draft["id"]))["state"] == "paying" and time.monotonic() < stop:
@@ -251,7 +251,7 @@ def test_refund_after_the_deadline(page, fair):
     while fair.chain.order(order).state != "Funded" and time.monotonic() < stop:
         time.sleep(0.05)
     assert page.act(order, "refund", 409)["error"] == "not_now"
-    fair.advance(61)
+    fair.advance(65)
     assert page.get("orders/" + order)["actions"] == ["refund"]
     assert page.act(order, "refund")["state"] == "Refunded"
     assert page.act(order, "refund")["already"] is True

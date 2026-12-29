@@ -708,6 +708,8 @@ def digest(message: Message, escrow: str) -> str:
 
 
 def sign(message: Message, escrow: str, account) -> str:
+    if ask := getattr(account, "sign_typed", None):  # a wallet: it reads the message itself, see wallet.py
+        return ask(message, escrow)
     return _hex(bytes(account.sign_message(_signable(message, escrow)).signature))
 
 

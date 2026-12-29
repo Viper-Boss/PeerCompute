@@ -85,6 +85,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--strange-text", action="store_true")
     parser.add_argument("--json", type=Path, help="write the two addresses into this new file, for a test")
+    parser.add_argument("--wallet", action="store_true", help="with --json, too, ask in the simulated wallet before every payment")
     options = parser.parse_args()
     sellers = {**SELLERS, **({"mallory": (STRANGE, 100_000)} if options.strange_text else {})}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as name:
@@ -152,7 +153,7 @@ def main() -> int:
                 process, _ = start(node, "provider", "run", "provider.toml", "--market")
                 wait_for(lambda url=f"http://127.0.0.1:{public}/v0/info": answers(url), process, "seller", time.monotonic() + 60)
                 run(node, "market", "publish", "provider.toml", "chat")
-            hall = page("buyer", "market", "hall", "--simulate-segments", *measure())
+            hall = page("buyer", "market", "hall", "--wallet" if options.wallet or not options.json else "--no-wallet", "--simulate-segments", *measure())
             console = page("alice", "provider", "console", "--admin-port", ports["alice"][1])
             print(f"\n买家交易大厅： {hall}\n卖家控制台：   {console}\n\n在浏览器打开以上完整地址。按 Ctrl+C 结束，所有测试数据会一并删除。"
                   "\n仅限本机模拟链和测试币，回答也是模拟的。", flush=True)

@@ -13,7 +13,7 @@ import httpx
 from pydantic import ValidationError
 
 from .backends import is_loopback
-from .chain import UNREACHABLE, Chain, ChainError, Order
+from .chain import UNREACHABLE, Chain, ChainError, NotSigned, Order
 from .fleet import SeatProof, check_proof
 from .local import file_lock, read_private, write_private
 from .protocol import (
@@ -365,8 +365,10 @@ class BuyerService:
                 raise ChainError("InvalidQuote: the quote has expired; nothing was authorised or paid")
             try:
                 self._prepare(purchase, before_payment, reserve)
-            except BaseException:  # also if the user stops it: nothing was paid, so nobody should wait for this slot
-                if reserve:
+            except BaseException as error:  # also if the user stops it: nothing was paid, so nobody should wait for this slot
+                if isinstance(error, NotSigned) or isinstance(error.__cause__, NotSigned):
+                    self._unpaid(purchase, reserve)
+                elif reserve:
                     with suppress(BuyerError, ConnectionError, ChainError, *UNREACHABLE):
                         self.release(purchase.url, purchase.order_id)
                         # The slot is given back and this quote gets no other. Nothing is left to resume, unless an
@@ -377,10 +379,26 @@ class BuyerService:
             # From here on the payment may have happened, whatever is heard of it. The slot is kept.
             purchase.payment_sent = True
             self._write(purchase)
-            purchase.fund_tx = self.chain.fund_offer(purchase.offer)
+            try:
+                purchase.fund_tx = self.chain.fund_offer(purchase.offer)
+            except NotSigned:
+                self._unpaid(purchase, reserve)
+                raise
         else:
             purchase.fund_tx = self.chain.find_fund_tx(purchase.order_id)
         self._write(purchase)
+
+    def _unpaid(self, purchase: Purchase, reserved: bool) -> None:
+        """The account would not sign. Unless an earlier payment is under way, nothing was paid and nothing is left."""
+        with suppress(ChainError, ConnectionError, *UNREACHABLE):
+            if self.chain.sending() or self.chain.order(purchase.order_id).state != "None":
+                return
+            purchase.payment_sent = False
+            self._write(purchase)
+            if reserved:
+                (self.orders / f"{purchase.order_id}.json").unlink(missing_ok=True)
+                with suppress(BuyerError):
+                    self.release(purchase.url, purchase.order_id)
 
     def _prepare(self, purchase: Purchase, before_payment: Callable[[], None] | None, reserve: bool) -> None:
         """Everything up to the payment. The last check always comes after the last authorisation."""

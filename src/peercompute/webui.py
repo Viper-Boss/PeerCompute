@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import AfterValidator, Field
 
 from .buyer import BuyerError, ProviderRefused, UnusableRecord
-from .chain import UNREACHABLE, ChainError
+from .chain import UNREACHABLE, ChainError, NotSigned
 from .disputes import DisputeError
 from .failover import Blocked
 from .local import LockedError
@@ -88,6 +88,15 @@ DISPUTES = {
 REFUSALS |= {"dispute_" + code: words for code, words in DISPUTES.items()}
 # Words of this program itself, looked for in this order.
 PHRASES = (
+    ("refused in the wallet", "wallet_refused", "你在模拟钱包里拒绝了签名。没有发送交易，没有付款。"),
+    ("nobody answered in the wallet", "wallet_silent", "模拟钱包里一直没有人确认，请求已作废。没有发送交易，没有付款。"),
+    ("switched to another account", "wallet_account", "模拟钱包切换到了另一个账户，没有签名。请换回原来的账户，再重新核对。"),
+    ("switched to another chain", "wallet_chain", "模拟钱包切换到了另一条链，没有签名。请换回本机测试链，再重新核对。"),
+    ("shows something else now", "wallet_changed", "要签的内容已经变化，没有签名。请重新核对钱包里的内容。"),
+    ("no longer asks this", "wallet_over", "这个签名请求已经结束或作废。"),
+    ("nobody agreed to this payment", "wallet_not_agreed", "模拟钱包里没有人同意这笔付款，或同意之后账户、链变更过。没有付款，请重新下单。"),
+    ("the wallet is gone", "wallet_gone", "模拟钱包已经退出，没有签名。请重新启动本程序。"),
+    ("paid already", "state_changed", "这一单已经付过款，不会再付第二次。"),
     ("promise of a seat", "no_seat", "卖家的跨机占位证明没有通过核对，没有付款。"),
     ("machines promised", "no_seat", "卖家的跨机占位证明没有通过核对，没有付款。"),
     ("more than was agreed", "too_much", "卖家发来的内容超过约定，已停止接收。"),
@@ -173,6 +182,8 @@ def explain(error: BaseException) -> Problem:
         for phrase, code, words in PHRASES:
             if phrase in str(error):
                 return Problem(code, words)
+        if isinstance(error, NotSigned):
+            return Problem("wallet", "模拟钱包没有通过核对，拒绝签名。没有发送交易。")
         if isinstance(error, ChainError):
             return Problem("chain", "测试链没有接受这次操作，或暂时连不上。请刷新后查看订单状态。", 503)
         return Problem("check_failed", "没有通过安全核对，操作已停止。")

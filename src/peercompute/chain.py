@@ -21,6 +21,18 @@ class ChainError(RuntimeError):
     pass
 
 
+class NotSigned(ChainError):
+    """The account would not sign. This attempt certainly sent nothing."""
+
+
+class Undecided(Exception):
+    """Somebody has to be asked first. `wait` returns once they agreed, and raises NotSigned if they did not."""
+
+    def __init__(self, wait):
+        super().__init__("not decided yet")
+        self.wait = wait
+
+
 # Fields of a deployment file that came with each of its formats. A program refuses fields it does not know, so one of
 # an earlier version needs a file of its format: `upgrade deployment` writes it. The contracts are the same.
 FORMATS = {
@@ -286,12 +298,17 @@ class Chain:
     def _send(self, call, spare_gas: int = 0) -> str:
         if self.account is None:
             raise ChainError("no account configured")
+        mined = None
         try:
-            with self._send_lock:
-                self.require_same_chain()
-                tx = self.unsigned(call, spare_gas)
-                sent = self.w3.eth.send_raw_transaction(self.account.sign_transaction(tx).raw_transaction)
-                mined = self.w3.eth.wait_for_transaction_receipt(sent, timeout=30)
+            while mined is None:
+                try:
+                    with self._send_lock:
+                        self.require_same_chain()
+                        tx = self.unsigned(call, spare_gas)
+                        sent = self.w3.eth.send_raw_transaction(self.account.sign_transaction(tx).raw_transaction)
+                        mined = self.w3.eth.wait_for_transaction_receipt(sent, timeout=30)
+                except Undecided as question:  # nobody else waits meanwhile, and it is written anew afterwards
+                    question.wait()
         except (Web3Exception, ValueError, OSError) as error:
             raise ChainError(explain(error)) from error
         if mined["status"] != 1:
