@@ -9,6 +9,7 @@ from conftest import PRICE, START, URL
 from metered_world import STEP, Writer, make_world
 from test_api import Desk, publish
 from typer.testing import CliRunner
+from web3.exceptions import BlockNotFound
 
 import recovery_lab
 
@@ -253,6 +254,29 @@ def test_payment_that_the_chain_has_forgotten(world):
     w.advance(100)  # the quote has expired, so it cannot come back
     w.provider.sweep()
     assert w.provider.takes_orders() and w.backend.calls == 0
+
+
+def test_block_that_is_gone_means_that_the_chain_went_back(world, monkeypatch):
+    """The test chain can take blocks back while it makes one. Then it goes on at a greater height, and the block that
+    the seller remembers is missing for good."""
+    w = world
+    rpc = w.chain.w3.provider.make_request
+    point = rpc("evm_snapshot", [])["result"]
+    order = w.buy()
+    w.provider.sweep()
+    eth, seen, get_block = w.provider.chain.w3.eth, w.provider.store.setting("seen_block"), w.provider.chain.w3.eth.get_block
+    assert rpc("evm_revert", [point])["result"]
+    while w.chain.height() <= seen:
+        rpc("evm_mine", [])
+
+    def without_it(number, *more):
+        if number == seen:
+            raise BlockNotFound(f"Block with id: {number} not found.")
+        return get_block(number, *more)
+
+    monkeypatch.setattr(eth, "get_block", without_it)
+    w.provider.sweep()
+    assert w.provider.recovery.view() == {"checked": True, "holds_new_orders": True, "waiting": {order.order_id: "not_on_the_chain"}}
 
 
 # -- buyer ----------------------------------------------------------------------------------------------
