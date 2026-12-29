@@ -16,6 +16,7 @@ from pathlib import Path
 import httpx
 from pydantic import ValidationError
 
+from . import budget as limits
 from .buyer import ORDER_ID, RETRY, BuyerError, BuyerService, ProviderRefused, UnusableRecord, check_url
 from .chain import UNREACHABLE, ChainError, MeteredChain
 from .compat import Incompatible, agree
@@ -56,6 +57,11 @@ from .protocol import (
 
 SILENCE = 20  # seconds without a word after which a connection counts as lost
 LONGEST_QUOTE = 300 + 60
+
+
+def whole(text: str) -> bool:
+    """Half of a character pair could be neither sent nor counted alike by both sides."""
+    return not any("\ud800" <= c <= "\udfff" for c in text)
 
 
 @dataclass(frozen=True)
@@ -171,7 +177,10 @@ class Stream:
 
     @classmethod
     def from_json(cls, text: str) -> "Stream":
-        raw = json.loads(text)
+        return cls._from(json.loads(text))
+
+    @classmethod
+    def _from(cls, raw: dict) -> "Stream":
         if set(raw) != {*cls.KINDS, "offer", "sent", "end"} or not all(isinstance(raw[k], t) for k, t in cls.KINDS.items()):
             raise ValueError("fields")
         return cls(**{**raw, "offer": cls.OFFER.model_validate(raw["offer"]), "sent": SignedStream.model_validate(raw["sent"]),
@@ -181,16 +190,38 @@ class Stream:
 @dataclass
 class StagedStream(Stream):
     confirmed: int = 0  # characters of the answer that the seller knows to be confirmed
+    signed: int = 0  # the same for all that was ever signed: the seller may have it although its reply was lost
+    budget: int | None = None  # less than the locked maximum, if the buyer wants to be stopped earlier
+    halted: bool = field(default=False, repr=False)  # the seller knows that nothing more is wanted
 
     KINDS = {**Stream.KINDS, "confirmed": int}
+    LATER = {"signed": int, "budget": int | None}  # written only where they say something: an earlier version refuses them
     OFFER = StagedOffer
 
     def _fields(self) -> dict:
-        return {**super()._fields(), "confirmed": self.confirmed}
+        more = {k: v for k, v, usual in (("signed", self.signed, self.confirmed), ("budget", self.budget, None)) if v != usual}
+        return {**super()._fields(), "confirmed": self.confirmed, **more}
+
+    @classmethod
+    def _from(cls, raw: dict) -> "StagedStream":
+        more = {k: raw.pop(k) for k in cls.LATER if k in raw}
+        if not all(type(v) is int and v >= 0 for v in more.values()):
+            raise ValueError("fields")
+        found = super()._from(raw)
+        found.signed, found.budget = max(found.confirmed, more.get("signed", 0)), more.get("budget")
+        return found
 
 
 class OtherMarket(BuyerError):
     pass
+
+
+class TooLow(BuyerError):
+    """A budget that can no longer be kept, because more is confirmed already."""
+
+    def __init__(self, least: int):
+        super().__init__(f"the budget is below what may already be owed: {least}")
+        self.least = least
 
 
 class MeteredBuyer:
@@ -202,6 +233,7 @@ class MeteredBuyer:
         self._base = BuyerService(chain, home, client=client)  # for its careful way to call a seller
         self.chain, self.address, self.escrow = chain, self._base.address, chain.deployment.escrow
         self.orders, self._writing = home / self.folder, threading.Lock()
+        self._used_gas: dict[str, tuple[str, str]] = {}
 
     def tariff(self, url: str) -> Tariff | None:
         return Tariff.agreed(self._base.info(url, timeout=3), self.escrow, self.name)
@@ -282,13 +314,16 @@ class MeteredBuyer:
             raise ProtocolError("the quote names a node of somebody else, or an earlier configuration")
 
     def buy(self, url: str, offer: MeteredOffer, prompt: str, temperature_milli: int = 0, seed: int = 0, *, key: str | None = None,
-            listing: str | None = None, seats: str | None = None, before_payment: Callable[[], None] | None = None) -> Stream:
+            listing: str | None = None, seats: str | None = None, budget: int | None = None, before_payment: Callable[[], None] | None = None) -> Stream:
         """Locks the most this answer can cost. Repeating it with the same offer and question never pays twice.
 
-        seats: for a seller with several machines, the contract under which they promise seats (see fleet.py)."""
+        seats: for a seller with several machines, the contract under which they promise seats (see fleet.py).
+        budget: stop the answer before it costs more than this (see budget.py)."""
         quote, order_id = offer.quote, digest(offer.quote, self.escrow)
         if not 0 < units(prompt) <= quote.maxInput:
             raise BuyerError("the question is empty or longer than quoted")
+        if not whole(prompt):
+            raise BuyerError("the question contains half of a character")
         self.orders.mkdir(parents=True, exist_ok=True)
         with file_lock(self.orders / ".lock", wait=60):
             stream = self.record(order_id)
@@ -299,6 +334,12 @@ class MeteredBuyer:
                 sent = SignedStream(request=request, prompt=prompt, prompt_salt=salt,
                                     signature=sign(request, self.escrow, self.chain.account))
                 stream = self.stream_type(check_url(url), offer, sent, key, listing)
+                if budget is not None:
+                    try:
+                        self._limit(stream, budget)
+                    except BuyerError:
+                        self._forget(stream)  # the seller need not keep the slot
+                        raise
                 self._save(stream)  # before any money moves
             elif (stream.sent.prompt, stream.offer) != (prompt, offer):
                 raise BuyerError(f"order {order_id} already has a different request; it was left unchanged")
@@ -312,6 +353,7 @@ class MeteredBuyer:
                     raise ChainError("InvalidQuote: the quote has expired; nothing was authorised or paid")
                 if self.chain.balance(self.address) < offer.cap:
                     raise BuyerError(f"insufficient balance: need {offer.cap}")
+                self.chain.require_gas(sum(limits.GAS.values()))  # also for the decision at the end
                 if self.chain.allowance() < offer.cap:
                     self.chain.approve(offer.cap)
                 if seats:
@@ -447,6 +489,9 @@ class MeteredBuyer:
     def _received(self, stream: Stream, asked: bool = False) -> None:
         """More has arrived, or the seller asks how much has."""
 
+    def _limit(self, stream: Stream, budget: int) -> None:
+        raise BuyerError("a budget below the maximum needs a seller with confirmed steps")
+
     def _finish(self, stream: Stream, end: StreamEnd) -> None:
         """Problems make the answer unusable. A count that differs does not: it is what `dispute` is for."""
         receipt, offer, problems = end.receipt, stream.offer, []
@@ -503,6 +548,7 @@ class MeteredBuyer:
             "max_output": quote.maxOutput, "cost": str(cost), "cap": str(stream.offer.cap),
             "fee": str(fee_on(cost, bps)), "fee_percent": "1" if bps else "0", "back": str(stream.offer.cap - cost),
             "first_ms": stream.first_ms, "chars_per_s": stream.speed, "reconnects": stream.reconnects,
+            "gas": self._gas(stream, order.state),
             "finish": stream.end and FINISH[stream.end.receipt.finish], "answer": None if stream.problems is None else
             "bad" if stream.problems else "ready", "actions": actions,
             "review_in": max(0, order.review_by - now) if order.state == "Delivered" else None,
@@ -526,6 +572,17 @@ class MeteredBuyer:
             result |= {"cost": str(gross), "fee": str(gross - log["args"]["toSeller"]), "back": str(log["args"]["toBuyer"])}
         return result | self._rule(stream, order, delivered)
 
+    def _gas(self, stream: Stream, state: str) -> str | None:
+        """Test ETH that the buyer's own transactions for this order have used, in wei. Not part of the price."""
+        known = self._used_gas.get(stream.order_id)
+        if known is None or known[0] != state:
+            try:
+                known = state, str(self.chain.gas_for(stream.order_id, stream.fund_tx))
+            except (ChainError, *UNREACHABLE):
+                return None
+            self._used_gas[stream.order_id] = known
+        return known[1]
+
     def _due(self, order) -> tuple[int, int]:
         """What is owed even if the buyer rejects the answer."""
         return 0, 0
@@ -545,6 +602,10 @@ class StagedBuyer(MeteredBuyer):
 
     name, folder, stream_type = "staged", "staged", StagedStream
 
+    def __init__(self, *args, **more):
+        super().__init__(*args, **more)
+        self._signing = threading.Lock()
+
     def _own_rules(self, offer: StagedOffer) -> tuple[tuple[str, bool], ...]:
         quote = offer.quote
         return (
@@ -555,17 +616,47 @@ class StagedBuyer(MeteredBuyer):
 
     def _received(self, stream: StagedStream, asked: bool = False) -> None:
         """At half a step already, so that nobody has to wait as long as all goes well."""
-        have = units(stream.text)
-        if have == stream.confirmed or not asked and 2 * (have - stream.confirmed) < stream.offer.quote.step:
-            return
-        said = Progress(orderId=stream.order_id, inputUnits=units(stream.sent.prompt), outputUnits=have,
-                        textDigest=salted_digest(stream.sent.prompt_salt, stream.text))
+        quote, asked_for = stream.offer.quote, units(stream.sent.prompt)
+        with self._signing:  # the budget may be lowered at this very moment
+            most = limits.may_confirm(quote, asked_for, stream.budget)
+            have = min(units(stream.text), max(most, stream.signed))
+            over = units(stream.text) >= most < quote.maxOutput
+            if have == stream.confirmed or not (asked or over) and 2 * (have - stream.confirmed) < quote.step:
+                have = None
+            elif have > stream.signed:
+                stream.signed = have
+                self._save(stream)  # before the seller can have it
+        if have is not None:
+            self._confirm(stream, asked_for, have)
+        if over and not stream.halted:
+            with suppress(ConnectionError, ProviderRefused):  # asked for again with the next piece; it cannot cost more anyway
+                self.stop(stream)
+                stream.halted = True
+        if over and asked and have is None and stream.confirmed:
+            self._confirm(stream, asked_for, stream.confirmed)  # says that no more will come, so that nobody waits for it
+
+    def _confirm(self, stream: StagedStream, asked_for: int, have: int) -> None:
+        said = Progress(orderId=stream.order_id, inputUnits=asked_for, outputUnits=have,
+                        textDigest=salted_digest(stream.sent.prompt_salt, stream.text[:have]))
         with suppress(ConnectionError, ProviderRefused):  # the seller asks again
             answer = self._base._call("POST", stream.url + "/v0/staged/confirm", SignedProgress(
                 progress=said, signature=sign(said, self.escrow, self.chain.account)).model_dump(), timeout=10)
             if answer.get("confirmed") == have:
                 stream.confirmed = have
         self._save(stream)
+
+    def _limit(self, stream: StagedStream, budget: int) -> None:
+        if limits.may_confirm(stream.offer.quote, units(stream.sent.prompt), budget) < 0:
+            raise BuyerError("the budget is below the price of the question and one step")
+        stream.budget = budget
+
+    def lower(self, stream: StagedStream, budget: int) -> None:
+        """Another budget while the answer arrives. What was signed cannot be taken back, so it may be too late for some."""
+        with self._signing:
+            if budget < (least := limits.worst(stream.offer.quote, units(stream.sent.prompt), stream.signed)):
+                raise TooLow(least)
+            stream.budget = min(budget, stream.offer.cap)
+            self._save(stream)
 
     def _due(self, order) -> tuple[int, int]:
         return order.confirmed_input, order.confirmed_output
@@ -580,6 +671,11 @@ class StagedBuyer(MeteredBuyer):
     def _rule(self, stream: StagedStream, order, delivered: bool) -> dict:
         quote = stream.offer.quote
         due = self._due(order) if delivered else (stream.counted[0], stream.confirmed) if stream.confirmed else (0, 0)
-        return {"rule": self.name, "step": quote.step, "patience": quote.patience,
+        # While it is open, what it costs at most if it ends now. The seller's count is final once it is delivered.
+        now = {}
+        if order.state == "Funded":
+            most = limits.worst(quote, stream.counted[0], stream.signed)
+            now = {"most": str(most), "back_at_least": str(stream.offer.cap - most), "next": str(most - charge(quote, *due))}
+        return {"rule": self.name, "budget": stream.budget and str(stream.budget), "if_ended_now": now or None, "step": quote.step, "patience": quote.patience,
                 "confirmed": {"input": due[0], "output": due[1], "cost": str(charge(quote, *due))},
                 "at_risk": {when: {who: str(n) for who, n in said.items()} for when, said in exposure(quote).items()}}

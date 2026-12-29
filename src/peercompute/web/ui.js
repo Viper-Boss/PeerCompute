@@ -121,6 +121,11 @@ function money(units) {
   const n = BigInt(units), rest = String(n % 1000000n).padStart(6, "0").replace(/0+$/, "");
   return String(n / 1000000n) + (rest ? "." + rest : "");
 }
+function ether(wei) {  // test coins of the chain, which pay for transactions
+  if (wei == null) return null;
+  const n = Number(BigInt(wei)) / 1e18;
+  return (n === 0 ? "0" : n < 1e-6 ? "不到 0.000001" : n.toFixed(6).replace(/0+$/, "")) + " 测试 ETH";
+}
 const usd = units => units == null ? "未知" : money(units) + " mUSD";
 function units(text) {
   const clean = String(text).trim();

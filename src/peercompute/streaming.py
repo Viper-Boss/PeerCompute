@@ -683,6 +683,9 @@ class StagedStreams(Streams):
                 self.store._run(f"UPDATE {self.table} SET progress=? WHERE id=?", sent.model_dump_json(), order_id)
                 live.confirmed = said.outputUnits
                 live.news.notify_all()
+            elif said.outputUnits == live.confirmed and live.stop.is_set():
+                live.wanted = live.confirmed  # the buyer stopped and repeats itself: no more will be confirmed
+                live.news.notify_all()
             return {"confirmed": live.confirmed, "over": False}
 
     def _question(self, order_id: str, at: int) -> int | None:
