@@ -8,7 +8,8 @@ still asks the seller for a quote and checks the promise of a seat (see fleet.py
 With a file, a peer remembers what it knew over a restart. It needs that: a statement that was replaced or withdrawn
 may still be valid for up to a minute, and somebody may send it again.
 
-SIMULATED: peers are objects in one program; there is no transport to other computers here.
+A `Peer` has no transport. In the hall peers are objects in one program (relay.py); between separate programs on this
+computer relaynode.py carries what they know. Nothing here connects to other computers.
 """
 
 import sqlite3
@@ -143,15 +144,16 @@ class Peer:
             if self._db is not None:
                 self._db.execute("DELETE FROM known WHERE (seller, gateway, name) = (?,?,?)", key)
 
+    def valid(self) -> list[Announcement]:
+        """What can be passed on now. Both of a contradiction, or the other would believe one of them."""
+        now = int(self._wall())
+        return [said for known in list(self._known.values()) for said in (known.said, known.rival)
+                if said and said.beacon.expiresAt > now]
+
     def exchange(self, other: "Peer") -> int:
         """Both pass on what they know and is still valid. How much was new to either."""
-        now, news = int(self._wall()), 0
-        for giver, taker in ((self, other), (other, self)):
-            for known in list(giver._known.values()):
-                for said in (known.said, known.rival):  # both of a contradiction, or the other would believe one of them
-                    if said and said.beacon.expiresAt > now:
-                        news += taker.take(said, passed_on=True) == "new"
-        return news
+        return sum(taker.take(said, passed_on=True) == "new"
+                   for giver, taker in ((self, other), (other, self)) for said in giver.valid())
 
     def view(self, board: Iterable[Entry] | None = None) -> list[dict]:
         """What to show. A number without a time would be worth nothing, so each one has its age.
