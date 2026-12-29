@@ -10,12 +10,21 @@ import httpx
 import pytest
 from eth_utils import to_checksum_address
 from fastapi.testclient import TestClient
-from test_discovery import ESCROW, GATE, NOW, SELLER, THIEF, VIEW, listing, net  # noqa: F401
+from test_discovery import ESCROW, NOW, SELLER, THIEF, VIEW, listing, net  # noqa: F401
 
 from peercompute import market as trading
 from peercompute.discovery import LONGEST, announce
 from peercompute.local import load_or_create_key
-from peercompute.relaynode import MOST_AT_ONCE, MOST_BAD, MOST_FROM_ONE, RelayNode, address, ask, look, relay_app
+from peercompute.relaynode import (
+    MOST_AT_ONCE,
+    MOST_BAD,
+    MOST_FROM_ONE,
+    RelayNode,
+    address,
+    ask,
+    look,
+    relay_app,
+)
 
 A, B, C, SHOP = (f"http://127.0.0.1:{port}" for port in (9101, 9102, 9103, 9001))
 
@@ -233,4 +242,3 @@ def test_a_seller_hands_over_only_so_many(web):
     node = web.node(A, sellers=[SHOP])
     node.ask(SHOP)
     assert len(node.view()["announcements"]) == MOST_AT_ONCE
-    assert GATE.address  # the gateway of these statements
