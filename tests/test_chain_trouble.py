@@ -78,7 +78,7 @@ def test_pending_refund_survives(world, one, clock, monkeypatch, sweep_without_o
     provider = one()
     sweep_without_orders(2)
     assert report(world, "refund pending, order unknown", purchase.order_id) == ("Funded", 1, LOCKED, 0)
-    assert quote_status(world) == BUSY
+    assert quote_status(world) in (BUSY, (503, "paused"))  # full, or held back while the chain does not know a paid order
     provider.sweep()
     assert report(world, "order known again", purchase.order_id) == ("Refunded", 0, UNPAID, 0)
     one().sweep()

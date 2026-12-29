@@ -4,9 +4,10 @@ import json
 import os
 import sqlite3
 import threading
+from contextlib import suppress
 from pathlib import Path
 
-from .local import LockedError, hold_lock
+from .local import LockedError, hold_lock, read_private, write_private
 
 # quoted -> running -> done -> closed
 # quoted | running | done -> failed -> refunded
@@ -97,6 +98,10 @@ FINISHED = ("closed", "refunded")
 OPEN = "state NOT IN ('closed', 'refunded')"
 
 
+# What a table calls the answer it keeps, and what shows that an order in it was paid.
+ANSWERS = {"orders": "delivery", "streams": "ended", "staged": "ended"}
+
+
 class Store:
     """Belongs to one running provider at a time. Opening it recovers from a crash, which means giving up on
     running orders; doing that while another instance is alive would refund the work it is busy with."""
@@ -112,7 +117,10 @@ class Store:
             os.close(self._owner)
             raise
 
+    FINISHED = FINISHED
+
     def _open(self, path: Path) -> None:
+        self.home, self._runs = path.parent, path.with_name("orders.runs")
         os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
@@ -218,11 +226,55 @@ class Store:
 
     def start(self, order_id: str, request_digest: str) -> bool:
         """Atomically claim the only run this order will ever get. False if taken, closed or paused."""
-        return 1 == self._run(
+        began = 1 == self._run(
             f"UPDATE orders SET state='running', request_digest=? WHERE id=? AND state='quoted' AND {NOT_PAUSED}",
             request_digest,
             order_id,
         )
+        if began:
+            self.count_run()
+        return began
+
+    # -- is this the database that was used last? ----------------------------------------------------
+    # The runs are counted twice, in the database and next to it. An older copy of the database has the lower number.
+    def count_run(self) -> None:
+        """After the start is stored and before anything is run."""
+        with self._lock:
+            self._db.execute("INSERT INTO settings VALUES ('runs', 1) ON CONFLICT (name) DO UPDATE SET value=value+1")
+            [number] = self._db.execute("SELECT value FROM settings WHERE name='runs'").fetchone()
+            with suppress(OSError):  # the order goes on all the same: this number only helps to notice an old copy
+                write_private(self._runs, str(number))
+
+    def _runs_outside(self) -> int:
+        try:
+            return int(read_private(self._runs))
+        except (FileNotFoundError, ValueError):
+            return 0
+
+    def runs_forgotten(self) -> bool:
+        return self._runs_outside() > (self.setting("runs") or 0)
+
+    def catch_up_runs(self) -> None:
+        if self.runs_forgotten():
+            self.put("runs", self._runs_outside())
+
+    def states(self, table: str) -> list[sqlite3.Row]:
+        """All orders of a table without their contents. was_paid: as far as was noted here."""
+        paid = "deliver_by IS NOT NULL OR state NOT IN ('quoted', 'cancelled', 'expired')"
+        return self._all(f"SELECT id, state, pay_by, {ANSWERS[table]} IS NOT NULL answered, {paid} was_paid FROM {table}")
+
+    def pay_by(self, order_id: str) -> int | None:
+        tables = {r["name"] for r in self._all("SELECT name FROM sqlite_master WHERE type='table'")} & set(ANSWERS)
+        return next((r["pay_by"] for t in tables for r in self._all(f"SELECT pay_by FROM {t} WHERE id=?", order_id)), None)
+
+    def reopen(self, table: str, order_id: str, old: str, new: str) -> None:
+        """Only if the chain has gone back. What was sent there before has to be sent again."""
+        column = ANSWERS[table]
+        with self._lock:
+            row = self._db.execute(f"SELECT {column} FROM {table} WHERE id=? AND state=?", (order_id, old)).fetchone()
+            if row:
+                kept = row[0] and json.dumps(json.loads(row[0]) | {"deliver_tx": None})
+                self._db.execute(f"UPDATE {table} SET state=?, {column}=? WHERE id=? AND state=?", (new, kept, order_id, old))
 
     def finish(self, order_id: str, delivery: str, now: int) -> bool:
         """False if the order is no longer running; then the result came too late and is not stored."""

@@ -17,7 +17,7 @@ import httpx
 from pydantic import ValidationError
 
 from . import budget as limits
-from .buyer import ORDER_ID, RETRY, BuyerError, BuyerService, ProviderRefused, UnusableRecord, check_url
+from .buyer import ORDER_ID, RETRY, BuyerError, BuyerService, ProviderRefused, UnusableRecord, check_url, require_all_known
 from .chain import UNREACHABLE, ChainError, MeteredChain
 from .compat import Incompatible, agree
 from .fleet import SeatProof, check_proof
@@ -207,14 +207,16 @@ class StagedStream(Stream):
     # Whether the buyer wanted to see one step before going on: True until it said so, then False. None: did not ask for that.
     preview: bool | None = None
     asked_at: float | None = field(default=None, repr=False)  # by the clock of this run, when the seller began to wait for that
+    forgot: bool = False  # this record was put back from a backup: more may have been signed than it says
+    stored: bool = field(default=False, repr=False)  # read from its file, and nothing has arrived since
 
     KINDS = {**Stream.KINDS, "confirmed": int}
-    LATER = {"signed": int, "budget": int, "preview": bool}  # written only where they say something: an earlier version refuses them
+    LATER = {"signed": int, "budget": int, "preview": bool, "forgot": bool}  # written only where they say something: an earlier version refuses them
     OFFER = StagedOffer
 
     def _fields(self) -> dict:
         more = {k: v for k, v, usual in (("signed", self.signed, self.confirmed), ("budget", self.budget, None),
-                                       ("preview", self.preview, None)) if v != usual}
+                                       ("preview", self.preview, None), ("forgot", self.forgot, False)) if v != usual}
         return {**super()._fields(), "confirmed": self.confirmed, **more}
 
     @classmethod
@@ -223,9 +225,15 @@ class StagedStream(Stream):
         if not all(type(v) is cls.LATER[k] and v >= 0 for k, v in more.items()):
             raise ValueError("fields")
         found = super()._from(raw)
+        found.forgot, found.stored = more.get("forgot", False), True
         found.signed, found.budget = max(found.confirmed, more.get("signed", 0)), more.get("budget")
         found.preview = more.get("preview")
         return found
+
+    @property
+    def may_be_signed(self) -> int:
+        """The seller may hold a confirmation up to here."""
+        return self.offer.quote.maxOutput if self.forgot else self.signed
 
 
 class OtherMarket(BuyerError):
@@ -346,6 +354,7 @@ class MeteredBuyer:
         with file_lock(self.orders / ".lock", wait=60):
             stream = self.record(order_id)
             if stream is None:
+                require_all_known(self.chain, self.orders.parent, self.address)
                 salt = new_salt()
                 request = StreamRequest(orderId=order_id, promptDigest=salted_digest(salt, prompt),
                                         temperatureMilli=temperature_milli, seed=seed)
@@ -653,6 +662,9 @@ class StagedBuyer(MeteredBuyer):
                     stream.halted = True
             return
         with self._signing:  # the budget may be lowered at this very moment
+            if stream.stored and units(stream.text) > stream.signed + quote.step:
+                stream.forgot = True  # nobody gets further than one step beyond a confirmation: so there was a later one
+            stream.stored = False
             most = limits.may_confirm(quote, asked_for, stream.budget)
             have = min(units(stream.text), max(most, stream.signed))
             if have == stream.confirmed or not asked and 2 * (have - stream.confirmed) < quote.step:
@@ -709,7 +721,7 @@ class StagedBuyer(MeteredBuyer):
     def lower(self, stream: StagedStream, budget: int) -> None:
         """Another budget while the answer arrives. What was signed cannot be taken back, so it may be too late for some."""
         with self._signing:
-            if budget < (least := limits.worst(stream.offer.quote, units(stream.sent.prompt), stream.signed)):
+            if budget < (least := limits.worst(stream.offer.quote, units(stream.sent.prompt), stream.may_be_signed)):
                 raise TooLow(least)
             stream.budget = min(budget, stream.offer.cap)
             self._save(stream)
@@ -730,14 +742,14 @@ class StagedBuyer(MeteredBuyer):
         # While it is open, what it costs at most if it ends now. The seller's count is final once it is delivered.
         now = {}
         if order.state == "Funded":
-            most = limits.worst(quote, stream.counted[0], stream.signed)
+            most = limits.worst(quote, stream.counted[0], stream.may_be_signed)
             now = {"most": str(most), "back_at_least": str(stream.offer.cap - most), "next": str(most - charge(quote, *due))}
         if stream.preview is not None and order.state in ("None", "Funded"):
             # After a restart nobody here knows when the seller began to wait.
             waits = stream.asked_at and stream.began and max(0, int(quote.patience - (time.monotonic() - stream.asked_at)))
             now["preview"] = {
                 "state": "continued" if not stream.preview else "complete" if stream.halted else "waiting" if stream.asked_at else "arriving",
-                "characters": min(quote.step, quote.maxOutput), "costs_at_most": str(limits.worst(quote, stream.counted[0], 0)),
+                "characters": min(quote.step, quote.maxOutput), "costs_at_most": str(most if stream.forgot else limits.worst(quote, stream.counted[0], 0)),
                 "patience": quote.patience, "seconds_left": waits if stream.preview and not stream.halted else None}
             if stream.preview and order.state == "Funded":
                 actions.insert(0, "continue")

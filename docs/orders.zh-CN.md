@@ -128,6 +128,8 @@ uv run peercompute buyer result 订单号 --show
 
 ## 3. 从备份还原
 
+还原后或崩溃后，用 `uv run peercompute buyer reconcile` 或 `uv run peercompute provider reconcile` 逐单与链上核对，见[故障恢复与对账](recovery.zh-CN.md)。
+
 把 `test-key` 和 `orders` 目录下的 `订单号.json` 一起放回买家目录。
 
 - 每个文件只能用原来的文件名。程序会按签名报价重新计算订单号，内容和文件名不符时拒绝使用，不会联系卖家，也不会改写任何记录。请删掉放错的文件，换成这个订单自己的备份
@@ -198,7 +200,7 @@ inference_timeout = 120   # 单次推理的超时（秒）
 | 字段 | 含义 |
 |---|---|
 | `quotes.open` | 现在是否报价 |
-| `quotes.reason` | 不报价的原因：`paused` 暂停、`resuming` 正在恢复、`full` 未结订单已满；`explanation` 是文字说明 |
+| `quotes.reason` | 不报价的原因：`paused` 暂停、`resuming` 正在恢复、`checking` 正在和链上对账、`full` 未结订单已满；`explanation` 是文字说明 |
 | `capacity.open_orders` | 未结订单的上限 `limit`、占用 `used`、剩余 `free` |
 | `capacity.inference` | 卖家程序推理名额的上限、占用、剩余和超时秒数，不含模型服务仍在处理的旧请求 |
 

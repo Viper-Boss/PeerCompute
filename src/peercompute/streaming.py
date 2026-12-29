@@ -300,6 +300,7 @@ class Streams:
                 service._slots.release(ticket)
         if not began:
             return self._standing(self._row(order_id), named)
+        self.store.count_run()
         thread = threading.Thread(target=self._write, args=(order_id, offer, sent, named, ticket, live), daemon=True)
         self._threads = [t for t in self._threads if t.is_alive()] + [thread]
         thread.start()
@@ -317,6 +318,7 @@ class Streams:
         return {"state": row["state"]}
 
     def _check_funding(self, order_id: str, offer: MeteredOffer) -> None:
+        self.service._require_checked()
         order = self.chain.order(order_id)
         if order.state != "Funded" or order.amount != offer.cap:
             raise self._refused(402, "not_funded", f"order is {order.state} on chain, not Funded")

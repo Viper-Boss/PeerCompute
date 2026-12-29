@@ -9,6 +9,7 @@ from conftest import CONFIG, PRICE, START, URL
 from metered_world import make_world
 
 from peercompute import devchain, store, upgrade
+from peercompute.buyer import ProviderRefused
 from peercompute.chain import FORMATS, Chain, ChainError, Deployment
 from peercompute.local import LockedError
 from peercompute.provider import ProviderService
@@ -242,15 +243,21 @@ def test_restore_only_replaces_a_damaged_database(old):
     assert said["orders"] == 5 and said["paid_but_not_in_the_backup"] == [lost.order_id]
     assert list(w.home.glob("orders.sqlite.damaged-*"))
     assert upgrade.run(w.home, w.seller_chain, w.path)["orders"] == 5
-    # The seller goes on with what it knows. Whoever paid for the lost order gets everything back.
+    # The order that had not been started by the time of the backup may have been run since: it is given back, not run.
+    before = w.balances()[0]
     w.restart()
-    w.buyer.collect(w.orders["paid"], wait=5)
-    w.buyer.chain.close("confirm", w.orders["paid"].order_id)
+    assert w.balances()[0] == before + PRICE
+    with pytest.raises(ProviderRefused, match="refunded"):
+        w.buyer.collect(w.orders["paid"], wait=5)
+    # The lost one holds back new orders until its buyer has everything back.
+    with pytest.raises(ProviderRefused, match="paused"):
+        w.buyer.request_offer(URL, PRICE)
     w.buyer.chain.close("confirm", w.orders["delivered"].order_id)
     w.advance(200)
-    before = w.balances()[0]
     w.buyer.chain.close("refund", lost.order_id)
-    assert w.balances()[0] == before + PRICE and w.balances()[2] == 0 and w.backend.calls == calls + 1
+    assert w.balances()[0] == before + 2 * PRICE and w.balances()[2] == 0 and w.backend.calls == calls
+    w.provider.sweep()
+    w.buyer.request_offer(URL, PRICE)
 
 
 def test_records_of_a_newer_version_are_left_alone(old):
