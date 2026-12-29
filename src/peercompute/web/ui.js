@@ -16,13 +16,20 @@ function el(tag, cls, text, parent) {
   if (parent) parent.append(node);
   return node;
 }
+let pressed = null;  // a button at work is disabled, which takes the keyboard away from it
 function button(parent, text, cls, act) {
   const node = el("button", cls, text, parent);
   node.type = "button";
   node.addEventListener("click", async () => {
     if (node.disabled) return;
+    const held = document.activeElement === node;
+    if (held) pressed = node;
     node.disabled = true;
-    try { await act(); } catch (error) { toast(error.message, true); } finally { node.disabled = false; }
+    try { await act(); } catch (error) { toast(error.message, true); } finally {
+      node.disabled = false;
+      if (pressed === node) pressed = null;
+      if (held && node.isConnected && document.activeElement === document.body) node.focus({preventScroll: true});
+    }
   });
   return node;
 }
@@ -51,6 +58,77 @@ function table(parent, heads, rows) {
 }
 function pill(text, cls) { return el("span", "pill " + (cls || ""), text); }
 function note(parent, text, cls) { return el("p", "note " + (cls || ""), text, parent); }
+
+// -- what the desks of both sides share ---------------------------------------------------------------
+function tiles(parent, list) {
+  const box = el("div", "tiles", null, parent);
+  for (const [name, value, hint] of list) {
+    const t = el("div", "panel tile", null, box);
+    el("small", "dim", name, t); el("div", "big num", value, t); el("small", "dim", hint, t);
+  }
+  return box;
+}
+// Parts of a whole, with their names below: the colour alone says nothing. `max` and the parts are whole numbers.
+function gauge(parent, {label, max, parts, stop, rest}) {
+  const box = el("div", "gauge", null, parent), bar = el("div", "bar", null, box), words = el("div", "legend", null, box), all = BigInt(max);
+  const share = n => all > 0n ? Number(BigInt(n) * 10000n / all) / 100 : 0;
+  bar.setAttribute("role", "img");
+  bar.setAttribute("aria-label", label);
+  el("span", "all", label, words);
+  for (const [n, look, name] of parts) {
+    el("i", look, null, bar).style.width = Math.min(100, share(n)) + "%";
+    el("span", "of " + look, name, words);
+  }
+  if (rest) el("span", "of", rest, words);
+  if (stop) { el("b", "", null, bar).style.left = Math.min(100, share(stop[0])) + "%"; el("span", "of stop", stop[1], words); }
+  return box;
+}
+// How far something is. state: done, now, ahead, bad (went wrong), open (one may still do something). Returns `end`, a place in the last step.
+const STEP = {done: "已完成", now: "进行中", ahead: "还没到", bad: "未按时", open: "可以登记"};
+function steps(parent, list) {
+  const track = el("ol", "steps", null, parent);
+  for (const s of list) {
+    const li = el("li", s.state, null, track);
+    if (s.state === "now") li.setAttribute("aria-current", "step");
+    el("b", "", s.name, li);
+    el("span", "only", "，" + STEP[s.state], li);
+    if (s.at) el("small", "num", moment(s.at), li);
+    if (s.text) el("small", "num", s.text, li);
+  }
+  track.end = track.lastElementChild;
+  return track;
+}
+// Drawing a part anew must not take the keyboard away from whoever is in it.
+function redraw(root, draw) {
+  const at = pressed && document.activeElement === document.body ? pressed : document.activeElement, inside = at && at !== root && root.contains(at);
+  const box = inside && (at.closest("[id]") || root), folds = n => [...n.querySelectorAll("[aria-expanded]")];
+  const spot = inside && {id: at.id, tag: at.tagName, text: at.textContent, box: box.id, fold: folds(box).indexOf(at)};
+  draw();
+  if (!inside || root.contains(document.activeElement)) return;
+  const now = (spot.box && $(spot.box)) || root;
+  const next = (spot.id && $(spot.id)) || [...now.querySelectorAll(spot.tag)].find(n => n.textContent === spot.text) || (spot.fold >= 0 && folds(now)[spot.fold]);
+  if (next) next.focus({preventScroll: true});
+}
+function ghosts(root) {  // only while there is nothing at all to see
+  if (root.childElementCount) return;
+  const box = el("div", "panel ghosts", null, root);
+  box.setAttribute("role", "status");
+  el("span", "only", "正在读取……", box);
+  for (let i = 0; i < 4; i++) el("i", "", null, box);
+}
+// What was read before stays, with the reason above it and a way to try again.
+function failed(root, error, again) {
+  const old = root.querySelector(":scope>.failed"), before = [...root.children].some(n => n !== old && !n.classList.contains("ghosts"));
+  if (old && old.firstElementChild.textContent.startsWith(error.message)) return;
+  if (old) old.remove();
+  root.querySelectorAll(":scope>.ghosts").forEach(n => n.remove());
+  const box = el("div", "failed panel row spread");
+  box.setAttribute("role", "alert");
+  el("p", "", error.message + (before ? " 下面是之前读到的内容，可能已经变了。" : ""), box);
+  button(box, "再试一次", "plain", again);
+  root.prepend(box);
+}
+const recovered = root => root.querySelectorAll(":scope>.failed,:scope>.ghosts").forEach(n => n.remove());
 
 class Trouble extends Error {
   constructor(code, message) { super(message); this.code = code; }

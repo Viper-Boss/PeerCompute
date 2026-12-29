@@ -28,7 +28,7 @@ def test_income_is_what_arrived_and_the_rest_is_only_waiting(fair):
     made = []
     for action in ("confirm", "reject", None):
         made.append(order := bought(fair, fair.alice))
-        fair.buyer.collect(order.order_id)
+        fair.buyer.collect(order)
         if action:
             fair.chain.close(action, order.order_id)
     bought(fair, fair.bob)  # of somebody else
@@ -51,7 +51,7 @@ def test_income_is_what_arrived_and_the_rest_is_only_waiting(fair):
 def test_income_goes_back_when_blocks_are_replaced(fair):
     fair.alice.publish()
     index, order = Income(fair.alice.chain, fair.alice.address), bought(fair, fair.alice)
-    fair.buyer.collect(order.order_id)
+    fair.buyer.collect(order)
     before, snapshot = index.view(), send(fair, "evm_snapshot")
     fair.chain.close("confirm", order.order_id)
     assert index.view()["earned"]["net"] == str(NET)
@@ -69,10 +69,26 @@ def test_the_buyer_sees_when_each_step_was(fair):
         times, on_chain = view["times"], fair.chain.order(order)
         assert times["locked"] <= times["delivered"] <= on_chain.review_by == times["review_by"] and "closed" not in times
         assert times["deliver_by"] == on_chain.deliver_by
-        fair.advance(100)
+        fair.advance(20)
         page.act(order, "reject")
         closed = page.get("orders/" + order)["times"]["closed"]
-        assert closed >= times["delivered"] + 100 and closed == fair.chain.block_time()
+        assert closed >= times["delivered"] + 20 and closed == fair.chain.block_time()
         assert view["amount"] == str(PRICE)
     finally:
         page.hall.close()
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_income_of_orders_paid_by_use_is_the_use_and_not_the_lock(rpc, tmp_path, staged):
+    w = make_world(rpc, tmp_path, devchain.deploy(rpc), staged=staged)
+    try:
+        buyer = w.buyer()
+        stream, index = buyer.run(w.buy(buyer)), Income(w.service.chain, w.seller)
+        waiting = index.view()["waiting"]
+        locked = w.streams.chain.order(stream.order_id).amount
+        assert waiting["orders"] == 1 and 0 < int(waiting["net"]) < locked - locked // 100
+        buyer.chain.close("confirm", stream.order_id)
+        earned = index.view()["earned"]
+        assert earned["net"] == waiting["net"] == str(w.streams.chain.balance(w.seller)) and int(earned["fee"]) == w.fees() > 0
+    finally:
+        w.close()
