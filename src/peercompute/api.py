@@ -570,8 +570,9 @@ def api_app(requests: Requests, key: str, port: int, most: int) -> FastAPI:
         return said
 
     def finish(job: Job) -> str:
-        limit = job.stream and job.stream.end and FINISH[job.stream.end.receipt.finish] == "limit"
-        return "length" if limit else "stop"
+        """Programs know only this word. An answer that ended for want of a confirmation is cut, too, and must not look whole."""
+        cut = job.stream and job.stream.end and FINISH[job.stream.end.receipt.finish] in ("limit", "unconfirmed")
+        return "length" if cut else "stop"
 
     @app.post("/v1/chat/completions", dependencies=[Depends(authorize)])
     async def chat(wanted: Chat, idempotency_key: Annotated[str | None, Header(max_length=200)] = None):
