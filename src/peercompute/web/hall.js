@@ -91,10 +91,13 @@ function showMarket() {
       ["产能计量", capacitySource(from.capacity)],
       ["拒收／退款", r.rejections + " ／ " + r.refunds],
       ["名额", r.load.slots ? "占用 " + (r.load.running + (r.load.reserved || 0)) + " / " + r.load.slots + "（卖家自报）" : "未知"],
+      ...seatLines(r.fleet),
+      ["按量计费", r.metered ? unitPrice(r.metered) : null],
       ["交付期限", "付款后 " + span(r.delivery_window) + "，逾期可全额退款"],
       ["输入／输出上限", r.terms.max_prompt_chars + " 字符 ／ " + r.terms.max_output_tokens + " token"]]);
     const row = el("div", "row foot", null, card);
     button(row, "获取报价（免费）", "do", () => getQuote(r));
+    if (r.metered) button(row, "流式提问（按量）", "plain", () => { streamSeller = r.node; return show("streams"); });
     const more = el("div", "", null, card), explain = async () => {
       const said = await api("review", {listing: r.node});
       if (openWhy.has(r.node)) { more.replaceChildren(); explainScore(more, said); }
@@ -220,6 +223,7 @@ function showQuote() {
     ["你的预算", usd(d.budget)],
     ["卖家", brief(d.seller) + "，挂牌第 " + d.revision + " 版"],
     ["名额", reserved ? "已为你预留" : "尚未预留"],
+    ...seatLines(d.schedule.machines),
     ["交付期限", "付款后 " + span(d.delivery_window)],
     ["验收期", "交付后 " + span(d.review_window)]]);
   const r = d.if_rejected;
@@ -394,15 +398,16 @@ async function loadState() {
 }
 async function show(name) {
   $("toast").hidden = true;
-  for (const tab of ["market", "orders", "fees", "checks"]) {
+  for (const tab of ["market", "orders", "streams", "fees", "checks"]) {
     $(tab).hidden = tab !== name;
     $("tab-" + tab).setAttribute("aria-selected", String(tab === name));
   }
   clearTimeout(orderTimer);
-  await Promise.all([loadState(), {market: async () => rows.length ? showMarket() : loadMarket(), orders: () => loadOrders(true), fees: loadFees, checks: loadChecks}[name]()]);
+  clearTimeout(streamTimer);
+  await Promise.all([loadState(), {market: async () => rows.length ? showMarket() : loadMarket(), orders: () => loadOrders(true), streams: loadStreams, fees: loadFees, checks: loadChecks}[name]()]);
 }
 $("limits").textContent = LIMITS;
-for (const tab of ["market", "orders", "fees", "checks"]) $("tab-" + tab).addEventListener("click", () => show(tab).catch(e => toast(e.message, true)));
+for (const tab of ["market", "orders", "streams", "fees", "checks"]) $("tab-" + tab).addEventListener("click", () => show(tab).catch(e => toast(e.message, true)));
 for (const id of ["f-model", "f-budget", "f-wait", "f-unmeasured"]) $(id).addEventListener("input", wishChanged);
 $("f-sort").addEventListener("input", showMarket);
 button($("again"), "刷新挂牌", "plain", () => loadMarket());

@@ -62,6 +62,10 @@ class IdleWanted(Wanted):
     hours: list[str] = Field(max_length=10)
 
 
+class Cut(Wanted):
+    cut: bool
+
+
 class Agreed(Wanted):
     version: str
     agreed: Yes
@@ -294,6 +298,15 @@ class Owner:
         with self._lock:
             self._change(wanted.version, "idle", wanted.model_dump(exclude={"version"}))
         return {"saved": True}
+
+    def cut_fleet(self, wanted: Cut) -> dict:
+        """SIMULATED: some of the machines, all of which are inside this program, stop hearing each other."""
+        fleet = self.service.fleet
+        if fleet is None:
+            raise Refused(409, "no_fleet", "the file has no [fleet]")
+        fleet.wires.cut = wanted.cut
+        fleet.tidy()  # tells machines that are back what they missed
+        return fleet.view()
 
     def allow_idle(self, wanted: Agreed) -> dict:
         with self._lock:

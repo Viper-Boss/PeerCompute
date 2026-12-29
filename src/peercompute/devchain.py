@@ -79,6 +79,7 @@ def deploy(rpc_url: str, maintenance: str | None = None) -> Deployment:
     return Deployment(
         CHAIN_ID, escrow, token, market, listings, maintenance, node_market, nodes,
         create("PeerComputeAttestations", nodes), create("PeerComputeDisputes", [escrow, market, node_market]),
+        create("PeerComputeMetered", token, MAX_ORDER, "0x" + 40 * "0"), create("PeerComputeMetered", token, MAX_ORDER, maintenance),
     )
 
 

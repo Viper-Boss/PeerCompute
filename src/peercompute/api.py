@@ -1,0 +1,560 @@
+"""One local address for programs that want answers: POST /v1/chat/completions, as many of them know it already.
+
+It listens on this computer only and needs a key of its own. Behind it every request becomes an ordinary order: paid by
+use where the seller offers that, otherwise with one fixed price. What a request may cost and what all of them together
+may cost is said by the owner at the start. A larger request is refused before anything is paid.
+
+`Idempotency-Key` is required, because programs repeat requests that seem lost: the same key always leads to the same
+order. Nothing is confirmed by itself; the owner decides, or the review time ends.
+"""
+
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+import os
+import sqlite3
+import threading
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Annotated, Literal
+
+from fastapi import Depends, FastAPI, Header
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from . import comparison, failover, negotiation, selection
+from . import market as trading
+from .buyer import BuyerError, BuyerService, ProviderRefused, stored_purchase
+from .chain import UNREACHABLE, ChainError, MarketChain
+from .local import LockedError, hold_lock
+from .metered import MeteredBuyer, Stream, Tariff
+from .protocol import FINISH, ProtocolError, digest, units
+from .tape import Tape
+from .webui import Problem, explain, label
+
+log = logging.getLogger("peercompute.api")
+TRY = 3  # sellers that are asked in turn, as long as nothing was paid
+GO_ON = {"busy", "unconfirmed", "paused", "full", "too_many_reservations", "rate_limited"}
+OVER = ("Settled", "Rejected", "Refunded")
+
+
+@dataclass(frozen=True)
+class Wish:
+    """What a request asks for. Its digest belongs to the key."""
+
+    prompt: str
+    model: str = "auto"
+    max_spend: int = 0
+    named: bool = True  # whether the request named this limit; otherwise what is left of the budget may be less
+    max_chars: int | None = None  # of the answer, if it is paid by use
+    max_tokens: int | None = None  # of the answer, if it has a fixed price
+    temperature_milli: int = 0
+    seed: int = 0
+    listing: str | None = None
+    billing: Literal["auto", "metered", "fixed"] = "auto"
+
+    def digest(self) -> str:
+        """Without the limit, so that a request may be repeated with another one. An order that exists keeps its own."""
+        said = [v for k, v in self.__dict__.items() if k not in ("max_spend", "named")]
+        return hashlib.sha256(json.dumps(said, ensure_ascii=True).encode()).hexdigest()
+
+
+@dataclass
+class Job:
+    key: str
+    kind: str | None = None  # "metered" or "fixed", once a seller was chosen
+    order: str | None = None
+    text: str = ""
+    over: bool = False
+    trouble: Problem | None = None
+    stream: Stream | None = None
+    usage: dict | None = None  # tokens of an order with a fixed price, as the seller reported them
+    done: threading.Event = field(default_factory=threading.Event)
+
+    def add(self, piece: str) -> None:
+        self.text += piece
+
+
+class Requests:
+    def __init__(self, chain: MarketChain, home: Path, *, budget: int | None = None, client=None, trust=None, evidence=(), workers: int = 4):
+        """budget: for all requests of this folder together, whether made now or earlier. None: no limit but the one each names."""
+        self.chain, self.home, self.client, self.trust, self.evidence = chain, home, client, trust, evidence
+        self.budget, self.jobs = budget, {}
+        contract = chain.metered()
+        self.buyer = MeteredBuyer(contract, home, client) if contract else None
+        self._lock, self._order_locks = threading.RLock(), {}
+        self._pool = ThreadPoolExecutor(workers, thread_name_prefix="api")
+        self._only = None
+        home.mkdir(parents=True, exist_ok=True)
+        self._db = sqlite3.connect(home / "requests.sqlite", check_same_thread=False, isolation_level=None)
+        # `cap`: the most it can cost. `cost`: what it did cost, once that is final. No question is kept here.
+        self._db.execute("CREATE TABLE IF NOT EXISTS requests (key TEXT PRIMARY KEY, body TEXT NOT NULL, kind TEXT, order_id TEXT,"
+                         " cap INTEGER NOT NULL, cost INTEGER, at INTEGER NOT NULL)")
+
+    def close(self) -> None:
+        self._pool.shutdown(wait=False, cancel_futures=True)
+        with self._lock:
+            if self._only is not None:
+                os.close(self._only)
+                self._only = None
+
+    def _alone(self) -> None:
+        """Only one program at a time may order from this folder, or two of them could pay for the same key."""
+        with self._lock:
+            if self._only is None:
+                self._only = hold_lock(self.home / "requests.lock")
+
+    def _sql(self, sql: str, *args) -> list[tuple]:
+        with self._lock:
+            return self._db.execute(sql, args).fetchall()
+
+    # -- money --------------------------------------------------------------------------------------
+    def _cost(self, kind: str, order_id: str, cap: int) -> tuple[int, bool]:
+        """What an order costs as far as is known, and whether that is final. Unknown counts as the most possible."""
+        contract = self.buyer.chain if kind == "metered" and self.buyer else self.chain
+        for chain in [contract] if kind == "metered" else contract.contracts():
+            order = chain.order(order_id)
+            if order.state == "None":
+                continue
+            if order.state == "Refunded":
+                return 0, True
+            if kind == "metered":
+                stream = self.buyer.record(order_id)
+                cost = int(self.buyer.view(stream)["cost"]) if stream and order.state != "Funded" else cap
+            else:
+                cost = order.amount // 2 if order.state == "Rejected" else order.amount
+            return cost, order.state in OVER
+        return cap, False
+
+    def used(self) -> dict:
+        """Of the budget. Open orders count with the most they can still cost."""
+        spent = held = 0
+        for key, kind, order_id, cap, cost in self._sql("SELECT key, kind, order_id, cap, cost FROM requests"):
+            final = cost is not None
+            if not final and order_id:
+                cost, final = self._cost(kind, order_id, cap)
+                if final:
+                    self._sql("UPDATE requests SET cost=? WHERE key=?", cost, key)
+            if final:
+                spent += cost
+            else:
+                held += cap if cost is None else cost
+        return {"budget": self.budget and str(self.budget), "spent": str(spent), "held": str(held),
+                "left": None if self.budget is None else str(max(0, self.budget - spent - held))}
+
+    # -- one request --------------------------------------------------------------------------------
+    @staticmethod
+    def _named(key: str) -> str:
+        return hashlib.sha256(key.encode()).hexdigest()
+
+    def begin(self, key: str, wish: Wish) -> Job:
+        """The job of this key: the one that is running or done, one that is taken up again, or a new one."""
+        named, body = self._named(key), wish.digest()
+        with self._lock:
+            self._alone()
+            row = next(iter(self._sql("SELECT body, kind, order_id, cap FROM requests WHERE key=?", named)), None)
+            if row and row[0] != body:
+                raise Problem("other_body", "这个 Idempotency-Key 已用于另一个请求。没有付款。", 422)
+            job = self.jobs.get(named)
+            if row and job and not (job.over and job.trouble):
+                return job
+            if row and (again := self._again(named, *row[1:])):
+                return again
+            if row:  # nothing was paid for it
+                self._sql("DELETE FROM requests WHERE key=?", named)
+            left = self.used()["left"]
+            if left is not None and not wish.named and int(left):
+                wish = replace(wish, max_spend=min(wish.max_spend, int(left)))
+            if left is not None and wish.max_spend > int(left):
+                raise Problem("budget", f"总额度只剩 {left} 个基本单位，不够这次请求的最高支出。没有付款。", 402)
+            self._sql("INSERT INTO requests (key, body, cap, at) VALUES (?,?,?,?)", named, body, wish.max_spend, int(time.time()))
+            job = self.jobs[named] = Job(named)
+            self._pool.submit(self._guarded, job, lambda: self._new(job, wish))
+            return job
+
+    def _again(self, named: str, kind: str | None, order_id: str | None, cap: int) -> Job | None:
+        """After a restart, or after trouble. None only if it is certain that nothing was paid."""
+        if order_id is None:
+            return None
+        if kind == "metered":
+            stream = self.buyer.record(order_id)
+            if stream is None:
+                return None
+            if self.buyer.chain.order(order_id).state == "None":
+                if not stream.payment_sent or failover.passed(stream.offer.quote.expiresAt, self.buyer.chain.block_time()):
+                    return None
+                raise Problem("maybe_paid", "这次请求的付款结果还不确定，请稍后用同一个 Idempotency-Key 重试。", 409)
+            job = Job(named, kind, order_id, stream.text, stream=stream)
+            work = lambda: self._read(job, stream)  # noqa: E731
+        else:
+            purchase = stored_purchase(self.home, order_id)
+            if purchase is None:
+                return None
+            old = failover.standing(self.chain, self.home, order_id)
+            if old.code == "never_paid":
+                return None
+            if old.code in failover.UNCLEAR:
+                raise failover.Blocked(old.code, order_id, old.wait)
+            job = Job(named, kind, order_id)
+            service = BuyerService(self.chain.settling(purchase.offer.escrow), self.home, client=self.client)
+            work = lambda: self._collect(job, service, purchase)  # noqa: E731
+        self.jobs[named] = job
+        self._pool.submit(self._guarded, job, work)
+        return job
+
+    def _guarded(self, job: Job, work: Callable[[], None]) -> None:
+        try:
+            work()
+        except BaseException as error:
+            job.trouble = explain(error)
+            log.warning("request stopped: %s", job.trouble.code)
+            with suppress(Exception):
+                self._forget_unpaid(job)
+        finally:
+            job.over = True
+            job.done.set()
+
+    def _forget_unpaid(self, job: Job) -> None:
+        folder = self.home / ("streams" if job.kind == "metered" else "orders")
+        if job.order is None or not (folder / f"{job.order}.json").exists():
+            self._sql("DELETE FROM requests WHERE key=?", job.key)
+            job.order = None
+
+    def _offers(self, wish: Wish) -> list[trading.Entry]:
+        """In the order the market recommends: certified first, then the score, then the price."""
+        board = {e.ref: e for e in trading.read_board(self.chain)[0]}
+        report = comparison.compare(self.chain, BuyerService(self.chain, self.home, client=self.client), trust=self.trust, evidence=self.evidence)
+        found = selection.select(report["rows"], selection.Wish(), int(time.time()), report["block"], report["unpriced"])
+        return [e for v in found["chosen"] if (e := board.get(v["node"]))
+                and (wish.model == "auto" or e.listing.terms.model == wish.model) and wish.listing in (None, e.ref)]
+
+    def _new(self, job: Job, wish: Wish) -> None:
+        offers = self._offers(wish)
+        if not offers:
+            raise Problem("no_offer", "现在没有能接这个请求的卖家。没有付款。", 503)
+        trouble, asked = None, 0
+        for entry in offers:
+            if asked == TRY:
+                break
+            service = BuyerService(self.chain.settling(entry.listing.market), self.home, client=self.client)
+            try:
+                info = service.info(entry.listing.url, timeout=3)
+                tariff = Tariff.of(info, self.buyer.escrow) if self.buyer and wish.billing != "fixed" else None
+                if tariff is None and wish.billing == "metered":
+                    trouble = trouble or Problem("not_metered", "这个卖家不提供按量计费。没有付款。", 503)
+                    continue
+                asked += 1
+                if tariff:
+                    return self._metered(job, wish, entry, info, tariff)
+                return self._fixed(job, wish, service, entry)
+            except (ProviderRefused, ConnectionError, Problem) as error:
+                if job.order or not (isinstance(error, (ConnectionError, Problem)) or error.code in GO_ON):
+                    raise
+                trouble = error
+        raise trouble
+
+    def _chosen(self, job: Job, kind: str, order_id: str, cap: int) -> None:
+        """Written down before anything is paid, so that this key can never lead to a second order."""
+        job.kind, job.order = kind, order_id
+        self._sql("UPDATE requests SET kind=?, order_id=?, cap=? WHERE key=?", kind, order_id, cap, job.key)
+
+    def _metered(self, job: Job, wish: Wish, entry: trading.Entry, info: dict, tariff: Tariff) -> None:
+        if wish.max_tokens is not None:
+            raise Problem("unit", "按量计费以字符为单位，请用 peercompute.max_output_chars 代替 max_tokens。没有付款。", 400)
+        most_in = units(wish.prompt)
+        most = wish.max_chars or affordable(tariff, most_in, wish.max_spend)
+        if most_in > tariff.max_input or most > tariff.max_output:
+            raise Problem("too_long", "问题或回答长度超过卖家允许的上限。没有付款。", 400)
+        if most < 1 or tariff.cost(most_in, most) > wish.max_spend:
+            raise Problem("over_budget", "最高支出不够这次请求。没有付款。", 402)
+        offer = self.buyer.quote(entry.listing.url, entry.seller, most_in, most, wish.max_spend)
+        if (offer.terms, offer.binding) != (entry.listing.terms, entry.listing.binding):
+            raise ProtocolError("the offer differs from the listing")
+        self._chosen(job, "metered", digest(offer.quote, self.buyer.escrow), offer.cap)
+        stream = job.stream = self._buy(job, wish, entry, info, offer)
+        self._read(job, stream)
+
+    def _buy(self, job, wish, entry, info, offer) -> Stream:
+        def unchanged():
+            if trading.find(trading.read_board(self.chain)[0], entry.ref) != entry:
+                raise BuyerError("the listing changed before payment")
+
+        try:
+            return self.buyer.buy(entry.listing.url, offer, wish.prompt, wish.temperature_milli, wish.seed, key=job.key, listing=entry.ref,
+                                  seats=entry.listing.market if info.get("fleet") else None, before_payment=unchanged)
+        finally:
+            if self.buyer.record(job.order) is None:  # certainly unpaid: another seller may be asked
+                job.order = job.kind = None
+                self._sql("UPDATE requests SET kind=NULL, order_id=NULL, cap=? WHERE key=?", wish.max_spend, job.key)
+
+    def _read(self, job: Job, stream: Stream) -> None:
+        left = stream.offer.quote.deliveryWindow + 30
+        self.buyer.run(stream, job.add, wait=left)
+        if stream.problems:
+            raise Problem("bad_answer", "收到的内容没有通过校验。钱还锁着，由你决定下一步。", 502)
+
+    def _fixed(self, job: Job, wish: Wish, service: BuyerService, entry: trading.Entry) -> None:
+        if wish.max_chars is not None:
+            raise Problem("unit", "这个卖家只按次收费，长度以 token 为单位，请用 max_tokens。没有付款。", 400)
+        if entry.price is None or entry.price > wish.max_spend:
+            raise Problem("over_budget", "最高支出不够这次请求。没有付款。", 402)
+        priced = negotiation.request_priced(service, entry, wish.max_spend, Tape(service.chain)) if entry.listing.pricing else None
+        offer = priced.offer if priced else service.request_offer(entry.listing.url, wish.max_spend, entry.seller)
+        trading.check_against_listing(offer, entry, priced)
+
+        def guard(order_id: str) -> None:
+            failover.guard(service.chain, self.home, wish.prompt, entry.seller, order_id)
+            self._chosen(job, "fixed", order_id, offer.quote.amount)
+
+        most = min(offer.terms.max_output_tokens, wish.max_tokens or offer.terms.max_output_tokens)
+        purchase = service.fund(entry.listing.url, offer, wish.prompt, most, wish.temperature_milli, wish.seed, reserve=True, guard=guard,
+                                before_payment=lambda: trading.recheck(service, entry, offer, priced))
+        self._collect(job, service, purchase)
+
+    def _collect(self, job: Job, service: BuyerService, purchase) -> None:
+        verdict = service.collect(purchase, wait=purchase.offer.quote.deliveryWindow + 30)
+        if not verdict.ok:
+            raise Problem("bad_answer", "收到的结果没有通过校验。钱还锁着，由你决定下一步。", 502)
+        receipt = purchase.delivery.receipt
+        job.usage = {"prompt_tokens": receipt.promptTokens, "completion_tokens": receipt.completionTokens,
+                     "total_tokens": receipt.promptTokens + receipt.completionTokens}
+        job.add(purchase.delivery.output)
+
+    # -- for the owner ------------------------------------------------------------------------------
+    def _stream(self, order_id: str) -> Stream:
+        if self.buyer is None:
+            raise Problem("no_metered", "这条测试链没有按量计费合约。", 409)
+        live = next((j.stream for j in list(self.jobs.values()) if j.order == order_id and j.stream), None)
+        stream = live or self.buyer.record(order_id)
+        if stream is None:
+            raise Problem("no_record", "本机没有这笔订单的记录。", 404)
+        return stream
+
+    def view(self, order_id: str) -> dict:
+        said = self.buyer.view(self._stream(order_id))
+        job = next((j for j in list(self.jobs.values()) if j.order == order_id), None)
+        return {**said, "model": label(said["model"]), "writing": bool(job and not job.over),
+                "trouble": job.trouble.message if job and job.trouble else None}
+
+    def streams(self) -> dict:
+        found = []
+        for order_id in self.buyer.ids()[:50] if self.buyer else ():
+            try:
+                found.append(self.view(order_id))
+            except (BuyerError, ChainError, *UNREACHABLE) as error:
+                found.append({"order": order_id, "state": "unknown", "actions": [], "trouble": explain(error).message})
+        return {"offered": self.buyer is not None, "orders": found, "used": self.used() if self.buyer else None}
+
+    def resume(self, order_id: str) -> dict:
+        """Read on after a restart of this program. Starts and pays nothing that was not started or paid."""
+        stream = self._stream(order_id)
+        with self._lock:
+            self._alone()
+            running = any(j.order == order_id and not j.over for j in self.jobs.values())
+            if stream.problems is None and not running and not self._again(stream.key or order_id, "metered", order_id, 0):
+                raise Problem("not_funded", "这一单没有付款，没有内容可读。", 409)
+        return self.view(order_id)
+
+    def progress(self, key: str) -> dict:
+        """Of a request made a moment ago, with the text so far. For the page of its owner."""
+        job = self.jobs.get(self._named(key))
+        if job is None:
+            raise Problem("no_record", "本机没有这个请求的记录。", 404)
+        order = job.order if job.stream else None
+        return {"order": order, "text": job.stream.text if job.stream else job.text, "over": job.over,
+                "trouble": job.trouble and job.trouble.message, "view": self.view(order) if order else None}
+
+    def text(self, order_id: str) -> dict:
+        stream = self._stream(order_id)
+        return {"prompt": stream.sent.prompt, "text": stream.text, "problems": len(stream.problems or ())}
+
+    def act(self, order_id: str, action: str, cost: str | None = None) -> dict:
+        """cost: what the owner saw when agreeing to pay."""
+        stream, buyer = self._stream(order_id), self.buyer
+        with self._lock:
+            lock = self._order_locks.setdefault(order_id, threading.Lock())
+        with lock:
+            now = buyer.view(stream)
+            done = {"confirm": "Settled", "dispute": "Rejected", "reject": "Rejected", "refund": "Refunded"}.get(action)
+            if done and now["state"] == done:
+                return self.view(order_id) | {"already": True}
+            if action not in now["actions"]:
+                raise Problem("not_now", "这个操作现在不能做，请刷新后查看状态。", 409)
+            if action == "confirm" and cost is not None and cost != now["cost"]:
+                raise Problem("other_amount", "金额与订单不一致，没有操作。")
+            if action == "fetch":
+                self.resume(order_id)
+            elif action == "stop":
+                buyer.stop(stream)
+            elif action in ("dispute", "reject"):
+                reported = now["reported"]
+                most = (0, 0) if action == "reject" else stream.counted
+                buyer.dispute(stream, (min(most[0], reported["input"]), min(most[1], reported["output"])))
+            else:
+                buyer.chain.close(action, order_id)
+        return self.view(order_id) | {"already": False}
+
+
+def affordable(tariff: Tariff, input_units: int, spend: int) -> int:
+    """The longest answer that costs no more than this, question included."""
+    if tariff.output_price == 0:
+        return tariff.max_output
+    return max(0, min(tariff.max_output, ((spend + 1) * 1000 - 1 - tariff.input_price * input_units) // tariff.output_price))
+
+
+# -- HTTP -------------------------------------------------------------------------------------------
+class Part(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["text"]
+    text: str
+
+
+class Said(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    role: Literal["system", "developer", "user", "assistant"]
+    content: str | list[Part]
+
+
+class Ours(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    max_spend: int | None = Field(None, ge=1, description="base units of mUSD for this request")
+    max_output_chars: int | None = Field(None, ge=1)
+    listing: str | None = Field(None, max_length=200)
+    billing: Literal["auto", "metered", "fixed"] = "auto"
+
+
+class Chat(BaseModel):
+    """Fields that would be ignored are refused instead, so that nobody pays for something else than was asked for."""
+
+    model_config = ConfigDict(extra="forbid")
+    model: str = Field(max_length=200)
+    messages: list[Said] = Field(min_length=1, max_length=200)
+    stream: bool = False
+    max_tokens: int | None = Field(None, ge=1)
+    temperature: float = Field(0, ge=0, le=2)
+    seed: int = Field(0, ge=0, lt=2**53)
+    n: Literal[1] = 1
+    user: str | None = None
+    peercompute: Ours = Ours()
+
+    def prompt(self) -> str:
+        said = [(m.role, m.content if isinstance(m.content, str) else "".join(p.text for p in m.content)) for m in self.messages]
+        return said[0][1] if len(said) == 1 and said[0][0] == "user" else "\n\n".join(f"{role}: {text}" for role, text in said)
+
+
+def api_app(requests: Requests, key: str, port: int, most: int) -> FastAPI:
+    """`most`: base units one request may cost if it names no lower limit."""
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    def fail(code: str, message: str, status: int) -> JSONResponse:
+        return JSONResponse({"error": {"message": message, "type": "peercompute_error", "code": code}}, status)
+
+    def authorize(authorization: str = Header(""), host: str = Header("")):
+        if host not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            raise Problem("wrong_address", "请使用终端显示的地址。", 403)
+        if not hmac.compare_digest(authorization.encode(), f"Bearer {key}".encode()):
+            raise Problem("no_key", "密钥不正确。", 401)
+
+    def trouble(_, error: Exception):
+        said = explain(error)
+        return fail(said.code, said.message, said.status)
+
+    for kind in (Problem, BuyerError, ProtocolError, ChainError, LockedError, *UNREACHABLE):
+        app.add_exception_handler(kind, trouble)
+
+    @app.exception_handler(RequestValidationError)
+    def invalid(_, error):  # never echoes the input
+        names = sorted({".".join(str(p) for p in e["loc"][1:3]) for e in error.errors()})[:5]
+        return fail("invalid", "不支持或格式不对的字段：" + label("、".join(names)), 400)
+
+    def about(job: Job) -> dict:
+        said = {"order": job.order, "billing": job.kind, "usage_counted_by": "both sides, in characters" if job.kind == "metered" else "seller"}
+        if job.kind == "metered" and job.stream:
+            view = requests.view(job.order)
+            said |= {k: view[k] for k in ("state", "counted", "reported", "count_differs", "cost", "cap", "fee", "first_ms", "chars_per_s",
+                                          "reconnects", "finish", "simulated")}
+        return said
+
+    def finish(job: Job) -> str:
+        limit = job.stream and job.stream.end and FINISH[job.stream.end.receipt.finish] == "limit"
+        return "length" if limit else "stop"
+
+    @app.post("/v1/chat/completions", dependencies=[Depends(authorize)])
+    async def chat(wanted: Chat, idempotency_key: Annotated[str | None, Header(max_length=200)] = None):
+        if not idempotency_key:
+            raise Problem("no_idempotency_key", "请带上 Idempotency-Key 请求头：同一个键不会重复下单。", 400)
+        ours = wanted.peercompute
+        if (ours.max_spend or most) > most:
+            raise Problem("over_budget", "超过启动时设定的单次上限。没有付款。", 402)
+        wish = Wish(wanted.prompt(), wanted.model, ours.max_spend or most, ours.max_spend is not None, ours.max_output_chars, wanted.max_tokens,
+                    round(wanted.temperature * 1000), wanted.seed, ours.listing, ours.billing)
+        if not wish.prompt:
+            raise Problem("invalid", "问题是空的。", 400)
+        job = await asyncio.to_thread(requests.begin, idempotency_key, wish)
+        named, at = "chatcmpl-" + job.key[:24], int(time.time())
+
+        if not wanted.stream:
+            while not job.over:
+                await asyncio.sleep(0.05)
+            if job.trouble:
+                return fail(job.trouble.code, job.trouble.message, job.trouble.status)
+            return JSONResponse({
+                "id": named, "object": "chat.completion", "created": at, "model": wanted.model,
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": job.text}, "finish_reason": finish(job)}],
+                **({"usage": job.usage} if job.usage else {}), "peercompute": await asyncio.to_thread(about, job)})
+        while not (job.text or job.over):  # so that a refusal before the first word is an ordinary one
+            await asyncio.sleep(0.03)
+        if job.trouble and not job.text:
+            return fail(job.trouble.code, job.trouble.message, job.trouble.status)
+
+        def event(delta: dict, reason: str | None = None, **more) -> str:
+            return "data: " + json.dumps({"id": named, "object": "chat.completion.chunk", "created": at, "model": wanted.model, "choices": [
+                {"index": 0, "delta": delta, "finish_reason": reason}], **more}) + "\n\n"
+
+        async def events():
+            sent, heard = 0, time.monotonic()
+            yield event({"role": "assistant", "content": ""})
+            while True:
+                over, text = job.over, job.text  # in this order: nothing is added once it is over
+                if len(text) > sent:
+                    yield event({"content": text[sent:]})
+                    sent, heard = len(text), time.monotonic()
+                if over:
+                    break
+                if time.monotonic() - heard > 10:
+                    yield ": waiting\n\n"
+                    heard = time.monotonic()
+                await asyncio.sleep(0.03)
+            if job.trouble:
+                yield "data: " + json.dumps({"error": {"message": job.trouble.message, "type": "peercompute_error", "code": job.trouble.code}}) + "\n\n"
+                return
+            yield event({}, finish(job), **({"usage": job.usage} if job.usage else {}), peercompute=await asyncio.to_thread(about, job))
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(events(), media_type="text/event-stream", headers={"cache-control": "no-store"})
+
+    @app.get("/v1/models", dependencies=[Depends(authorize)])
+    def models():
+        names = sorted({e.listing.terms.model for e in trading.read_board(requests.chain)[0] if e.state == "active"})
+        return {"object": "list", "data": [{"id": n, "object": "model", "owned_by": "peercompute"} for n in ["auto", *names]]}
+
+    @app.get("/v1/usage", dependencies=[Depends(authorize)])
+    def usage():
+        return requests.used() | {"max_per_request": str(most)}
+
+    @app.get("/v1/orders", dependencies=[Depends(authorize)])
+    def orders():
+        return requests.streams()
+
+    @app.post("/v1/orders/{order}/{action}", dependencies=[Depends(authorize)])
+    def act(order: Annotated[str, Field(pattern=r"^0x[0-9a-f]{64}$")], action: Literal["stop", "fetch", "confirm", "dispute", "reject", "refund"]):
+        return requests.act(order, action)
+
+    return app

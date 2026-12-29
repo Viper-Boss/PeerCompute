@@ -49,6 +49,7 @@ jobs:
           MARKET_REPORT: market-report.json
           CERTIFIED_REPORT: certified-report.json
           HALL_REPORT: hall-report.json
+          STREAMING_REPORT: streaming-report.json
       - name: Report of the two-node acceptance run
         if: always()
         shell: bash
@@ -65,6 +66,10 @@ jobs:
         if: always()
         shell: bash
         run: cat hall-report.json
+      - name: Report of the acceptance run of answers paid by use
+        if: always()
+        shell: bash
+        run: cat streaming-report.json
       - name: Comparison page and load report, offline
         run: |
           node tests/test_comparison_ui.cjs

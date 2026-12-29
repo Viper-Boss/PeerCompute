@@ -72,6 +72,18 @@ Simulated spot checks of model behaviour, with their error rates (they prove no 
 uv run python scripts/dispute_nodes.py
 ```
 
+Capacity shared by several machines in two simulated network segments, never sold twice / 两个模拟网段里的跨机容量，断网时不超卖: **[分布式发现与跨机容量（中文）](docs/discovery.zh-CN.md)**
+
+```bash
+uv run python scripts/segments_demo.py
+```
+
+Trial: answers read while they are written, paid by use up to an agreed limit, and one local API for programs / 试验功能：流式响应、按量计费（有最高支出）和本机统一 API: **[流式与按量计费（中文）](docs/streaming.zh-CN.md)**
+
+```bash
+uv run python scripts/streaming_nodes.py
+```
+
 Real models, two computers and all commands / 真实模型、两台电脑及全部命令: **[使用指南（中文）](docs/guide.zh-CN.md)** · [测试报告](docs/test-report-v0.1.1.zh-CN.md)
 
 ### Known limits / 已知局限

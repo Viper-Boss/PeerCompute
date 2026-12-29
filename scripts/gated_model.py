@@ -19,13 +19,15 @@ class GatedModel:
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
-                self.rfile.read(int(self.headers["content-length"]))
+                asked = json.loads(self.rfile.read(int(self.headers["content-length"])))
                 with count:
                     outer.calls += 1
                     outer.active += 1
                     outer.peak = max(outer.peak, outer.active)
                 outer.entered.set()
                 outer.arrived.release()
+                if asked.get("stream"):
+                    return self.in_pieces()
                 outer._release.wait()
                 with count:
                     outer.active -= 1
@@ -36,6 +38,23 @@ class GatedModel:
                     self.wfile.write(reply)
                 except OSError:
                     pass  # the provider was killed meanwhile
+
+            def in_pieces(self):
+                """The first half at once, the rest when released, as a server that streams would send it."""
+                half = len(answer) // 2
+                try:
+                    self.send_response(200)
+                    self.send_header("content-type", "text/event-stream")
+                    self.end_headers()
+                    for piece in (answer[:half], answer[half:]):
+                        self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {"content": piece}}]}).encode() + b"\n\n")
+                        self.wfile.flush()
+                        outer._release.wait()
+                    self.wfile.write(b"data: [DONE]\n\n")
+                except OSError:
+                    pass
+                with count:
+                    outer.active -= 1
 
             def log_message(self, *_):
                 pass

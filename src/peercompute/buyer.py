@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from .backends import is_loopback
 from .chain import UNREACHABLE, Chain, ChainError, Order
+from .fleet import SeatProof, check_proof
 from .local import file_lock, read_private, write_private
 from .protocol import (
     CHAIN_ID,
@@ -339,6 +340,17 @@ class BuyerService:
             raise BuyerError("the reservation is over or about to end; get a new quote" if left < RESERVATION_MARGIN
                              else "the reservation lasts too long; are both clocks right?")
         return got
+
+    def check_seat(self, url: str, offer: Offer) -> SeatProof:
+        """For sellers with several machines: most of them signed that one seat is kept for this very order."""
+        order_id = digest(offer.quote, self.escrow)
+        raw = self._call("POST", f"{check_url(url)}/v0/seat", self._fetch(order_id))
+        try:
+            proof = SeatProof.model_validate(raw)
+        except ValidationError as error:
+            raise ProtocolError("malformed promise of a seat") from error
+        check_proof(proof, self.escrow, order_id, offer.quote.seller, offer.quote.expiresAt + offer.quote.deliveryWindow)
+        return proof
 
     def release(self, url: str, order_id: str) -> None:
         """Give a reserved slot back. It would end by itself soon, too."""

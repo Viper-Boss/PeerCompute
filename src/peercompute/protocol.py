@@ -18,6 +18,11 @@ NOT_PROOF = (
 )
 
 
+PRICED_UNITS = 1000
+# What both sides count when an answer is paid by use. Tokens are not used: only the seller could count them.
+UNIT = "0x" + keccak(text="PeerCompute unit 1: Unicode code points of the prompt and of the answer").hex()
+
+
 class ProtocolError(ValueError):
     """A message is malformed, badly signed, or does not match what was agreed."""
 
@@ -282,6 +287,172 @@ class Delivery(Message):
     deliver_tx: Bytes32 | None = None
 
 
+# -- one pool of seats behind several machines, see fleet.py ------------------------------------------
+class SeatClaim(Message):
+    """Signed by a machine of a fleet that wants one seat for one order, until then."""
+
+    fleet: Bytes32  # digest of the membership, so that votes under different memberships never add up
+    seat: UInt
+    orderId: Bytes32
+    gateway: Address
+    until: UInt
+    nonce: Bytes32
+
+
+class SeatVote(Message):
+    """Signed by a machine that promises to let nobody else have this seat until the claim ends."""
+
+    claim: Bytes32
+    voter: Address
+
+
+class Beacon(Message):
+    """Signed by the seller: how full a pool is right now, for passing on from peer to peer. Valid for a short time."""
+
+    seller: Address
+    gateway: Address
+    listing: Bytes32  # digest of the listing it is about
+    fleet: Bytes32
+    sequence: UInt  # counts up for each gateway and listing
+    withdrawn: UInt = Field(le=1)
+    seats: UInt
+    free: UInt
+    confirmed: UInt = Field(le=1)  # whether most machines of the fleet could be asked
+    freeWithin: UInt  # seconds until a seat is free at the latest; UNKNOWN if nobody can say
+    issuedAt: UInt
+    expiresAt: UInt
+
+
+# -- streaming and pay by use, see streaming.py --------------------------------------------------------
+class MeteredQuote(Message):
+    """Like `Quote`, but with prices for 1000 units and limits instead of one amount."""
+
+    buyer: Address
+    seller: Address
+    token: Address
+    unit: Bytes32
+    inputPrice: UInt
+    outputPrice: UInt
+    maxInput: UInt
+    maxOutput: UInt
+    termsHash: Bytes32
+    expiresAt: UInt
+    deliveryWindow: UInt
+    reviewWindow: UInt
+    nonce: Bytes32
+
+
+class MeteredOffer(Message):
+    """The signed terms of an answer that is paid by use."""
+
+    protocol: Literal["peercompute-metered/1"] = "peercompute-metered/1"
+    chain_id: int
+    escrow: Address
+    quote: MeteredQuote
+    terms: Terms
+    binding: Binding | None = None
+    signature: Signature
+
+    def terms_hash(self) -> str:
+        return Offer.model_construct(terms=self.terms, binding=self.binding).terms_hash()
+
+    @property
+    def cap(self) -> int:
+        return charge(self.quote, self.quote.maxInput, self.quote.maxOutput)
+
+
+class QuoteRequest(Message):
+    """Signed by a buyer who wants a quote together with a slot. It names sizes only, not the question."""
+
+    buyer: Address
+    maxInput: UInt
+    maxOutput: UInt
+    issuedAt: UInt
+    nonce: Bytes32
+
+
+class SignedQuoteRequest(Message):
+    request: QuoteRequest
+    signature: Signature
+
+
+class StreamRequest(Message):
+    orderId: Bytes32
+    promptDigest: Bytes32
+    temperatureMilli: Annotated[int, Field(ge=0, le=2000, strict=True)]
+    seed: UInt
+
+
+class SignedStream(Message):
+    request: StreamRequest
+    prompt: str
+    prompt_salt: Bytes32
+    signature: Signature
+
+
+class StreamRead(Message):
+    """The buyer reads an answer from this character on, as often as necessary. Reading runs nothing."""
+
+    orderId: Bytes32
+    offset: UInt
+    issuedAt: UInt
+
+
+class SignedRead(Message):
+    request: StreamRead
+    signature: Signature
+
+
+class StreamStop(Message):
+    orderId: Bytes32
+    issuedAt: UInt
+
+
+class SignedStop(Message):
+    request: StreamStop
+    signature: Signature
+
+
+class UsageReceipt(Message):
+    orderId: Bytes32
+    requestDigest: Bytes32
+    termsHash: Bytes32
+    outputDigest: Bytes32
+    inputUnits: UInt
+    outputUnits: UInt
+    finish: UInt = Field(le=2)  # an index of FINISH
+    completedAt: UInt
+
+
+FINISH = ("complete", "limit", "stopped")
+
+
+class StreamEnd(Message):
+    """After the last character: what the seller signs for, once it is on the chain."""
+
+    receipt: UsageReceipt
+    output_salt: Bytes32
+    signature: Signature
+    deliver_tx: Bytes32 | None = None
+
+
+def units(text: str) -> int:
+    """Unicode code points. In JavaScript: `[...text].length`."""
+    return len(text)
+
+
+def charge(quote: MeteredQuote, input_units: int, output_units: int) -> int:
+    """As the contract computes it: rounded down once, for both parts together."""
+    return (quote.inputPrice * input_units + quote.outputPrice * output_units) // PRICED_UNITS
+
+
+def split_use(quote: MeteredQuote, reported: tuple[int, int], counted: tuple[int, int]) -> tuple[int, int]:
+    """(back to the buyer, for the seller before the fee) if the buyer counted less than the seller reported."""
+    whole, common = charge(quote, *reported), charge(quote, *counted)
+    gross = common + (whole - common) // 2
+    return charge(quote, quote.maxInput, quote.maxOutput) - gross, gross
+
+
 _TYPES: dict[type[Message], list[tuple[str, str]]] = {
     Quote: [
         ("buyer", "address"),
@@ -350,6 +521,53 @@ _TYPES: dict[type[Message], list[tuple[str, str]]] = {
     ],
     PriceAnswer: [("bid", "bytes32"), ("accepted", "uint64"), ("amount", "uint256"), ("orderId", "bytes32")],
     ResultFetch: [("orderId", "bytes32"), ("issuedAt", "uint64")],
+    SeatClaim: [("fleet", "bytes32"), ("seat", "uint64"), ("orderId", "bytes32"), ("gateway", "address"), ("until", "uint64"),
+                ("nonce", "bytes32")],
+    SeatVote: [("claim", "bytes32"), ("voter", "address")],
+    Beacon: [
+        ("seller", "address"),
+        ("gateway", "address"),
+        ("listing", "bytes32"),
+        ("fleet", "bytes32"),
+        ("sequence", "uint64"),
+        ("withdrawn", "uint64"),
+        ("seats", "uint64"),
+        ("free", "uint64"),
+        ("confirmed", "uint64"),
+        ("freeWithin", "uint64"),
+        ("issuedAt", "uint64"),
+        ("expiresAt", "uint64"),
+    ],
+    MeteredQuote: [
+        ("buyer", "address"),
+        ("seller", "address"),
+        ("token", "address"),
+        ("unit", "bytes32"),
+        ("inputPrice", "uint64"),
+        ("outputPrice", "uint64"),
+        ("maxInput", "uint64"),
+        ("maxOutput", "uint64"),
+        ("termsHash", "bytes32"),
+        ("expiresAt", "uint64"),
+        ("deliveryWindow", "uint64"),
+        ("reviewWindow", "uint64"),
+        ("nonce", "bytes32"),
+    ],
+    QuoteRequest: [("buyer", "address"), ("maxInput", "uint64"), ("maxOutput", "uint64"), ("issuedAt", "uint64"),
+                   ("nonce", "bytes32")],
+    StreamRequest: [("orderId", "bytes32"), ("promptDigest", "bytes32"), ("temperatureMilli", "uint64"), ("seed", "uint64")],
+    StreamRead: [("orderId", "bytes32"), ("offset", "uint64"), ("issuedAt", "uint64")],
+    StreamStop: [("orderId", "bytes32"), ("issuedAt", "uint64")],
+    UsageReceipt: [
+        ("orderId", "bytes32"),
+        ("requestDigest", "bytes32"),
+        ("termsHash", "bytes32"),
+        ("outputDigest", "bytes32"),
+        ("inputUnits", "uint64"),
+        ("outputUnits", "uint64"),
+        ("finish", "uint64"),
+        ("completedAt", "uint64"),
+    ],
     SlotRequest: [("orderId", "bytes32"), ("release", "uint64"), ("issuedAt", "uint64")],
     Reservation: [
         ("orderId", "bytes32"),

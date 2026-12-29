@@ -35,6 +35,18 @@ vram_gb = 24
 engine = "simulated"
 pool_concurrency = 2
 """
+BY_USE = {"alice": """
+[metered]
+input_price = 100000  # 每千字符，1000000 = 1 mUSD
+output_price = 400000
+max_output_chars = 2000
+
+[fleet]
+simulated = true  # 三台机器都在这一个程序里，没有真实网络
+seats = 2
+machines = 3
+here = 1  # 点“模拟断网”后，这一侧只剩一台，不到半数
+"""}
 STRANGE = "<img src=x onerror=document.title='broken'><b>模型</b>" + "长" * 60
 CONFIG = """[server]
 public_port = {public}
@@ -133,7 +145,7 @@ def main() -> int:
                 ports[node] = public, admin = free_port(), free_port()
                 (root / node / "provider.toml").write_text(CONFIG.format(
                     public=public, admin=admin, price=price, model=json.dumps(model, ensure_ascii=False))
-                    + (NODE.format(name=node) if node in MEASURED else ""), encoding="utf-8")
+                    + (NODE.format(name=node) if node in MEASURED else "") + BY_USE.get(node, ""), encoding="utf-8")
                 if node in MEASURED:
                     run(node, "market", "register", "provider.toml")
                 process, _ = start(node, "provider", "run", "provider.toml", "--market")

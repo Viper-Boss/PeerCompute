@@ -5,6 +5,7 @@ import time
 import unicodedata
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
 from importlib.resources import files
 from math import isfinite
 
@@ -20,6 +21,7 @@ from .insights import (
     snapshot,
     volume_bucket,
 )
+from .metered import Tariff
 
 
 def workload(info, now, capacity):
@@ -86,6 +88,22 @@ def workload(info, now, capacity):
     return result
 
 
+def seats(info, now):
+    """What a seller with several machines says about the seats they share, or {}. Checked for shape only."""
+    data = info.get("fleet")
+    if not isinstance(data, dict):
+        return {}
+    whole = lambda name, most: type(data.get(name)) is int and 0 <= data[name] <= most  # noqa: E731
+    if not (whole("seats", 64) and whole("machines", 15) and whole("needed", 15) and whole("answering", data["machines"])
+            and type(data.get("confirmed")) is bool and whole("as_of", now + 5)):
+        return {}
+    sure = data["confirmed"] and whole("free", data["seats"]) and now - data["as_of"] <= 15
+    return {"seats": data["seats"], "machines": data["machines"], "needed": data["needed"], "answering": data["answering"],
+            "confirmed": sure, "free": data["free"] if sure else None, "simulated": data.get("simulated") is True,
+            "free_within_s": data["free_within_s"] if sure and whole("free_within_s", 2**31) else None,
+            "as_of": data["as_of"], "age_s": max(0, now - data["as_of"])}
+
+
 def schedule(info, now):
     """For somebody about to buy: what is known about the start and the end of an order, and how it is known."""
     raw = info.get("load") if isinstance(info.get("load"), dict) else {}
@@ -108,6 +126,7 @@ def schedule(info, now):
             **{k: load.get(k) for k in ("wait_seconds_p50", "backend_seconds_p50", "end_to_end_seconds_p50",
                                         "request_output_tokens_per_s_p50", "samples_at_least", "sampled_until")},
         } if "samples_at_least" in load else None,
+        "machines": seats(info, now) or None,
         "ttft_ms": None,
         "reported_at": load.get("reported_at"),
     }
@@ -310,7 +329,7 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, eviden
         probed = [("unchecked", {}, None) for _ in candidates]
     clock = int(time.time())
     rows = []
-    signals = {}
+    signals, by_use = {}, chain.deployment.metered_market
     for e, (state, info, observed) in zip(candidates, probed, strict=True):
         data = workload(info, clock, e.listing.capacity)
         if state == "available" and (
@@ -343,6 +362,10 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, eviden
             signals[e.seller] = [k for k in ("concentrated", "reciprocal") if signal[k] is True]
         rows[-1].update(expires_at=e.expires_at, observed_at=observed, signals=signals[e.seller],
                         stable=e.stable, scope="node" if e.node else "seller")
+        if shared := seats(info, clock):
+            rows[-1]["fleet"] = shared
+        if by_use and (tariff := Tariff.of(info, by_use)):
+            rows[-1]["metered"] = {k: str(v) if k.endswith("price") else v for k, v in asdict(tariff).items() if k != "escrow"}
         rows[-1]["pricing"] = market.price_view(e)
         rows[-1]["evidence"] = capacity.view(e.node, rows[-1]["raw"])
         if capacity.flagged[e.seller] - set(capacity.lately.get(e.node, ())):

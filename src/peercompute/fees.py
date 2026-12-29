@@ -16,6 +16,7 @@ from .chain import ChainError, MarketChain
 from .protocol import STATES, fee_on
 
 KEEP_MARKS = 500
+CHARGED = ("market", "metered")
 
 
 @dataclass(frozen=True)
@@ -49,16 +50,17 @@ class FeeIndex:
     def _hash(self, number: int) -> str:
         return "0x" + bytes(self.chain.w3.eth.get_block(number)["hash"]).hex()
 
-    def _direct(self):
-        """The contract without a fee, with the same events."""
-        return self.chain.w3.eth.contract(self.chain.base_escrow, abi=self.chain.escrow.abi)
+    def _contracts(self) -> list[tuple[str, object, str]]:
+        """All with the same events: address, contract, and how it is used. Without a fee: "direct" and "direct metered"."""
+        abi, names = self.chain.escrow.abi, self.chain.deployment
+        found = [(c.deployment.escrow, "market") for c in self.chain.markets()] + [(self.chain.base_escrow, "direct")]
+        found += [(a, way) for a, way in ((names.metered_market, "metered"), (names.metered, "direct metered")) if a]
+        return [(a, self.chain.w3.eth.contract(a, abi=abi), way) for a, way in found]
 
     def _read(self, first: int, last: int) -> list[Event]:
         found, span = [], {"from_block": first, "to_block": last}
-        contracts = [(c.deployment.escrow, c.escrow, True) for c in self.chain.markets()]
-        contracts.append((self.chain.base_escrow, self._direct(), False))
-        for address, contract, charged in contracts:
-            names = ("Funded", "Delivered", "Closed", *(("FeePaid",) if charged else ()))
+        for address, contract, way in self._contracts():
+            names = ("Funded", "Delivered", "Closed", *(("FeePaid",) if way in CHARGED else ()))
             for name in names:
                 found += [(address, log) for log in contract.events[name].get_logs(**span)]
         token, box = self.chain.token.events.Transfer, self.chain.maintenance
@@ -94,7 +96,7 @@ class FeeIndex:
                 try:
                     head = self._sync()
                     held = self.chain.balance(self.chain.maintenance)
-                    contracts = {c.deployment.escrow: self.chain.balance(c.deployment.escrow) for c in self.chain.markets()}
+                    contracts = {a: self.chain.balance(a) for a, _, way in self._contracts() if way in CHARGED}
                     at = self.chain.w3.eth.get_block(head)["timestamp"]
                     if self.chain.height() == head and self._hash(head) == self._marks[-1][1]:
                         break
@@ -138,14 +140,15 @@ class FeeIndex:
                 if transfer and e.args["fee"]:
                     used.add(transfer.key)
                     order["paid"] += e.args["fee"]
-        direct = self.chain.base_escrow
+        ways = {a: way for a, _, way in self._contracts()}
         rows, wrong, count = [], [], {}
         locked = estimate = if_rejected = direct_volume = 0
         for (contract, order_id), order in orders.items():
-            amount, charged = order["amount"], contract != direct
+            amount, way = order["amount"], ways[contract]
+            charged, by_use = way in CHARGED, "metered" in way
             count[order["state"]] = count.get(order["state"], 0) + 1
             rate = bps if charged else 0
-            row = {"order": order_id, "way": "market" if charged else "direct", "state": order["state"],
+            row = {"order": order_id, "way": way, "state": order["state"],
                    "amount": str(amount), "block": order["block"], "tx": order["tx"], "locked": None, "estimate": None,
                    "booked": None}
             if order["state"] in ("Funded", "Delivered"):
@@ -156,7 +159,9 @@ class FeeIndex:
                     estimate += fee_on(amount, rate)
                     if_rejected += fee_on(amount // 2, rate)
             else:
-                gross = {"Settled": amount, "Rejected": amount // 2, "Refunded": 0}[order["state"]]
+                # Paid by use: whatever does not go back, which the contract works out from both counts.
+                gross = 0 if order["state"] == "Refunded" else amount - order["back"] if by_use else {
+                    "Settled": amount, "Rejected": amount // 2}[order["state"]]
                 fee = fee_on(gross, rate)
                 good = (order["paid"] == order["fee"] == fee and order["net"] == gross - fee
                         and order["back"] + gross == amount
@@ -177,7 +182,7 @@ class FeeIndex:
             "maintenance_address": box, "fee_percent": "1",
             "booked": str(booked), "estimate_if_settled": str(estimate), "estimate_if_rejected": str(if_rejected),
             "locked": str(locked), "orders": count, "rows": rows[:limit], "rows_total": len(rows),
-            "direct": {"orders": sum(c == direct for c, _ in orders), "volume": str(direct_volume), "fee": "0"},
+            "direct": {"orders": sum(ways[c] not in CHARGED for c, _ in orders), "volume": str(direct_volume), "fee": "0"},
             "other_income": {"total": str(inflow), "entries": [_moved(e) for e in others[::-1][:limit]]},
             "spending": {"total": str(outflow), "entries": [
                 {**_moved(e), "purpose": None, "purpose_status": "unverified"} for e in spent[::-1][:limit]]},

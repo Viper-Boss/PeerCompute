@@ -1,6 +1,9 @@
 """Inference backends. This project never runs a model itself; it calls one that is already serving."""
 
 import ipaddress
+import json
+import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Protocol
 from urllib.parse import urlsplit
@@ -22,6 +25,8 @@ class Generation:
 class Backend(Protocol):
     def generate(self, prompt: str, max_tokens: int, temperature: float, seed: int) -> Generation: ...
 
+    def stream(self, prompt: str, max_tokens: int, temperature: float, seed: int) -> Iterator[str]: ...
+
 
 def is_loopback(host: str | None) -> bool:
     if host == "localhost":
@@ -39,6 +44,14 @@ class SimulatedBackend:
         words = f"[SIMULATED, no model ran] received {len(prompt)} characters, seed {seed}".split()
         words = words[:max_tokens]
         return Generation(" ".join(words), len(prompt.split()), len(words))
+
+    pause, sentences = 0.15, 40  # to have something to look at
+
+    def stream(self, prompt: str, max_tokens: int, temperature: float, seed: int) -> Iterator[str]:
+        yield f"[SIMULATED, no model ran] 收到 {len(prompt)} 个字符，种子 {seed}。"
+        for number in range(1, self.sentences + 1):
+            time.sleep(self.pause)
+            yield f"这是第 {number} 句模拟文字。"
 
 
 class OpenAIBackend:
@@ -73,3 +86,23 @@ class OpenAIBackend:
         if not isinstance(output, str) or not output.strip():
             raise BackendError("model server returned no text")
         return result
+
+    def stream(self, prompt: str, max_tokens: int, temperature: float, seed: int) -> Iterator[str]:
+        body = {"model": self.model, "messages": [{"role": "user", "content": prompt}], "max_tokens": max_tokens,
+                "temperature": temperature, "seed": seed, "stream": True}
+        try:
+            with self.client.stream("POST", self.url, json=body) as response:
+                response.raise_for_status()
+                for line in response.iter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    if (said := line[5:].strip()) == "[DONE]":
+                        return
+                    choices = json.loads(said)["choices"]
+                    if choices and (piece := choices[0]["delta"].get("content")):
+                        if not isinstance(piece, str):
+                            raise TypeError
+                        yield piece
+        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
+            raise BackendError(f"model server failed: {type(error).__name__}") from None
+        raise BackendError("model server stopped before the end")

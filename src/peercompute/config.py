@@ -109,6 +109,30 @@ class NodeConfig(Strict):
     pool_folder: Path | None = Field(None, description="the same private folder for all of them; not published")
 
 
+class FleetConfig(Strict):
+    """One pool of seats behind several machines, see `fleet`. SIMULATED: all of them are inside this program."""
+
+    simulated: Literal[True]
+    seats: int = Field(1, ge=1, le=64, description="for all machines together")
+    machines: int = Field(3, ge=1, le=15)
+    here: int = Field(2, ge=1, le=15, description="machines that this one still reaches after a simulated cut")
+
+    @model_validator(mode="after")
+    def _fits(self):
+        if self.here > self.machines:
+            raise ValueError("`here` must not exceed `machines`")
+        return self
+
+
+class MeteredConfig(Strict):
+    """Streaming answers paid by use, next to the fixed price, see `streaming`. The unit is one Unicode character."""
+
+    input_price: int = Field(ge=0, lt=2**64, description="base units of mUSD per 1000 characters of the question")
+    output_price: int = Field(gt=0, lt=2**64, description="the same for the answer")
+    max_output_chars: int = Field(4000, ge=1, le=1_000_000)
+    quote_ttl: int = Field(60, ge=20, le=300, description="the slot is kept for so long, too")
+
+
 class ProviderConfig(Strict):
     server: ServerConfig = ServerConfig()
     offer: OfferConfig
@@ -117,6 +141,8 @@ class ProviderConfig(Strict):
     node: NodeConfig | None = None
     pricing: PricingConfig | None = None
     idle: IdleConfig | None = None
+    fleet: FleetConfig | None = None
+    metered: MeteredConfig | None = None
 
     @model_validator(mode="after")
     def _one_price(self):

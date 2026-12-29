@@ -34,6 +34,7 @@ class MarketRun(Run):
     buyers = ("buyer",)
     readers = ("buyer", "bob")  # who read the books independently in the end
     price, fees_of_others = PRICE, 0
+    more = {}  # further sections of the configuration of a seller
 
     def set_up(self) -> None:
         operator = self.nodes["operator"]
@@ -56,7 +57,7 @@ class MarketRun(Run):
         self.ports, self.programs = {n: (free_port(), free_port()) for n in SELLERS}, {}
         for name in SELLERS:
             public, admin = self.ports[name]
-            config = CONFIG.format(public=public, admin=admin, price=PRICE, model=self.model.url)
+            config = CONFIG.format(public=public, admin=admin, price=PRICE, model=self.model.url) + self.more.get(name, "")
             (self.nodes[name] / "provider.toml").write_text(config, encoding="utf-8")
             self.start_program(name)
         for name in SELLERS:

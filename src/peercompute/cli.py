@@ -3,6 +3,7 @@
 import json
 import logging
 import re
+import secrets
 import sys
 import threading
 import time
@@ -20,6 +21,7 @@ from . import comparison, devchain, disputes, failover, idle, metering, negotiat
 from . import review as reviewing
 from . import market as trading
 from .advice import advise, as_text, deadline_view, deadlines, moment, passed
+from .api import Requests, api_app
 from .buyer import (
     BuyerError,
     BuyerService,
@@ -35,12 +37,13 @@ from .chain import UNREACHABLE, Chain, ChainError, Deployment, MarketChain, Orde
 from .config import ProviderConfig, sha256_file
 from .console import Console, console_app
 from .fees import FeeIndex
+from .fleet import SimulatedFleet
 from .hall import Hall, hall_app
-from .local import LockedError, existing_address, load_or_create_key, load_or_create_token, write_private
+from .local import LockedError, existing_address, load_or_create_key, load_or_create_token, read_private, write_private
 from .owner import Owner
 from .procs import interrupt_on_termination
 from .protocol import NOT_PROOF, Objection, ProtocolError, new_salt, salted_digest, sign
-from .provider import ProviderService, admin_app, public_app
+from .provider import BodyLimit, ProviderService, admin_app, public_app
 from .store import Store
 from .tape import Tape
 
@@ -154,7 +157,12 @@ def provider_run(
     chain = Chain(rpc, Deployment.load(deployment), load_or_create_key(home))
     if through_market:
         chain = chain.node_market() if settings.node else chain.market()
-    service = ProviderService(settings, chain, settings.build_backend(), Store(home / "orders.sqlite"))
+    backend, store, machines = settings.build_backend(), Store(home / "orders.sqlite"), None
+    if rules := settings.fleet:  # after the store, whose lock keeps a second program away from these files, too
+        machines = SimulatedFleet(home / "fleet", chain.account, chain.deployment.escrow, seats=rules.seats,
+                                  machines=rules.machines, here=rules.here)
+        typer.echo("SIMULATED machines: all of them are inside this program; nothing is sent to other computers")
+    service = ProviderService(settings, chain, backend, store, machines and machines.gateway())
     token = load_or_create_token(home)
 
     def server(application, port: int) -> uvicorn.Server:
@@ -201,6 +209,11 @@ def provider_run(
         stop.set()
         for thread in threads:
             thread.join()
+        if service.streams:
+            service.streams.wait(settings.offer.inference_timeout)
+        if machines:
+            service.fleet.close()
+            machines.close()
         service.store.close()
 
 
@@ -1356,6 +1369,50 @@ def market_hall(
         _open_page(hall_app(hall), port, "买家交易大厅（仅本机）")
     finally:
         hall.close()
+
+
+@market.command("api")
+def market_api(
+    max_spend: Annotated[int, typer.Option(min=1, help="Most that one request may cost, in base units of mUSD.")],
+    budget: Annotated[int, typer.Option(min=1, help="Most that all requests of this folder may cost together, earlier ones included.")],
+    port: PagePort = 8813, verifiers: Verifiers = None, evidence: EvidenceFiles = None,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME,
+):
+    """One local address for programs: POST /v1/chat/completions, with streaming. Needs its key and an Idempotency-Key."""
+    files, chain = _evidence(evidence, verifiers), _market(rpc, deployment, home, key=True)
+    requests = Requests(chain, home, budget=budget, trust=worldid.Trust.load(verifiers) if verifiers else None, evidence=files,
+                        client=httpx.Client(timeout=30, follow_redirects=False, trust_env=False))
+    key = home / "api-key"
+    if not key.exists():
+        write_private(key, secrets.token_urlsafe(32), exclusive=True)
+    typer.echo(f"http://127.0.0.1:{port}/v1\nThe key is in {key}. It is for you only: whoever has it can spend up to the budget."
+               f"\nAt most {max_spend} for one request and {budget} for all. Nothing is confirmed by itself.\n{LIMITS}")
+    try:
+        webui.serve(BodyLimit(api_app(requests, read_private(key).strip(), port, max_spend), 1_000_000), port)
+    finally:
+        requests.close()
+
+
+@market.command("streams")
+def market_streams(
+    order: Annotated[str | None, typer.Argument(help="Only this order.")] = None,
+    do: Annotated[str | None, typer.Option("--do", help="stop, confirm, dispute (by the count of this computer), reject or refund.")] = None,
+    show_text: Annotated[bool, typer.Option("--show", help="Also print the answer.")] = False,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME,
+):
+    """Your orders paid by use: both counts, the speed, and what they cost. Decides about one with --do."""
+    requests = Requests(_market(rpc, deployment, home, key=True), home, client=httpx.Client(timeout=30, follow_redirects=False, trust_env=False))
+    try:
+        if do and (order is None or do not in ("stop", "confirm", "dispute", "reject", "refund")):
+            raise BuyerError("name one order and one of: stop, confirm, dispute, reject, refund")
+        view = requests.act(order, do) if do else requests.view(order) if order else requests.streams()
+        if order and show_text:
+            view["text"] = requests.text(order)["text"]
+        typer.echo(_plain_json(view))
+    except webui.Problem as error:
+        raise BuyerError(error.message) from None
+    finally:
+        requests.close()
 
 
 @market.command("fees")

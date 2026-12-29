@@ -15,7 +15,7 @@ from .webui import REFUSALS, Problem, new_app
 POSTS = {
     "pause": "/pause", "resume": "/resume", "price": "/owner/price", "idle": "/owner/idle",
     "idle-allow": "/owner/idle/allow", "idle-revoke": "/owner/idle/revoke", "publish": "/owner/publish",
-    "withdraw": "/owner/withdraw", "appeal": "/owner/appeal",
+    "withdraw": "/owner/withdraw", "appeal": "/owner/appeal", "fleet": "/owner/fleet",
 }
 
 

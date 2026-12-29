@@ -21,6 +21,7 @@ from . import comparison, disputes, failover, negotiation, sampling, selection
 from . import review as reviewing
 from . import market as trading
 from .advice import advise
+from .api import Requests, Wish
 from .buyer import BuyerError, BuyerService, Purchase, SavedAnswer, UnusableRecord, stored_purchase
 from .chain import UNREACHABLE, ChainError, MarketChain
 from .fees import FeeIndex
@@ -70,6 +71,20 @@ class QuoteWanted(Body):
     revision: int = Field(ge=1)
     budget: Amount
     instead_of: OrderId | None = None
+
+
+class StreamWanted(Body):
+    key: str = Field(pattern=r"^[0-9a-zA-Z-]{16,64}$")  # made by the page for each question, so that two clicks are one order
+    listing: str = Field(max_length=200)
+    prompt: str = Field(min_length=1)
+    max_chars: int = Field(ge=1, lt=2**32)
+    max_spend: Amount
+    agreed: Yes
+
+
+class StreamAction(Body):
+    agreed: Yes
+    cost: str | None = Field(None, pattern=r"^[0-9]{1,30}$")
 
 
 class PayWanted(Body):
@@ -130,9 +145,11 @@ class Hall:
         self._pool = ThreadPoolExecutor(workers, thread_name_prefix="hall")
         self._look_lock, self._seen = threading.Lock(), None
         self._check_lock = threading.Lock()
+        self.streams = Requests(chain, home, client=client, trust=trust, evidence=evidence)
 
     def close(self) -> None:
         self._pool.shutdown(wait=False, cancel_futures=True)
+        self.streams.close()
 
     def _service(self, contract) -> BuyerService:
         return BuyerService(contract, self.home, client=self.client)
@@ -188,6 +205,12 @@ class Hall:
             output = purchase.delivery.output, purchase.delivery.output_salt
         done = disputes.submit(service.chain, self.home, wanted.entry, order_id, wanted.text, output=output)
         return self.dispute(order_id) | {"already": done["already"]}
+
+    def stream(self, wanted: StreamWanted) -> dict:
+        """One question, paid by use, with the limits the page showed. The same key again finds the same order."""
+        self.streams.begin(wanted.key, Wish(wanted.prompt, max_spend=int(wanted.max_spend), max_chars=wanted.max_chars,
+                                            listing=wanted.listing, billing="metered"))
+        return self.streams.progress(wanted.key)
 
     def check(self, seed: int) -> dict:
         """The simulated study of spot checks. It looks at no seller, and nothing here keeps or uses the result."""
@@ -497,7 +520,7 @@ class Hall:
 
 def hall_app(hall: Hall) -> FastAPI:
     app = new_app({"/": "hall.html", "/static/ui.css": "ui.css", "/static/ui.js": "ui.js", "/static/hall.js": "hall.js",
-                   "/static/fees.js": "fees.js", "/static/checks.js": "checks.js"})
+                   "/static/fees.js": "fees.js", "/static/checks.js": "checks.js", "/static/stream.js": "stream.js"})
 
     @app.get("/api/state")
     def state():
@@ -566,6 +589,26 @@ def hall_app(hall: Hall) -> FastAPI:
     @app.post("/api/orders/{order}/dispute")
     def enter(order: OrderId, wanted: DisputeWanted):
         return hall.enter(order, wanted)
+
+    @app.get("/api/streams")
+    def streams():
+        return hall.streams.streams()
+
+    @app.post("/api/streams")
+    def stream(wanted: StreamWanted):
+        return hall.stream(wanted)
+
+    @app.get("/api/streams/request/{key}")
+    def progress(key: str):
+        return hall.streams.progress(key)
+
+    @app.get("/api/streams/{order}/text")
+    def words(order: OrderId):
+        return hall.streams.text(order)
+
+    @app.post("/api/streams/{order}/{action}")
+    def decide(order: OrderId, action: Literal["stop", "fetch", "confirm", "dispute", "reject", "refund"], wanted: StreamAction):
+        return hall.streams.act(order, action, wanted.cost)
 
     @app.post("/api/checks")
     def check(wanted: CheckWanted):
