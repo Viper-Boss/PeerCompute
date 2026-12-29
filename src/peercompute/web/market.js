@@ -37,9 +37,15 @@ const CELLS = {
   price: r => cell(money(r.price), "／次", ["chain"], r.metered ? "千字符 入 " + money(r.metered.input_price) + " 出 " + money(r.metered.output_price) : null),
   total: (r, wish) => { const e = estimate(r, wish); return cell((e.way === "按量" ? "约 " : "") + money(e.cost), e.way, ["reckoned"], e.other); },
   free: r => { const x = facts(r); return cell(x.free == null ? null : x.free + " / " + x.seats, null, shown_(x.from)); },
-  first: r => { const x = facts(r); return cell(x.first[0], null, shown_(x.first[1])); },
-  flow: r => { const x = facts(r), [n, ...unit] = String(x.flow[0] ?? "").split(" "); return cell(x.flow[0] == null ? null : n, unit.join(" "), shown_(x.flow[1])); },
-  queue: r => { const x = facts(r); return cell(wait(x.free, x.within), null, shown_(x.from)); },
+  first: r => { const x = facts(r); return cell(x.ms == null ? null : quick(x.ms), null, shown_(x.first[1]), x.ms95 == null ? null : "P95 " + quick(x.ms95)); },
+  flow: r => {
+    const x = facts(r), [n, ...unit] = x.speed != null ? [x.speed, "字符/秒"] : String(x.flow[0] ?? "").split(" ");
+    return cell(x.flow[0] == null ? null : n, unit.join(" "), shown_(x.flow[1]), x.speed5 == null ? null : "P95 " + x.speed5);
+  },
+  queue: r => {  // a free seat does not help yet while the model is still being loaded
+    const x = facts(r), q = r.queue;
+    return q && q.start_within_s ? cell("最迟 " + secondsOf(q.start_within_s), null, shown_(["seller", ...(q.simulated ? ["simulated"] : [])]), WHY_WAIT[q.why]) : cell(wait(x.free, x.within), null, shown_(x.from));
+  },
   score: r => {
     if (r.new) return cell("暂无成交", null, ["chain"], r.risk.factor < 1 ? "计量异常，已下调至 " + r.score.toFixed(1) : "起始分 " + r.score.toFixed(1) + "，不是好评");
     return cell(r.score.toFixed(1), "/ 100", ["chain", ...(r.risk.factor < 1 && r.evidence.simulated ? ["simulated"] : [])],
@@ -54,7 +60,7 @@ const title = r => r.terms.model + "，" + r.name + " " + brief(r.seller);
 // -- order --------------------------------------------------------------------------------------------
 function sorted(list, by, wish) {
   const value = {price: r => Number(r.price), total: r => Number(estimate(r, wish).cost), free: r => facts(r).free, first: r => facts(r).ms, flow: r => facts(r).speed,
-    queue: r => { const x = facts(r); return x.free ? 0 : x.free == null ? null : x.within; }, score: r => r.new ? null : r.score}[by];
+    queue: r => { const x = facts(r); return r.queue && r.queue.start_within_s ? r.queue.start_within_s : x.free ? 0 : x.free == null ? null : x.within; }, score: r => r.new ? null : r.score}[by];
   const way = LARGE_FIRST.includes(by) !== turned ? -1 : 1, first = $("f-verified").checked;
   return [...list].sort((a, b) => {
     if (by === "rank" || first && a.verified !== b.verified) return first && a.verified !== b.verified ? (a.verified ? -1 : 1) : a.pick.rank - b.pick.rank;
@@ -201,7 +207,7 @@ function showExcluded(out, wide) {
     const [seller, name] = e.node.split("/"), failed = e.checks.filter(c => !c.ok);
     return [el("span", "said whole", name + " · " + brief(seller)), el("span", "said", e.model || "未知"),
       (failed.map(c => c.check === "available" && NOT_CONFIRMED[e.relay && e.relay.why] || whyNot(c)).join("；") || (e.price_status ? "暂无自动价：" + (NO_MARKET[e.price_status] || "行情不可用") : "暂无可确认的价格"))
-        + (e.relay && !e.relay.may_order ? lastHeard(e.relay) : "")];
+        + (e.relay && !e.relay.may_order ? lastHeard(e.relay) : "") + (e.queue && e.queue.start_within_s ? "。卖家预测" + startLine(e.queue) + "可开工，不是排位" : "")];
   }));
   el("p", "small dim", "未知的数据按未知处理，不会当成零或满足条件。", fold);
 }

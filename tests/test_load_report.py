@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from peercompute import load_report
+from peercompute.card import Slots
 from peercompute.load_report import LoadReport
 
 PROFILE = "opaque-model-version-do-not-expose"
@@ -255,8 +256,8 @@ def test_provider_publication_opt_in_and_comparison_view():
         base_escrow="direct",
     )
     provider = ProviderService(config, chain, None, store)
-    slots, clock = setup_slots()
-    provider._slots = slots
+    clock = Clock()
+    provider._slots = slots = Slots(1, clock=clock, wall=lambda: 1_800_000_000 + clock.now)
     maximum, profile = config.terms.max_output_tokens, config.terms.hash()
     for _ in range(20):
         ticket = slots.acquire(maximum, profile)

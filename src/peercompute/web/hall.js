@@ -90,18 +90,33 @@ function facts(r) {
   const within = k ? k.free_within_s : f ? f.free_within_s : l.free_within_s, from = k ? ["statement"] : ["seller"];
   if (f && f.simulated) from.push("simulated");
   const made = r.terms.backend === "simulated" ? ["simulated"] : [], pace = (mine, sold) =>
-    mine != null ? [mine, timed(m.simulated), (m.simulated ? "模拟后端，本机计时 " : "本机 ") + m.answers + " 次的中位数"] : sold != null ? [sold, ["seller", ...made], "近一天中位数，至少 " + s.samples_at_least + " 次"] : [null];
-  const each = n => n == null ? null : n + " 字符/秒", first = pace(m && m.first_ms_p50 != null ? quick(m.first_ms_p50) : null, s && s.first_ms_p50 != null ? quick(s.first_ms_p50) : null);
-  let flow = pace(m && each(m.chars_per_s_p50), s && each(s.chars_per_s_p50));
+    mine != null ? [mine, timed(m.simulated), (m.simulated ? "模拟后端，本机计时 " : "本机 ") + m.answers + " 次" + (m.answers < 20 ? "，满 20 次才有 P95" : "")]
+      : sold != null ? [sold, ["seller", ...made], "近一天，至少 " + s.samples_at_least + " 次"] : [null];
+  const first = pace(m && firstChar(m), s && firstChar(s));
+  const a = (m && m.first_ms_p50 != null ? m : s) || {}, b = (m && m.chars_per_s_p50 != null ? m : s) || {};  // the buyer's own figures before the seller's
+  let flow = pace(m && flowOf(m), s && flowOf(s));
   if (flow[0] == null && l.request_output_tokens_per_s_p50) flow = [l.request_output_tokens_per_s_p50 + " token/秒", ["seller", ...made], "上一分钟，至少 " + l.samples_at_least + " 次"];
-  return {at: k ? k.at : r.observed_at, free, seats, within, from, first, flow, ms: m && m.first_ms_p50 != null ? m.first_ms_p50 : s && s.first_ms_p50,
-    speed: m && m.chars_per_s_p50 != null ? m.chars_per_s_p50 : s && s.chars_per_s_p50};
+  return {at: k ? k.at : r.observed_at, free, seats, within, from, made, first, flow, ms: a.first_ms_p50, ms95: a.first_ms_p95, speed: b.chars_per_s_p50, speed5: b.chars_per_s_p5};
 }
 // Where a listing comes from, how old that is, and what is known.
 function knownLines(r) {
   const x = facts(r);
   return [["挂牌来源", sourceOf(r)], ["更新时间", since(x.at, 15)], ["空位", figure(x.free == null ? null : x.free + " / " + x.seats, x.from)],
-    ["排队估时", figure(wait(x.free, x.within), x.from)], ["首字延迟", figure(...x.first)], ["吞吐量", figure(...x.flow)], ...seatLines(r.fleet, true)];
+    ["排队估时", figure(wait(x.free, x.within), x.from)], ...queueLines(r.queue, x.made), ["首字延迟", figure(...x.first)], ["吞吐量", figure(...x.flow)], ...paceLine(r.pace), ...seatLines(r.fleet, true)];
+}
+function queueLines(q, made) {
+  if (!q) return [];
+  const from = ["seller", ...(q.simulated && !made.length ? ["simulated"] : made)], p = q.past;
+  return [["开工预测", figure(startLine(q), from, "不是排位，也没有替你占位")],
+    ["近一天等待", p ? figure(waitsLine(p, from.includes("simulated")), from, "至少 " + p.samples_at_least + " 次") : figure(null, [], "不足 20 次，或还没过整点")]];
+}
+// The buyer's own answers against what the seller says of the same day. A hint for this buyer, nothing more.
+function paceLine(c) {
+  if (!c || c.why === "no claim") return [];
+  const said = c.status === "slower than said" ? "异常：多个时段的吞吐量低于卖家自报" : c.status === "as said" ? "与卖家自报相符"
+    : c.why === "one slow window only" ? "证据不足：只有一个时段偏慢" : "证据不足：同一时段的样本太少";
+  const late = c.waiting ? "首字偏慢，多为排队或换模型，不算产能异常。" : "";
+  return [["产能核对", figure(said, [], late + "本机 " + c.answers + " 次，按 6 小时时段比较。原因未知，不影响评分")]];
 }
 function whyNot(c) {
   if (c.check === "model") return "模型不符：" + c.have;

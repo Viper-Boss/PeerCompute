@@ -102,14 +102,14 @@ async function main() {
     }
     const flow = value(alice, "吞吐量");
     await flow.getByText("模拟", {exact: true}).waitFor();
-    assert.match(await flow.textContent(), /^[\d.]+ 字符\/秒模拟模拟后端，本机计时 1 次的中位数$/);
+    assert.match(await flow.textContent(), /^P50 [\d.]+ 字符\/秒模拟模拟后端，本机计时 1 次，满 20 次才有 P95$/);
     assert.match(await value(alice, "首字延迟").textContent(), /毫秒模拟/);
     await quiet(page);
     await picture(alice, "relay-card-" + size);
     const seller = await open(urls.console, width), live = seller.locator("#live");
     await live.getByText("买家看到的挂牌声明").waitFor();
     await live.getByText("本机签名").waitFor();
-    assert.match(await live.textContent(), /吞吐量[\d.]+ 字符\/秒模拟/);
+    assert.match(await live.textContent(), /吞吐量P50 [\d.]+ 字符\/秒模拟/);
     await fits(seller, "console " + size);
     await picture(live, "relay-console-" + size);
     await live.getByRole("button", {name: "模拟断网"}).click();

@@ -1,6 +1,7 @@
 """The simulated passing on of listings in the buyer's hall and at the seller, up to the payment."""
 
 import json
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -472,9 +473,11 @@ def test_numbers_grow_over_a_restart_and_a_clock_set_back(fair, monkeypatch):  #
 
 
 def test_figures_of_streams_are_unknown_until_there_are_enough(fair, monkeypatch):  # noqa: F811
-    assert summary([], 5) == {"first_ms_p50": None, "chars_per_s_p50": None, "samples_at_least": 0, "sampled_until": 5}
+    assert summary([], 5) == {"first_ms_p50": None, "chars_per_s_p50": None, "first_ms_p95": None, "chars_per_s_p5": None,
+                              "samples_at_least": 0, "sampled_until": 5}
     assert summary([(100, None), (None, 7.25), (300, 9)], 5) == {
-        "first_ms_p50": 200, "chars_per_s_p50": 8.1, "samples_at_least": 1, "sampled_until": 5}
+        "first_ms_p50": 200, "chars_per_s_p50": 8.1, "first_ms_p95": None, "chars_per_s_p5": None, "samples_at_least": 1,
+        "sampled_until": 5}
     service, now = fair.alice.service, int(time.time())
     made = []
     service.by_use = [SimpleNamespace(speeds=lambda a, b: made, announce=lambda: None, status=lambda: None, name="staged")]
@@ -483,9 +486,13 @@ def test_figures_of_streams_are_unknown_until_there_are_enough(fair, monkeypatch
     assert "streaming" not in service.info() and service._own_speed()["answers"] == 19
     made.append((100, 50.0))
     said = service.info()
-    assert said["streaming"] == {"first_ms_p50": 100, "chars_per_s_p50": 50.0, "samples_at_least": 20,
+    windows = said["streaming"].pop("windows")
+    assert 4 <= len(windows) <= 5 and all(w["from"] % 21600 == 0 and w["chars_per_s_p5"] == 50 for w in windows)
+    assert said["streaming"] == {"first_ms_p50": 100, "chars_per_s_p50": 50.0, "first_ms_p95": 100, "chars_per_s_p5": 50.0, "samples_at_least": 20,
                                  "sampled_until": now // 3600 * 3600}
-    assert comparison.streaming(said, now) == said["streaming"]
+    assert comparison.streaming(said, now) == {**said["streaming"], "windows": []}
+    said["streaming"]["windows"] = [*windows, 1, {"from": "x"}, {"from": 0}]
+    assert comparison.streaming(said, now)["windows"][:4] == windows[:4]
     for bad in ({"samples_at_least": 3}, {"samples_at_least": True}, {"sampled_until": now + 60}, {"sampled_until": now - 10**6}):
         assert comparison.streaming({"streaming": {**said["streaming"], **bad}}, now) == {}
     odd = comparison.streaming({"streaming": {**said["streaming"], "first_ms_p50": -1, "chars_per_s_p50": float("nan")}}, now)
@@ -539,7 +546,12 @@ def test_streams_wait_for_the_statement_and_leave_a_figure(rpc, tmp_path):
         [row] = pick()["rows"]
         mine = row["measured"]
         assert mine["answers"] == 1 and mine["simulated"] and mine["first_ms_p50"] == done["view"]["first_ms"]
+        record = page.hall.streams.buyers["staged"].orders / f"{done['order']}.json"
+        os.utime(record, (time.time() + 10**6,) * 2)  # decided about it much later: the answer was given when it was given
+        assert abs(pick()["rows"][0]["measured"]["sampled_until"] - time.time()) < 600
+        assert row["pace"] == {"status": "unknown", "why": "no claim", "waiting": None, "answers": 0, "windows": []}
         until(lambda: w.service.status()["speed"]["answers"] == 1)
+        assert w.service.status()["queue"]["past"]["answers"] == 1
         speed = w.service.status()["speed"]
         assert speed["first_ms_p50"] is not None and not speed["published"] and "streaming" not in row, "one answer is private"
         # Already paid: decided and shown while the seller cannot be reached.

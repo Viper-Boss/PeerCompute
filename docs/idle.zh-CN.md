@@ -81,6 +81,8 @@ uv run peercompute provider idle-revoke
 
 **正在推理的那一单会继续占用显卡，直到完成。** 最长时间由 `[backend]` 的超时决定。
 
+几个模型共用一张显卡时，见[单卡多模型调度](card-scheduling.zh-CN.md)。
+
 其他规则：
 
 - 程序重启后先保持关闭，重新满足条件才开放

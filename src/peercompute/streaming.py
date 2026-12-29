@@ -65,6 +65,7 @@ MARGIN = 10  # seconds kept free for the delivery transaction
 START_TIME = 30  # seconds the slot is kept after the last moment to pay
 UNPAID_LIMIT, UNPAID_WINDOW = 3, 600
 READERS = 4  # connections that read one answer at the same time
+LAST_MOMENT = 2  # seconds for a last confirmation that is on its way while the buyer says stop
 ASK_AGAIN = 1  # seconds after which a missing confirmation is asked for again
 BEAT = 5  # seconds without news after which the reader hears that nothing is lost
 
@@ -85,6 +86,7 @@ class Live:
     def __init__(self, input_units: int):
         self.input_units, self.text, self.over, self.stop = input_units, "", False, threading.Event()
         self.began, self.first, self.last = time.monotonic(), None, None
+        self.enough: float | None = None  # until when a last confirmation is waited for once the buyer wants no more
         self.waited = 0.0  # seconds for the buyer, which are not the model's
         # Characters the buyer has confirmed, and up to where a confirmation is needed now.
         self.confirmed, self.wanted, self.salt, self.news = 0, 0, "", threading.Condition()
@@ -111,6 +113,7 @@ class Streams:
         self.service, self.chain, self.rules, self.store = service, chain, rules, service.store
         self.escrow = chain.deployment.escrow
         self.live: dict[str, Live] = {}
+        self.ending: dict[str, Live] = {}  # written to the end, but not delivered: the last confirmation may still come
         self._readers: dict[str, int] = {}
         self._threads: list[threading.Thread] = []
         self._lock = service.by_use_lock
@@ -277,7 +280,7 @@ class Streams:
         if ticket is None:
             raise service._busy("all slots are in use; retry before the delivery deadline")
         live = Live(units(sent.prompt))
-        live.salt = sent.prompt_salt
+        live.salt, live.waited = sent.prompt_salt, service._slots.switched(ticket)  # loading is not the model's time either
         began = False
         try:
             with self._lock:  # `stop` gives back the seat of an order that was not started
@@ -318,7 +321,7 @@ class Streams:
         if order.state != "Funded" or order.amount != offer.cap:
             raise self._refused(402, "not_funded", f"order is {order.state} on chain, not Funded")
         self.store._run(f"UPDATE {self.table} SET deliver_by=? WHERE id=?", order.deliver_by, order_id)
-        if order.deliver_by - self.chain.now() < self.service.config.offer.inference_timeout + MARGIN:
+        if order.deliver_by - self.chain.now() < self.service.config.offer.inference_timeout + self.service._slots.loading() + MARGIN:
             self._give_back(order_id, "quoted")
             raise self._refused(409, "too_late", "not enough time left; the order is being refunded")
 
@@ -433,7 +436,8 @@ class Streams:
         with self._lock:
             if self._move(order_id, "quoted", "cancelled"):
                 self._free(order_id)
-            elif live := self.live.get(order_id):
+            elif live := self.live.get(order_id) or self.ending.get(order_id):
+                live.enough = time.monotonic() + LAST_MOMENT
                 live.stop.set()
                 with live.news:
                     live.news.notify_all()
@@ -509,13 +513,21 @@ class Streams:
 
     # -- for the owner --------------------------------------------------------------------------------
     def speeds(self, since: int, until: int) -> list[tuple[int | None, float | None]]:
-        """Milliseconds to the first character and characters per second, of the answers written in that time."""
-        found = []
+        """Milliseconds to the first character and characters per second, of the answers written in that time by the
+        model that is sold now."""
+        found, now = [], self.offer_type.model_construct(terms=self.service.config.terms, binding=self.service.binding)
+        terms = now.terms_hash()
         for row in self._rows(f"SELECT ended, first_ms, seconds FROM {self.table} WHERE ended IS NOT NULL AND made_at>=? AND made_at<?", since, until):
-            made = json.loads(row["ended"])["receipt"]["outputUnits"]
-            if made:
-                found.append((row["first_ms"], made / row["seconds"] if row["seconds"] else None))
+            said = json.loads(row["ended"])["receipt"]
+            if said["outputUnits"] and said["termsHash"] == terms:
+                found.append((row["first_ms"], self._pace(row, said["outputUnits"])))
         return found
+
+    @staticmethod
+    def _pace(row, made: int) -> float | None:
+        """Without the time before the first character: waiting for a slot or for loading is no slow writing."""
+        writing = (row["seconds"] or 0) - (row["first_ms"] or 0) / 1000
+        return made / writing if writing > 0.001 else None
 
     def status(self) -> dict:
         """No question and no answer. Buyers appear by the start of their address only."""
@@ -525,7 +537,7 @@ class Streams:
             end = json.loads(row["ended"])["receipt"] if row["ended"] else None
             made = units(live.text) if live else end["outputUnits"] if end else 0
             used = row["input_units"] or 0
-            speed = live.speed() if live else round(made / row["seconds"], 1) if row["seconds"] else None
+            speed = live.speed() if live else (pace := self._pace(row, made)) and round(pace, 1)
             cost = charge(offer.quote, used, made)
             found.append({
                 "order": row["id"], "state": row["state"], "buyer": row["buyer"][:8], "input_units": used, "output_units": made,
@@ -602,10 +614,6 @@ class StagedStreams(Streams):
 
     table, name, offer_type, _quote_type = "staged", "staged", StagedOffer, StagedQuote
 
-    def __init__(self, service, chain, rules: MeteredConfig | None):
-        self.ending: dict[str, Live] = {}  # written to the end, but not delivered: the last confirmation may still come
-        super().__init__(service, chain, rules)
-
     @classmethod
     def prepare(cls, store: Store) -> bool:
         found = super().prepare(store)
@@ -661,7 +669,8 @@ class StagedStreams(Streams):
             return
         until = time.monotonic() + offer.quote.patience
         with live.news:
-            while live.confirmed < live.wanted and time.monotonic() < until:
+            # A buyer who says stop after the end will hardly confirm it. One that stopped before may well do.
+            while live.confirmed < live.wanted and time.monotonic() < (min(until, live.enough) if live.enough else until):
                 live.news.wait(max(0.0, min(1.0, until - time.monotonic())))
         self.ending.pop(order_id, None)
 

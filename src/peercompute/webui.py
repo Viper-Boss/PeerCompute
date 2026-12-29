@@ -88,6 +88,7 @@ DISPUTES = {
 REFUSALS |= {"dispute_" + code: words for code, words in DISPUTES.items()}
 # Words of this program itself, looked for in this order.
 PHRASES = (
+    ("missing among the events", "incomplete", "测试链节点漏掉了部分事件，暂不显示账目。请稍后再试。"),
     ("promise of a seat", "no_seat", "卖家的跨机占位证明没有通过核对，没有付款。"),
     ("machines promised", "no_seat", "卖家的跨机占位证明没有通过核对，没有付款。"),
     ("more than was agreed", "too_much", "卖家发来的内容超过约定，已停止接收。"),
@@ -100,6 +101,8 @@ PHRASES = (
     ("half of a character", "bad_text", "问题里有不完整的字符，请检查后重新输入。没有付款。"),
     ("budget is below the price", "budget_too_small", "“花到多少就停”低于问题加第一段的价格，无法保证不超支。没有付款。"),
     ("budget below the maximum", "no_steps", "这个卖家用旧规则，不能设“花到多少就停”。没有付款。"),
+    ("preview needs", "no_steps", "这个卖家用旧规则，不能先看一段再决定。没有付款。"),
+    ("what the seller announced", "other_terms", "卖家签名的报价和公布的单价或条件不同，没有付款。请重新核对。"),
     ("insufficient balance", "insufficient_balance", "测试币余额不足，没有付款。"),
     ("listing changed", "listing_changed", "卖家刚刚修改了挂牌，没有付款。请重新查看。"),
     ("no common version", "other_version", "双方没有共同支持的版本，没有付款，也没有改用别的计费方式。"),
@@ -118,6 +121,9 @@ PHRASES = (
     ("BelowConfirmed", "confirmed", "已经确认收到的部分不能再争议。"), ("NotLess", "same_count", "双方计数相同，不需要按本机计数结算。"),
     ("TooLate", "too_late", "已超过期限，不能再这样操作。"), ("TooEarly", "too_early", "还没到允许操作的时间。"),
     ("InsufficientBalance", "insufficient_balance", "测试币余额不足。"),
+    ("account is blacklisted", "coin_blocked", "这个账户被模拟 USDC 的发行方冻结，不能转账。没有付款。"),
+    ("Pausable: paused", "coin_paused", "模拟 USDC 的发行方已暂停转账。没有付款，请稍后再试。"),
+    ("was exchanged since", "other_chain", "测试链已经换过，与启动时核对的不是同一条。没有发送交易，请重新启动本程序。"),
     ("insufficient funds", "no_gas", "测试 ETH 不足，无法支付手续费。请先用 dev faucet 领取。"),
 )
 

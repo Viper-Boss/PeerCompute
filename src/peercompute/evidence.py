@@ -5,7 +5,7 @@ come from trusted local adapters. Never unpack seller JSON into that evidence ch
 """
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import chain
 
 from .insights import Output, Segment, assess, canonical, meter
@@ -54,6 +54,7 @@ class PoolConfig:
     cards: int
     profile: str
     listings: frozenset[str]
+    workloads: tuple[str, ...] = ()  # one for each model, if several are sold on this hardware
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,28 @@ class ReviewedHour:
     config: PoolConfig
     ceiling: float
     outputs: frozenset[Chunk]
+    workload: str = ""  # one of `config.workloads`, if this is only about the output of one model
+
+
+def _together(checks, config) -> tuple[float, list[Chunk]] | None:
+    """Ceiling and output of one hour, or None if it is not known completely and without contradiction.
+
+    Several models on one card share its time, and a small one writes faster than a big one. So the output of each
+    counts by the share of its own ceiling: half of what the one can and half of what the other can is a full card."""
+    by_model = {c.workload: c for c in checks}
+    if len(by_model) != len(checks) or any(
+        type(c.ceiling) not in (int, float) or not 1e-9 <= c.ceiling <= 1e15 for c in checks
+    ):
+        return None
+    if set(by_model) == {""}:
+        return by_model[""].ceiling, list(by_model[""].outputs)
+    if set(by_model) != set(config.workloads) or len(config.workloads) < 2:
+        return None  # a model that nobody measured may have taken any part of the hour
+    top = max(c.ceiling for c in checks)
+    return top, [
+        replace(row, tokens=round(row.tokens * top / c.ceiling)) if _uint(row.tokens, 128) else row
+        for c in checks for row in c.outputs
+    ]
 
 
 def _uint(n, bits=64):
@@ -141,9 +164,9 @@ def pool_report(pool: str, now: int, *, configs=(), chunks=(), reviewed=(), deta
             left, right = max(h, c.start), min(h + HOUR, c.end)
             if left >= right:
                 continue
-            checks = checked.get((h, c), ())
+            found = _together(checked.get((h, c), ()), c)
             if (
-                len(checks) != 1
+                found is None
                 or not c.profile
                 or not c.listings
                 or not c.version
@@ -154,12 +177,9 @@ def pool_report(pool: str, now: int, *, configs=(), chunks=(), reviewed=(), deta
             ):
                 affected.add(h)
                 continue
-            (audit,) = checks
-            if type(audit.ceiling) not in (int, float) or not 1e-9 <= audit.ceiling <= 1e15:
-                affected.add(h)
-                continue
-            segments[h].append(Segment(left, right, c.cards, audit.ceiling, 0, True))
-            for row in audit.outputs:
+            ceiling, outputs = found
+            segments[h].append(Segment(left, right, c.cards, ceiling, 0, True))
+            for row in outputs:
                 if (
                     row.pool != pool
                     or row.version != c.version

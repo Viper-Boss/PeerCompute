@@ -362,6 +362,6 @@ def test_register_of_other_contracts_is_refused(court):
     wrong = Chain(court.rpc, replace(court.deployment, staged_disputes=court.deployment.disputes), court.chain.account).market()
     with pytest.raises(DisputeError, match="other contracts"):
         disputes.Register(wrong, staged=True)
-    with pytest.raises(ChainError, match="rules"):
+    with pytest.raises(ChainError, match="not that of PeerComputeStaged"):
         Chain(court.rpc, replace(court.deployment, staged_market=court.deployment.metered_market), court.chain.account).market().staged()
     assert METERED["output_price"] == STEP["output_price"] and KEY

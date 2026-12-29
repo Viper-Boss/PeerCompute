@@ -26,7 +26,7 @@ class ServerConfig(Strict):
 
 class OfferConfig(Strict):
     # The total for one request, fixed until the file is changed. Left out if [pricing] says how prices move.
-    price: int | None = Field(None, gt=0, description="base units of mUSD per request")
+    price: int | None = Field(None, gt=0, description="base units of the simulated USDC per request")
     quote_ttl: int = Field(120, ge=10, le=3600)
     delivery_window: int = Field(300, ge=30, le=86400)
     review_window: int = Field(600, ge=30, le=604800)
@@ -131,10 +131,29 @@ class FleetConfig(Strict):
         return self
 
 
+class CardConfig(Strict):
+    """One graphics card for several models, each sold by a program of its own, see `card`. SIMULATED: the memory and
+    the time for loading a model are numbers from this file, no device is looked at."""
+
+    simulated: Literal[True]
+    folder: Path = Field(description="the same private folder for all models of this card; not published")
+    memory_gb: float = Field(gt=0, le=100_000, description="of the card, as far as it may be used for models")
+    seats: int = Field(1, ge=1, le=64, description="answers at the same time, all models together")
+    model_gb: float = Field(gt=0, le=100_000, description="what this model needs on the card")
+    load_seconds: float = Field(ge=0, le=600, description="time to load this model")
+    stay_seconds: int = Field(30, ge=0, le=3600, description="how long a model stays once loaded, against constant changing")
+
+    @model_validator(mode="after")
+    def _fits(self):
+        if self.model_gb > self.memory_gb:
+            raise ValueError("the model does not fit on the card")
+        return self
+
+
 class MeteredConfig(Strict):
     """Streaming answers paid by use, next to the fixed price, see `streaming`. The unit is one Unicode character."""
 
-    input_price: int = Field(ge=0, lt=2**64, description="base units of mUSD per 1000 characters of the question")
+    input_price: int = Field(ge=0, lt=2**64, description="base units of the simulated USDC per 1000 characters of the question")
     output_price: int = Field(gt=0, lt=2**64, description="the same for the answer")
     max_output_chars: int = Field(4000, ge=1, le=1_000_000)
     quote_ttl: int = Field(60, ge=20, le=300, description="the slot is kept for so long, too")
@@ -154,6 +173,25 @@ class ProviderConfig(Strict):
     idle: IdleConfig | None = None
     fleet: FleetConfig | None = None
     metered: MeteredConfig | None = None
+    card: CardConfig | None = None
+
+    @model_validator(mode="after")
+    def _one_card(self):
+        if self.card is None:
+            return self
+        if self.terms.backend != "simulated":
+            raise ValueError("[card] is simulated and works with the simulated backend only")
+        if self.fleet or self.node and self.node.pool_folder:
+            raise ValueError("[card] already says which hardware is shared: leave out [fleet] and node.pool_folder")
+        if self.offer.max_concurrency > self.card.seats:
+            raise ValueError("max_concurrency must not exceed the seats of the card")
+        if self.idle and self.idle.min_vram_gb < self.card.model_gb:
+            raise ValueError("min_vram_gb of [idle] must be at least model_gb of [card]")
+        if 2 * self.card.load_seconds > self.offer.inference_timeout:
+            raise ValueError("load_seconds must not exceed half of inference_timeout")
+        if self.offer.delivery_window < self.offer.inference_timeout + self.card.load_seconds + 15:
+            raise ValueError("delivery_window must exceed inference_timeout and load_seconds by at least 15 seconds")
+        return self
 
     @model_validator(mode="after")
     def _one_price(self):

@@ -408,7 +408,8 @@ def pool_configs(chain: NodeMarketChain, block: int) -> list[PoolConfig]:
                 [declared] = hardware
                 found.append(PoolConfig(
                     pool, _digest([start, [(v.node, v.version) for v in active]]), start, end, declared.gpu_count,
-                    _digest([declared.model_dump(), offered]) if offered else "", frozenset(v.node for v in active)))
+                    _digest([declared.model_dump(), offered]) if offered else "", frozenset(v.node for v in active),
+                    tuple(_digest([declared.model_dump(), [one]]) for one in offered) if len(offered) > 1 else ()))
     return found
 
 

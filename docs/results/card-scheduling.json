@@ -1,0 +1,190 @@
+{
+ "simulated": true,
+ "seed": 23,
+ "days": 400,
+ "card": {
+  "hours": 24,
+  "times the owner came": 24,
+  "answers running when the owner came": 8,
+  "finished": 3308,
+  "gave up": 24,
+  "of these finished": 8,
+  "refused while the owner needed the computer": 636,
+  "reserved orders given back when the owner came": 11,
+  "moments with more on the card than fits": 0,
+  "waits": {
+   "big": {
+    "foreseen_p50": 0.0,
+    "foreseen_p95": 20.2,
+    "foreseen_percent": 87,
+    "wait_p50": 0.0,
+    "wait_p95": 62.0,
+    "in_time_percent": 96,
+    "switches_percent": 30,
+    "answers": 1004
+   },
+   "middle": {
+    "foreseen_p50": 0.0,
+    "foreseen_p95": 21.9,
+    "foreseen_percent": 86,
+    "wait_p50": 0.0,
+    "wait_p95": 70.0,
+    "in_time_percent": 96,
+    "switches_percent": 27,
+    "answers": 956
+   },
+   "small": {
+    "foreseen_p50": 0.0,
+    "foreseen_p95": 6.0,
+    "foreseen_percent": 91,
+    "wait_p50": 0.0,
+    "wait_p95": 16.0,
+    "in_time_percent": 100,
+    "switches_percent": 15,
+    "answers": 1348
+   },
+   "all": {
+    "foreseen_p50": 0.0,
+    "foreseen_p95": 16.7,
+    "foreseen_percent": 88,
+    "wait_p50": 0.0,
+    "wait_p95": 48.0,
+    "in_time_percent": 98,
+    "switches_percent": 23,
+    "answers": 3308
+   }
+  }
+ },
+ "buyer": {
+  "honest, quiet": {
+   "honest": true,
+   "flagged_percent": 0.0,
+   "not_enough_percent": 14.0,
+   "plain_rule_percent": 0.0
+  },
+  "honest, long queue": {
+   "honest": true,
+   "flagged_percent": 0.0,
+   "not_enough_percent": 14.2,
+   "plain_rule_percent": 99.8
+  },
+  "honest, many changes of model": {
+   "honest": true,
+   "flagged_percent": 0.0,
+   "not_enough_percent": 9.5,
+   "plain_rule_percent": 98.0
+  },
+  "honest, one busy window at 60 % pace": {
+   "honest": true,
+   "flagged_percent": 0.0,
+   "not_enough_percent": 13.2,
+   "plain_rule_percent": 11.0
+  },
+  "honest, owner's load halves 5 % of the answers": {
+   "honest": true,
+   "flagged_percent": 0.0,
+   "not_enough_percent": 16.0,
+   "plain_rule_percent": 0.0
+  },
+  "honest, all of it together": {
+   "honest": true,
+   "flagged_percent": 0.0,
+   "not_enough_percent": 12.2,
+   "plain_rule_percent": 100.0
+  },
+  "honest, slow only when hardly anybody else buys": {
+   "honest": true,
+   "flagged_percent": 0.0,
+   "not_enough_percent": 100.0,
+   "plain_rule_percent": 100.0
+  },
+  "claims 1.25 times the pace": {
+   "honest": false,
+   "flagged_percent": 0.0,
+   "not_enough_percent": 13.5,
+   "plain_rule_percent": 88.8
+  },
+  "claims 1.5 times the pace": {
+   "honest": false,
+   "flagged_percent": 5.8,
+   "not_enough_percent": 39.8,
+   "plain_rule_percent": 100.0
+  },
+  "claims 2 times the pace": {
+   "honest": false,
+   "flagged_percent": 88.0,
+   "not_enough_percent": 12.0,
+   "plain_rule_percent": 100.0
+  },
+  "claims 3 times the pace": {
+   "honest": false,
+   "flagged_percent": 83.8,
+   "not_enough_percent": 16.2,
+   "plain_rule_percent": 100.0
+  },
+  "claims 2 times the pace, and a queue": {
+   "honest": false,
+   "flagged_percent": 87.5,
+   "not_enough_percent": 12.5,
+   "plain_rule_percent": 100.0
+  }
+ },
+ "meter": {
+  "honest, big model only": {
+   "honest": true,
+   "each_model_percent": 0.0,
+   "as_the_big_one_percent": 0.0,
+   "as_the_small_one_percent": 0.0,
+   "one_statement_missing_percent": 0.0
+  },
+  "honest, both models": {
+   "honest": true,
+   "each_model_percent": 0.0,
+   "as_the_big_one_percent": 100.0,
+   "as_the_small_one_percent": 0.0,
+   "one_statement_missing_percent": 0.0
+  },
+  "honest, small model only": {
+   "honest": true,
+   "each_model_percent": 0.0,
+   "as_the_big_one_percent": 100.0,
+   "as_the_small_one_percent": 0.0,
+   "one_statement_missing_percent": 0.0
+  },
+  "1.5 times the card, both models": {
+   "honest": false,
+   "each_model_percent": 0.0,
+   "as_the_big_one_percent": 100.0,
+   "as_the_small_one_percent": 0.0,
+   "one_statement_missing_percent": 0.0
+  },
+  "2 times the card, both models": {
+   "honest": false,
+   "each_model_percent": 100.0,
+   "as_the_big_one_percent": 100.0,
+   "as_the_small_one_percent": 0.0,
+   "one_statement_missing_percent": 0.0
+  },
+  "2.5 times the card, both models": {
+   "honest": false,
+   "each_model_percent": 100.0,
+   "as_the_big_one_percent": 100.0,
+   "as_the_small_one_percent": 50.5,
+   "one_statement_missing_percent": 0.0
+  },
+  "3 times the card, both models": {
+   "honest": false,
+   "each_model_percent": 100.0,
+   "as_the_big_one_percent": 100.0,
+   "as_the_small_one_percent": 100.0,
+   "one_statement_missing_percent": 0.0
+  },
+  "3 times the card, big model only": {
+   "honest": false,
+   "each_model_percent": 100.0,
+   "as_the_big_one_percent": 100.0,
+   "as_the_small_one_percent": 0.0,
+   "one_statement_missing_percent": 0.0
+  }
+ }
+}

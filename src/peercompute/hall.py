@@ -17,17 +17,17 @@ from typing import Annotated, Literal
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import adaptive, comparison, disputes, failover, negotiation, sampling, selection
+from . import adaptive, comparison, disputes, failover, negotiation, pace, sampling, selection
 from . import review as reviewing
 from . import market as trading
 from .advice import advise
 from .api import Requests, Wish
 from .buyer import BuyerError, BuyerService, Purchase, SavedAnswer, UnusableRecord, stored_purchase
 from .chain import UNREACHABLE, ChainError, MarketChain
-from .fees import FeeIndex
 from .market import Entry
 from .performance import summary
 from .protocol import NOT_PROOF, Offer, PricedOffer, digest, fee_on
+from .rebuild import Rebuild
 from .relay import Relay
 from .tape import Tape
 from .webui import BLOCKED, Problem, Yes, explain, label, new_app
@@ -89,6 +89,8 @@ class StreamWanted(Body):
     max_chars: int = Field(ge=1, lt=2**32)
     max_spend: Amount
     stop_at: Amount | None = None
+    preview: bool = False
+    shown: list[dict] | None = Field(None, min_length=2, max_length=2)  # model and prices as the page got them, compared with what holds now
     step: int = Field(ge=0, lt=2**32)  # of the rule the page showed: 0 for the earlier one, without confirmations
     agreed: Yes
 
@@ -149,12 +151,16 @@ class Job:
     started: float = field(default_factory=time.monotonic)
 
 
+def _shown(terms) -> dict:
+    return {k: label(v) if isinstance(v, str) else v for k, v in terms.model_dump().items()}
+
+
 class Hall:
     def __init__(self, chain: MarketChain, home: Path, client=None, trust=None, evidence=(), workers: int = 8,
                  relay: Relay | None = None):
         self.chain, self.home, self.client, self.trust, self.evidence = chain, home, client, trust, evidence
         self.address = chain.account.address
-        self.fees = FeeIndex(chain)
+        self.fees = Rebuild(chain)
         self.jobs: dict[str, Job] = {}
         self._drafts: dict[str, Draft] = {}
         self._lock, self._order_locks = threading.Lock(), {}
@@ -200,17 +206,18 @@ class Hall:
         found = selection.select(report["rows"], wish, int(time.time()), report["block"], report["unpriced"])
         shown = self.market(report)
         rows = {row["node"]: row for row in shown.pop("rows")}
-        mine = self._measured()
+        mine = self._measured(rows)
         for row in rows.values():
-            row["measured"] = mine.get(row["node"])
+            row.update({"measured": None, "pace": None, **mine.get(row["node"], {})})
         return {**shown, "total": len(report["rows"]) + len(report["unpriced"]), "quotes": "none yet",
                 "rows": [{**rows[v["node"]], "pick": v} for v in found["chosen"] if v["node"] in rows],
                 "excluded": [{"model": label(rows[v["node"]]["terms"]["model"]) if v["node"] in rows else None,
-                              "relay": rows.get(v["node"], {}).get("relay"), **v}
+                              "relay": rows.get(v["node"], {}).get("relay"), "queue": rows.get(v["node"], {}).get("queue"), **v}
                              for v in found["excluded"]]}
 
-    def _measured(self) -> dict[str, dict]:
-        """How fast the answers came that this buyer read here, by listing. Nobody else's figures are in it."""
+    def _measured(self, rows: dict[str, dict]) -> dict[str, dict]:
+        """How fast the answers came that this buyer read here, by listing and only of the model listed there now.
+        Nobody else's figures are in it. `pace` compares them with what the seller says of the same day."""
         found: dict[str, list] = {}
         for buyer in self.streams.buyers.values():
             for at, order_id in sorted(buyer.dated(), reverse=True)[:50]:
@@ -218,11 +225,15 @@ class Hall:
                     stream = buyer.record(order_id)
                 except BuyerError:
                     continue
-                if stream and stream.listing and stream.end and (stream.first_ms is not None or stream.speed):
+                if stream and stream.listing in rows and _shown(stream.offer.terms) == rows[stream.listing]["terms"] \
+                        and stream.end and (stream.first_ms is not None or stream.speed):
+                    # The file changes again with every decision about the order, perhaps days after the answer.
                     found.setdefault(stream.listing, []).append(
-                        (at, stream.first_ms, stream.speed, stream.offer.terms.backend == "simulated"))
-        return {ref: {**summary([s[1:3] for s in seen], int(max(s[0] for s in seen))), "answers": len(seen),
-                      "simulated": any(s[3] for s in seen)} for ref, seen in found.items()}
+                        (min(at, stream.end.receipt.completedAt), stream.first_ms, stream.speed, stream.offer.terms.backend == "simulated"))
+        return {ref: {
+            "measured": {**summary([s[1:3] for s in seen], int(max(s[0] for s in seen))), "answers": len(seen),
+                         "simulated": any(s[3] for s in seen)},
+            "pace": pace.judge([s[:3] for s in seen], rows[ref].get("streaming"))} for ref, seen in found.items()}
 
     # -- the simulated passing on of listings --------------------------------------------------------
     def _confirmed(self, service: BuyerService, entry: Entry) -> None:
@@ -276,7 +287,8 @@ class Hall:
     def stream(self, wanted: StreamWanted) -> dict:
         """One question, paid by use, with the limits the page showed. The same key again finds the same order."""
         self.streams.begin(wanted.key, Wish(wanted.prompt, max_spend=int(wanted.max_spend), max_chars=wanted.max_chars,
-                                            listing=wanted.listing, billing="metered", step=wanted.step,
+                                            listing=wanted.listing, billing="metered", step=wanted.step, preview=wanted.preview,
+                                            shown=wanted.shown and tuple(wanted.shown),
                                             stop_at=wanted.stop_at and int(wanted.stop_at)))
         return self.streams.progress(wanted.key)
 
@@ -301,8 +313,7 @@ class Hall:
             if listing is None:  # withdrawn at this very moment
                 continue
             seller, _, name = row["node"].partition("/")
-            rows.append({**row, "seller": seller, "name": label(name), "terms": {
-                k: label(v) if isinstance(v, str) else v for k, v in listing.terms.model_dump().items()},
+            rows.append({**row, "seller": seller, "name": label(name), "terms": _shown(listing.terms),
                 "delivery_window": listing.delivery_window, "review_window": listing.review_window})
         return {"rows": rows, "relay": self.relay and self.relay.summary(board), "block": report["block"], "timestamp": report["timestamp"],
                 "without_a_price": report["without_a_price"], "observed_at": int(time.time())}
@@ -702,7 +713,7 @@ def hall_app(hall: Hall) -> FastAPI:
         return hall.streams.lower(order, int(wanted.stop_at))
 
     @app.post("/api/streams/{order}/{action}")
-    def decide(order: OrderId, action: Literal["stop", "fetch", "confirm", "dispute", "reject", "refund"], wanted: StreamAction):
+    def decide(order: OrderId, action: Literal["stop", "continue", "fetch", "confirm", "dispute", "reject", "refund"], wanted: StreamAction):
         return hall.streams.act(order, action, wanted.cost)
 
     @app.post("/api/checks")
