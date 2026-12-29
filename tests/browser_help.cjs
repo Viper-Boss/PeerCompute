@@ -1,0 +1,40 @@
+// What several tests in a browser need.
+"use strict";
+// Shows the details of one offer, if they are not shown yet.
+exports.unfold = async card => {
+  const more = card.locator('[data-act="more"]');
+  await more.waitFor();
+  if (await more.getAttribute("aria-expanded") === "false") await more.click();
+};
+// Every text that is on a page now, against what is really behind it: at least 4.5 to 1, large text 3 to 1 (WCAG 2.2 AA).
+exports.contrast = (page, where = "body") => page.evaluate(where => {
+  const parse = c => { const n = c.match(/[\d.]+/g).map(Number); return n.length < 4 ? [...n, 1] : n; };
+  const over = (top, under) => top.slice(0, 3).map((c, i) => c * top[3] + under[i] * (1 - top[3]));
+  const light = c => { const [r, g, b] = c.map(v => (v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * r + .7152 * g + .0722 * b; };
+  const behind = node => {
+    const layers = [];
+    for (let n = node; n; n = n.parentElement) { const c = parse(getComputedStyle(n).backgroundColor); if (c[3]) layers.push(c); if (c[3] === 1) break; }
+    return layers.reverse().reduce((under, c) => over(c, under), [255, 255, 255]);
+  };
+  const found = [], seen = new Set();
+  const look = (node, style, text) => {
+    const ground = behind(node), ink = over(parse(style.color), ground), [a, b] = [light(ink), light(ground)];
+    const ratio = (Math.max(a, b) + .05) / (Math.min(a, b) + .05), size = parseFloat(style.fontSize), large = size >= 24 || size >= 18.66 && Number(style.fontWeight) >= 700;
+    const name = node.tagName + "." + node.className + " " + ratio.toFixed(2);
+    if (ratio < (large ? 3 : 4.5) && !seen.has(name)) { seen.add(name); found.push(name + " “" + text.trim().slice(0, 20) + "”"); }
+    return ratio;
+  };
+  let texts = 0, lowest = 99;
+  const root = document.querySelector(where), walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  while (walk.nextNode()) {
+    const node = walk.currentNode.parentElement;
+    if (!walk.currentNode.data.trim() || ["SCRIPT", "STYLE", "OPTION"].includes(node.tagName) || !node.checkVisibility() || node.closest(":disabled")) continue;
+    texts++;
+    lowest = Math.min(lowest, look(node, getComputedStyle(node), walk.currentNode.data));
+  }
+  for (const node of root.querySelectorAll("input:not([type=checkbox]),select,textarea")) if (node.checkVisibility() && !node.disabled) {
+    look(node, getComputedStyle(node), node.value);
+    if (node.placeholder) lowest = Math.min(lowest, look(node, getComputedStyle(node, "::placeholder"), node.placeholder));
+  }
+  return {found, texts, lowest: Number(lowest.toFixed(2))};
+}, where);

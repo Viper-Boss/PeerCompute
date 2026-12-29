@@ -25,23 +25,23 @@ function estimate(r, wish) {
 // -- the cells, for the table and for the comparison ---------------------------------------------------
 function cell(value, unit, kinds, more) {
   const node = el("span", "cell"), line = el("span", value == null ? "n none" : "n", value == null ? "未知" : value, node);
-  if (unit) el("span", "unit", " " + unit, node);
-  if (more) el("span", "unit", more, node);
-  if (value == null) return line.remove(), node.prepend(mark("unknown")), node;
-  const marks = el("span", "", null, node);
-  for (const kind of kinds) marks.append(mark(kind), " ");
+  if (value == null) return line.remove(), node.append(mark("unknown")), node;
+  const under = el("span", "under", null, node);
+  if (unit) el("span", "", unit, under);
+  for (const kind of kinds) under.append(mark(kind));
+  if (more) el("span", "under", more, node);
   return node;
 }
 const shown_ = kinds => [...new Set((kinds || []).map(k => k === "statement" ? "seller" : k))];  // signed by the seller is still what the seller says
 const CELLS = {
-  price: r => cell(money(r.price), COIN + "／次", ["chain"], r.metered ? "按量每千字符 " + money(r.metered.input_price) + " 入，" + money(r.metered.output_price) + " 出" : null),
-  total: (r, wish) => { const e = estimate(r, wish); return cell((e.way === "按量" ? "约 " : "") + money(e.cost), COIN + "，" + e.way, ["reckoned"], e.other); },
+  price: r => cell(money(r.price), "／次", ["chain"], r.metered ? "千字符 入 " + money(r.metered.input_price) + " 出 " + money(r.metered.output_price) : null),
+  total: (r, wish) => { const e = estimate(r, wish); return cell((e.way === "按量" ? "约 " : "") + money(e.cost), e.way, ["reckoned"], e.other); },
   free: r => { const x = facts(r); return cell(x.free == null ? null : x.free + " / " + x.seats, null, shown_(x.from)); },
   first: r => { const x = facts(r); return cell(x.first[0], null, shown_(x.first[1])); },
   flow: r => { const x = facts(r), [n, ...unit] = String(x.flow[0] ?? "").split(" "); return cell(x.flow[0] == null ? null : n, unit.join(" "), shown_(x.flow[1])); },
   queue: r => { const x = facts(r); return cell(wait(x.free, x.within), null, shown_(x.from)); },
   score: r => {
-    if (r.new) return cell("暂无成交", "起始分 " + r.score.toFixed(1) + "，不是好评", ["chain"]);
+    if (r.new) return cell("暂无成交", null, ["chain"], r.risk.factor < 1 ? "计量异常，已下调至 " + r.score.toFixed(1) : "起始分 " + r.score.toFixed(1) + "，不是好评");
     return cell(r.score.toFixed(1), "/ 100", ["chain", ...(r.risk.factor < 1 && r.evidence.simulated ? ["simulated"] : [])],
       r.sample.orders + " 单，" + r.sample.buyer_addresses + " 个买家" + (r.risk.factor < 1 ? "，计量异常已下调" : r.sparse ? "，样本少" : ""));
   }};
@@ -77,6 +77,7 @@ function frame(root, busy) {
     if (by === name) th.setAttribute("aria-sort", LARGE_FIRST.includes(name) !== turned ? "descending" : "ascending");
     const act = button(th, words, "", () => { turned = by === name && !turned; $("f-sort").value = name; showMarket(); });
     act.dataset.act = "sort-" + name;
+    if (["price", "total"].includes(name)) el("span", "small", COIN, act);
   }
   el("span", "only", "操作", el("th", "", null, top));
   return node;
@@ -126,7 +127,7 @@ function showMarket() {
 }
 function drawOffer(parent, r, wish, by) {
   const body = el("tbody", "offer", null, parent), tr = el("tr", "sum", null, body), more = el("tr", "more", null, body), inside = el("td", "", null, more);
-  body.dataset.node = r.node;
+  body.dataset.node = r.node; body.dataset.price = money(r.price);
   inside.colSpan = HEADS.length + 2;
   const box = el("td", "tick", null, tr), tick = el("input", "", null, box);
   tick.type = "checkbox"; tick.checked = chosen.has(r.node); tick.dataset.act = "tick";
@@ -145,10 +146,10 @@ function drawOffer(parent, r, wish, by) {
   if (who.childElementCount) name.append(who);
   for (const [key, words] of HEADS.slice(1)) {
     const td = el("td", key === "score" ? "rep" : key, null, tr);
-    td.dataset.k = words;
+    td.dataset.k = ["price", "total"].includes(key) ? words + "（" + COIN + "）" : words;
     td.append(CELLS[key](r, wish));
   }
-  const act = el("td", "act", null, tr);
+  const act = el("div", "acts", null, el("td", "act", null, tr));
   button(act, "获取报价", "do", () => getQuote(r)).dataset.act = "quote";
   if (r.metered) button(act, "流式提问（按量）", "link", () => { streamSeller = r.node; return show("streams"); }).dataset.act = "stream";
   const see = button(act, "", "link", () => { if (!opened.delete(r.node)) opened.add(r.node); unfold(); });
@@ -198,7 +199,7 @@ function showExcluded(out, wide) {
   el("summary", "", "被排除的 " + picked.excluded.length + " 家和原因", fold);
   table(fold, [{name: "卖家"}, {name: "模型"}, {name: "原因"}], picked.excluded.map(e => {
     const [seller, name] = e.node.split("/"), failed = e.checks.filter(c => !c.ok);
-    return [el("span", "said", name + " · " + brief(seller)), el("span", "said", e.model || "未知"),
+    return [el("span", "said whole", name + " · " + brief(seller)), el("span", "said", e.model || "未知"),
       (failed.map(c => c.check === "available" && NOT_CONFIRMED[e.relay && e.relay.why] || whyNot(c)).join("；") || (e.price_status ? "暂无自动价：" + (NO_MARKET[e.price_status] || "行情不可用") : "暂无可确认的价格"))
         + (e.relay && !e.relay.may_order ? lastHeard(e.relay) : "")];
   }));
@@ -237,8 +238,8 @@ function sideBySide(list) {
     const all = list.map(value), low = all.reduce((a, b) => b < a ? b : a);
     if (all.some(n => n !== low)) all.forEach((n, i) => { if (n === low) tr.children[i + 1].append(" ", pill("最低", "green")); });
   };
-  lowest(line("单价", CELLS.price, "top"), r => BigInt(r.price));
-  lowest(line("预估总价", r => CELLS.total(r, wish), "top"), r => estimate(r, wish).cost);
+  lowest(line("单价（" + COIN + "）", CELLS.price, "top"), r => BigInt(r.price));
+  lowest(line("预估总价（" + COIN + "）", r => CELLS.total(r, wish), "top"), r => estimate(r, wish).cost);
   for (const [key, words] of HEADS.slice(3)) line(words, CELLS[key]);
   line("卖家身份", r => worldId(r) || "无认证（自愿项）");
   line("定价方式", r => marketLines(r.pricing)[0][1]);

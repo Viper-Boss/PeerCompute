@@ -1,5 +1,5 @@
 /* One look for the hall and the console: graphite ground, hairlines, large numerals. Only fonts of the computer.
-   tests/contrast.cjs measures every text on the real pages against 4.5:1. */
+   tests/market_browser.cjs measures every text on the real pages against 4.5:1. */
 :root {
   color-scheme:dark;
   --ground:#0f1620; --face:#151e2a; --raised:#1c2735; --field:#111a25;
@@ -77,7 +77,9 @@ button:disabled {opacity:.5; cursor:default}
 :focus-visible {outline:2px solid #8fd0ff; outline-offset:2px}
 label {display:block; font-size:13px; color:var(--dim)}
 label.check {display:flex; align-items:flex-start; gap:9px; font-size:14px; color:var(--ink)}
-input[type=checkbox] {width:18px; height:18px; margin:3px 0 0; flex:none; accent-color:var(--teal)}
+input[type=checkbox] {appearance:none; width:18px; height:18px; margin:2px 0 0; flex:none; border:1px solid var(--edge); border-radius:4px; background:var(--field); cursor:pointer}
+input[type=checkbox]:checked {background:var(--teal); border-color:var(--teal)}
+input[type=checkbox]:checked::after {content:""; display:block; width:5px; height:10px; margin:1px 0 0 5px; border:solid var(--teal-ink); border-width:0 2px 2px 0; transform:rotate(42deg)}
 input:not([type=checkbox]),select {min-height:40px}
 input:not([type=checkbox]),select,textarea {display:block; width:100%; margin-top:4px; background:var(--field); border:1px solid var(--edge); padding:7px 10px; border-radius:7px; color:var(--ink); font-size:15px}
 input:disabled {opacity:.55}
@@ -91,7 +93,7 @@ table {width:100%; border-collapse:collapse; font-size:14px}
 th,td {text-align:left; padding:9px 10px; border-bottom:1px solid var(--line); vertical-align:top}
 th:first-child,td:first-child {padding-left:0} th:last-child,td:last-child {padding-right:0}
 th {color:var(--dim); font-weight:500; font-size:13px}
-.r {text-align:right}
+.r {text-align:right} .whole {white-space:nowrap}
 
 /* the market */
 .wish {display:grid; grid-template-columns:1.5fr repeat(3,1fr) .9fr 1.1fr; gap:12px 14px; align-items:end}
@@ -107,22 +109,22 @@ th {color:var(--dim); font-weight:500; font-size:13px}
 .market th,.market td {padding:12px 10px}
 .market th:first-child,.market td:first-child {padding-left:18px} .market th:last-child,.market td:last-child {padding-right:18px}
 .market th {padding-block:6px; white-space:nowrap; vertical-align:bottom}
-.market th button {border:0; background:none; padding:4px 0; color:var(--dim); font-size:13px} .market th button:hover {color:var(--ink)}
+.market th button .small {display:block; font-weight:400; font-size:12px}
+.market th button {border:0; text-align:left; background:none; padding:4px 0; color:var(--dim); font-size:13px} .market th button:hover {color:var(--ink)}
 .market th[aria-sort] button {color:var(--teal); font-weight:600}
 .market th[aria-sort=ascending] button::after {content:" ↑"} .market th[aria-sort=descending] button::after {content:" ↓"}
 .market tbody:last-child tr:last-child td {border-bottom:0}
 .market tr.sum:has(+tr.more:not([hidden])) td {border-bottom:0}
 .market tr.sum:hover td {background:#182331}
-.market .cell {display:block} .market .unit {display:block; font-size:12px; color:var(--dim)}
-.market .n {font-size:16px; font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap}
+.cell>* {display:block} .under {display:flex!important; flex-wrap:wrap; gap:0 7px; font-size:12px; line-height:1.55; color:var(--dim)}
+.market .under {flex-wrap:nowrap} .market .under,.acts button {white-space:nowrap}
+.n {font-size:16px; font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap}
 .market .price .n,.market .total .n {font-size:21px; line-height:1.25; letter-spacing:-.01em}
-.market .none {font-size:14px; font-weight:400; color:var(--dim)}
+.none {font-size:14px; font-weight:400; color:var(--dim)}
 .market h3 {display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden}
-.market .act {display:flex; flex-wrap:wrap; justify-content:flex-end; gap:2px 12px}
+.acts {display:flex; flex-direction:column; align-items:flex-end; gap:2px}
 .market .act .do {padding:3px 12px; min-height:34px} .market .act .link {font-size:13.5px}
 .market tr.more>td {padding:4px 18px 20px 18px}
-.market .facts {columns:2; column-gap:40px}
-.market .facts dl {display:block} .market .facts dl>div {display:grid; grid-template-columns:auto 1fr; break-inside:avoid}
 .why {border-top:1px solid var(--line); padding-top:14px}
 .why dl {grid-template-columns:auto minmax(0,1fr)}
 .empty {padding:34px 18px; text-align:center; color:var(--dim)} .empty>*+* {margin-top:12px}
@@ -132,9 +134,9 @@ th {color:var(--dim); font-weight:500; font-size:13px}
 #tray {position:sticky; bottom:12px; z-index:4; display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; width:fit-content; max-width:100%; margin:0 auto 16px; padding:8px 10px 8px 18px; border-radius:10px; background:#24344a; box-shadow:0 6px 24px #0008}
 dialog.wide {width:min(1080px,calc(100vw - 28px))}
 .vs {overflow-x:auto}
-.vs table {min-width:var(--least,0); table-layout:fixed} .vs th[scope=row] {width:108px; color:var(--dim)}
+.vs table {min-width:var(--least,0); table-layout:fixed} .vs th:first-child {width:min(20%,170px)} .vs th[scope=row] {color:var(--dim)}
 .vs td,.vs thead th {width:auto; vertical-align:top} .vs thead th {color:var(--ink); font-size:15px; font-weight:600}
-.vs .n {font-weight:600; font-size:16px} .vs .top .n {font-size:22px}
+.vs .top .n {font-size:22px}
 
 dialog {border:0; border-radius:12px; padding:24px; width:min(500px,calc(100vw - 28px)); max-height:calc(100dvh - 28px); overflow:auto; color:inherit; background:var(--raised); box-shadow:0 20px 60px #000a}
 dialog::backdrop {background:#05090fcc}
@@ -144,21 +146,20 @@ dialog::backdrop {background:#05090fcc}
 @media (min-width:1000px) {.narrow {display:none!important}}
 @media (max-width:999px) {
   .wish {grid-template-columns:1fr 1fr}
-  .wish:not(.all) .extra {display:none}
-  .switches #found {margin-left:0; flex-basis:100%}
+  .wish:not(.all) .extra,.wish:not(.all)~.switches .extra {display:none}
+  .switches #found {margin-left:0; flex:1 0 60%} .switches #again button {min-height:36px; padding:3px 12px}
   table.market,.market tbody {display:block} .market {background:none}
   .market thead {display:none}
   .market tbody.offer {background:var(--face); border-radius:10px; margin-bottom:12px; padding:14px 16px}
-  .market tr.sum {display:grid; grid-template-columns:repeat(3,1fr) auto; gap:12px 14px}
+  .market tr.sum {display:grid; grid-template-columns:repeat(4,1fr); gap:12px 10px}
   .market td,.market td:first-child,.market td:last-child {display:block; padding:0; border:0; text-align:left}
   .market tr.sum:hover td {background:none}
   .market td[data-k]::before {content:attr(data-k); display:block; font-size:12px; color:var(--dim)}
-  .market .name {order:-3; grid-column:1/4} .market .tick {order:-2; justify-self:end}
+  .market .name {order:-3; grid-column:1/4} .market .under {flex-wrap:wrap; white-space:normal} .market .tick {order:-2; justify-self:end}
   .market .price,.market .total {order:-1; grid-column:span 2} .market .price .n,.market .total .n {font-size:24px}
-  .market .rep {grid-column:span 2} .market .act {grid-column:1/-1; justify-content:flex-start; gap:8px 18px}
+  .market .rep {grid-column:span 2} .market .act {grid-column:1/-1} .acts {flex-flow:row wrap; align-items:center; gap:4px 20px}
   .market td.act::before {display:none} .market .act .do,.market .act .link {min-height:42px}
   .market tr.more>td {padding:12px 0 0}
-  .market .facts {columns:1}
 }
 @media (max-width:760px) {
   .split {grid-template-columns:1fr}
