@@ -71,7 +71,7 @@ class NoCenterRun(StreamingRun):
         self.wait_for(self.relays[name][0], lambda: is_open(port), "relay")
         return url
 
-    def url(self, relay: str) -> str:
+    def relay_url(self, relay: str) -> str:
         return self.relays[relay][1]
 
     def seller_url(self, name: str) -> str:
@@ -201,8 +201,8 @@ class NoCenterRun(StreamingRun):
         check("keys only with those who trade", set(keys) == {"alice", "bob", "direct", "buyer", "dora"})
 
     def with_relays(self, check, new_order) -> None:
-        said = self.look("buyer", self.url("relay-3"))["by"]["alice"]
-        check("found through a relay", (said["state"], said["heard_from"]) == ("fresh", [self.url("relay-3")]))
+        said = self.look("buyer", self.relay_url("relay-3"))["by"]["alice"]
+        check("found through a relay", (said["state"], said["heard_from"]) == ("fresh", [self.relay_url("relay-3")]))
         self.purchase("alice", check)
 
     def one_stopped(self, check, new_order) -> None:
@@ -210,11 +210,11 @@ class NoCenterRun(StreamingRun):
         self.kill_relay("relay-1")
 
         def old():
-            by = self.look("buyer", *(self.url(f"relay-{n}") for n in (1, 2, 3)))
+            by = self.look("buyer", *(self.relay_url(f"relay-{n}") for n in (1, 2, 3)))
             return by if by["by"]["alice"]["state"] != "fresh" else None
 
         found = self.until(old, "news about alice to grow old")
-        check("one is not reached, two are", [found["from"][self.url(f"relay-{n}")]["reached"] for n in (1, 2, 3)] == [False, True, True])
+        check("one is not reached, two are", [found["from"][self.relay_url(f"relay-{n}")]["reached"] for n in (1, 2, 3)] == [False, True, True])
         check("old news is called old", found["by"]["alice"]["state"] in ("old", "expired") and found["by"]["bob"]["state"] == "fresh")
         direct = self.look("buyer", options=["--direct"])["by"]["alice"]
         check("the seller itself still says it", (direct["state"], direct["heard_from"]) == ("fresh", [self.seller_url("alice")]))
@@ -226,36 +226,38 @@ class NoCenterRun(StreamingRun):
         out = self.nodes["liar"] / "addresses.json"
         with open(self.folder / f"{len(self.logs)}-liar.log", "w", encoding="utf-8") as log:
             self.logs.append(Path(log.name))
-            liar = spawn([sys.executable, str(Path(__file__).with_name("dishonest_relay.py")), self.url("relay-2"), "--hide", self.parties["bob"],
+            liar = spawn([sys.executable, str(Path(__file__).with_name("dishonest_relay.py")), self.relay_url("relay-2"), "--hide", self.parties["bob"],
                           "--out", str(out)], cwd=self.nodes["liar"], env=self.env, stdout=log, stderr=log)
         self.processes.append(liar)
         self.of_whom[liar] = "liar", "dishonest relay"
         self.wait_for(liar, out.exists, "dishonest relay")
         self.lies = json.loads(out.read_text(encoding="utf-8"))
         self.open_ports += [int(url.rpartition(":")[2]) for url in self.lies.values()]
-        honest = self.url("relay-2")
+        honest = self.relay_url("relay-2")
         self.other_price("bob", PRICE - 1)  # revision 2; the liar still repeats revision 1
         self.until(lambda: self.look("buyer", honest)["by"]["bob"]["state"] == "fresh", "the new listing")
 
         def alone(way: str) -> dict:
             return self.look("dora", self.lies[way])
 
-        changed, forged, replay, withheld, nonsense, slow = self.together(*(
-            lambda way=way: alone(way) for way in ("changed", "forged", "replay", "withhold", "nonsense", "slow")))
+        replay = alone("replay")  # before this buyer hears the new one from anybody else
+        check("a replaced listing does not come back", replay["by"]["bob"]["state"] in ("not listed", "expired")
+              and replay["by"]["bob"]["free"] is None and replay["sources"][0]["reached"])
+        changed, forged, withheld, nonsense, slow = self.together(*(
+            lambda way=way: alone(way) for way in ("changed", "forged", "withhold", "nonsense", "slow")))
         prices = {"alice": PRICE, "bob": PRICE - 1}
         everything = (changed, forged, replay, withheld, nonsense, slow)
         check("no lie changes a price or adds a listing", all({n: r["price"] for n, r in f["by"].items()} == prices for f in everything))
         check("a changed price is not believed", set(self.why(changed, "changed")) == {"bad signature"})
         check("a listing of a stranger is not shown", self.why(forged, "forged").get("not on the notice board") == 1)
-        check("a replaced listing does not come back", replay["by"]["bob"]["state"] in (None, "not listed", "expired", "fresh")
-              and not (replay["by"]["bob"]["heard_from"] == [self.lies["replay"]] and replay["by"]["bob"]["state"] == "fresh"))
         check("silence hides nobody", withheld["by"]["bob"]["buy_with"] is not None)
         both = self.look("dora", self.lies["withhold"], honest)
         check("silence is noticed", both["from"][self.lies["withhold"]]["says_nothing_about"] == [self.ref("bob")]
               and both["by"]["bob"]["heard_from"] == [honest])
         check("nonsense and silence are not reached", not (nonsense["sources"][0]["reached"] or slow["sources"][0]["reached"]))
-        all_of_them = self.look("buyer", *self.lies.values(), honest)["by"]
-        check("among six liars the truth wins", all(all_of_them[n]["state"] == ("fresh" if n == "bob" else all_of_them[n]["state"]) for n in prices))
+        lies = [url for way, url in self.lies.items() if way != "honest"]
+        all_of_them = self.look("buyer", *lies, honest, options=["--direct"])["by"]
+        check("among six liars the truth wins", all((r["state"], r["free"] > 0, r["price"]) == ("fresh", True, prices[n]) for n, r in all_of_them.items()))
         check("the replaced revision cannot be bought", "the listing changed" in self.cli("buyer", *self.order("bob", 1), code=1).stderr)
         self.other_price("bob", PRICE)  # revision 3, as in the beginning
 
@@ -270,7 +272,7 @@ class NoCenterRun(StreamingRun):
 
     def replaced(self, check, new_order) -> None:
         """A new, empty relay takes the place of the first one. It also listens to two liars."""
-        fourth = self.start_relay("relay-4", relays=[self.lies["changed"], self.lies["replay"], self.url("relay-2")], sellers=[self.seller_url("alice")])
+        fourth = self.start_relay("relay-4", relays=[self.lies["changed"], self.lies["replay"], self.relay_url("relay-2")], sellers=[self.seller_url("alice")])
         self.until(lambda: all(r["state"] == "fresh" for r in self.look("dora", fourth)["by"].values()), "both sellers at the new relay")
         check("the new relay knows both after a moment", True)
         self.purchase("bob", check, revision=3)
