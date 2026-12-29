@@ -145,8 +145,13 @@ def test_reading_goes_on_after_lost_connections(world):
     pieces = [f"第{n}句🙂。" for n in range(30)]
     w = world(backend=Writer(*pieces))
     w.backend.gate_at = 15
-    buyer = w.buyer(cuts=[1, 1, 0, 2])
-    threading.Timer(0.6, w.backend.go.set).start()
+    buyer = w.buyer(cuts=[1, 0, 0, 2])
+
+    def go_on():  # after three lost connections, however long they took
+        until(lambda: buyer.wire.reads >= 4)
+        w.backend.go.set()
+
+    threading.Thread(target=go_on, daemon=True).start()
     heard = []
     stream = buyer.run(w.buy(buyer, most=1000), heard.append)
     assert "".join(heard) == stream.text == "".join(pieces), "no gap and nothing twice"

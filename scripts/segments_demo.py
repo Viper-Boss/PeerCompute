@@ -9,6 +9,7 @@ sold twice and nothing old was believed.
 
 import json
 import secrets
+import sys
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -34,6 +35,7 @@ def main() -> int:
 
     def step(name: str, passed: bool, **numbers) -> None:
         steps.append({"step": name, "passed": bool(passed), **numbers})
+        print(name, file=sys.stderr, flush=True)  # tells a slow run from one that hangs
 
     terms = Terms(model="simulated", revision="none", weights_sha256="none", quantization="none", license="none", backend="simulated",
                   max_prompt_chars=100, max_output_tokens=10)
