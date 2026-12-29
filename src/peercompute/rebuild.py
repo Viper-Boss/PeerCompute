@@ -396,6 +396,11 @@ def private_texts(home: Path) -> list[str]:
                 for (delivery,) in db.execute("SELECT delivery FROM orders"):
                     look(json.loads(delivery) if delivery else None)
                     records += 1
+                tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                for table in sorted(tables & {"streams", "staged"}):  # answers paid by use
+                    for (output,) in db.execute(f"SELECT output FROM {table}"):
+                        look(output, "output")
+                        records += 1
         except (ValueError, sqlite3.Error, RecursionError):
             raise ChainError("orders.sqlite cannot be read, so it cannot be looked for") from None
     if not records:  # a wrong folder must not look like a clean result
