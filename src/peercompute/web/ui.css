@@ -23,6 +23,7 @@ small,.small {font-size:13px}
 
 /* frame */
 .in {max-width:1360px; margin:auto; padding-inline:var(--gap)}
+html {scroll-padding-top:40px}
 .strip {position:sticky; top:0; z-index:5; background:#0a1018; border-bottom:1px solid var(--line); color:var(--dim); font-size:12.5px}
 .strip .in {display:flex; gap:4px 14px; padding-block:4px}
 .strip b {color:var(--warn); font-weight:600; white-space:nowrap}
@@ -125,6 +126,7 @@ th {color:var(--dim); font-weight:500; font-size:13px}
 .acts {display:flex; flex-direction:column; align-items:flex-end; gap:2px}
 .market .act .do {padding:3px 12px; min-height:34px} .market .act .link {font-size:13.5px}
 .market tr.more>td {padding:4px 18px 20px 18px}
+.market .more table :is(th,td) {padding:8px 0; white-space:normal}
 .why {border-top:1px solid var(--line); padding-top:14px}
 .why dl {grid-template-columns:auto minmax(0,1fr)}
 .empty {padding:34px 18px; text-align:center; color:var(--dim)} .empty>*+* {margin-top:12px}

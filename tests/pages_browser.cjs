@@ -265,7 +265,7 @@ async function main() {
     await seller.context().close();
   }
   const stranger = await open(urls.hall.split("#")[0], 800);
-  await stranger.getByText("请从终端显示的完整地址打开").waitFor();
+  await stranger.getByText("请从终端显示的完整地址打开").first().waitFor();
   await browser.close();
   const real = seen.filter(line => !line.includes("401"));
   assert.deepEqual(real, []);
