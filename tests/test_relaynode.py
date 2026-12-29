@@ -228,7 +228,8 @@ def test_rude_answers(how, monkeypatch):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     began = time.monotonic()
     try:
-        with httpx.Client(trust_env=False) as client, pytest.raises(ConnectionError):
+        why = {"huge": "too much or too slow", "slow": "too much or too slow", "elsewhere": "answered 302"}.get(how, "not understood")
+        with httpx.Client(trust_env=False) as client, pytest.raises(ConnectionError, match=why):
             ask(client, f"http://127.0.0.1:{server.server_port}")
         assert time.monotonic() - began < 5
     finally:
