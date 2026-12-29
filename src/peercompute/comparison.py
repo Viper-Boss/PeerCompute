@@ -29,27 +29,29 @@ def workload(info, now, capacity):
     if not isinstance(data, dict):
         return {}
     when = data.get("observed_at")
-    slots, used = data.get("slots"), data.get("running")
+    slots, used, kept = data.get("slots"), data.get("running"), data.get("reserved", 0)
     if (
         type(when) is not int
         or not -2 <= now - when <= 15
         or type(slots) is not int
         or slots != capacity
         or type(used) is not int
-        or not 0 <= used <= slots
+        or type(kept) is not int
+        or not 0 <= used <= used + kept <= slots
         or type(data.get("queued")) is not int
         or data["queued"] != 0
-        or (info.get("can_start") is True and used == slots)
+        or (info.get("can_start") is True and used + kept == slots)
     ):
         return {}
-    result = {"slots": slots, "running": used, "queued": 0, "reported_at": when}
+    result = {"slots": slots, "running": used, "reserved": kept, "queued": 0, "reported_at": when}
     if "pool" in data:
         shared = data["pool"] if isinstance(data["pool"], dict) else {}
-        limit, busy = shared.get("slots"), shared.get("running")
-        if (type(limit) is not int or type(busy) is not int or not used <= busy <= limit <= 64
-                or (info.get("can_start") is True and busy == limit)):
+        limit, busy, held = shared.get("slots"), shared.get("running"), shared.get("reserved", 0)
+        if (any(type(n) is not int for n in (limit, busy, held))
+                or not (used <= busy <= busy + held <= limit <= 64 and kept <= held)
+                or (info.get("can_start") is True and busy + held == limit)):
             return {}
-        result["pool"] = {"slots": limit, "running": busy}
+        result["pool"] = {"slots": limit, "running": busy, "reserved": held}
     sample = data.get("sample_state")
     if sample in ("insufficient", "descriptive", "estimated"):
         result["sample_state"] = sample

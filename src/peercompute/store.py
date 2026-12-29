@@ -34,6 +34,18 @@ ADDED_LATER = ("result_ttl", "erase_after", "pay_by", "deliver_by")
 # the pause is stored, neither can happen until `end_pause` has decided which orders are refunded.
 NOT_PAUSED = "NOT EXISTS (SELECT 1 FROM settings WHERE name='paused' AND value<>0)"
 
+# One for each order, ever. Whether it was used is told by the state of the order. `until` is by the clock of
+# this computer, not by the chain. Removed after a day.
+RESERVATIONS = """
+CREATE TABLE IF NOT EXISTS reservations (
+  order_id TEXT PRIMARY KEY,
+  buyer TEXT NOT NULL,
+  made_at INTEGER NOT NULL,
+  until INTEGER NOT NULL,
+  signed TEXT
+)
+"""
+
 FINISHED = ("closed", "refunded")
 OPEN = "state NOT IN ('closed', 'refunded')"
 
@@ -59,6 +71,7 @@ class Store:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA secure_delete=ON")
         self._db.execute(SCHEMA)
+        self._db.execute(RESERVATIONS)
         self._db.execute("CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value INTEGER NOT NULL)")
         if self._db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flags'").fetchone():
             # A development version (10fac0f) kept its pause here. Taken over once: afterwards a setting exists.
@@ -141,6 +154,32 @@ class Store:
             if stored:
                 return None
             return "full" if self._db.execute(f"SELECT {NOT_PAUSED}").fetchone()[0] else "paused"
+
+    # -- slots kept for orders that are not paid yet ------------------------------------------------
+    def reservation(self, order_id: str) -> sqlite3.Row | None:
+        rows = self._all("SELECT * FROM reservations WHERE order_id=?", order_id)
+        return rows[0] if rows else None
+
+    def add_reservation(self, order_id: str, buyer: str, now: int, until: int, signed: str | None) -> None:
+        self._run("INSERT INTO reservations VALUES (?,?,?,?,?)", order_id, buyer, now, until, signed)
+
+    def end_reservation(self, order_id: str, now: int) -> None:
+        self._run("UPDATE reservations SET until=MIN(until, ?) WHERE order_id=?", now, order_id)
+
+    def held(self, now: int) -> list[sqlite3.Row]:
+        """Reservations that still keep a slot."""
+        return self._all(
+            "SELECT r.* FROM reservations r JOIN orders o ON o.id=r.order_id WHERE o.state='quoted' AND r.until > ?", now)
+
+    def unpaid_reservations(self, buyer: str, since: int) -> list[sqlite3.Row]:
+        """Those of one buyer without a known payment, oldest first."""
+        return self._all(
+            "SELECT r.* FROM reservations r LEFT JOIN orders o ON o.id=r.order_id WHERE r.buyer=? AND r.made_at > ?"
+            " AND (o.id IS NULL OR (o.state='quoted' AND o.deliver_by IS NULL)) ORDER BY r.made_at",
+            buyer, since)
+
+    def forget_reservations(self, before: int) -> None:
+        self._run("DELETE FROM reservations WHERE made_at < ?", before)
 
     def open_count(self) -> int:
         return self._all(f"SELECT COUNT(*) n FROM orders WHERE {OPEN}")[0]["n"]

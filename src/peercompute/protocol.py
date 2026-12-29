@@ -120,6 +120,39 @@ class SignedFetch(Message):
     signature: Signature
 
 
+class SlotRequest(Message):
+    """The buyer of a quote asks for a slot before paying, or gives it back. The order id covers the rest: buyer,
+    price, terms and, for a node, its configuration."""
+
+    orderId: Bytes32
+    release: UInt = Field(le=1)
+    issuedAt: UInt
+
+
+class SignedSlotRequest(Message):
+    request: SlotRequest
+    signature: Signature
+
+
+NOWHERE = "0x" + 32 * "00"  # node and pool of a seller without one
+
+
+class Reservation(Message):
+    """Signed by the seller: until then a slot is kept for this order. It is no payment and no promise after that."""
+
+    orderId: Bytes32
+    buyer: Address
+    node: Bytes32
+    version: UInt
+    pool: Bytes32
+    expiresAt: UInt
+
+
+class SignedReservation(Message):
+    reservation: Reservation
+    signature: Signature
+
+
 class NodeChallenge(Message):
     """Signed by a seller to have a node certified; its digest is also what the World ID proof is bound to."""
 
@@ -179,6 +212,15 @@ _TYPES: dict[type[Message], list[tuple[str, str]]] = {
         ("expiresAt", "uint64"),
     ],
     ResultFetch: [("orderId", "bytes32"), ("issuedAt", "uint64")],
+    SlotRequest: [("orderId", "bytes32"), ("release", "uint64"), ("issuedAt", "uint64")],
+    Reservation: [
+        ("orderId", "bytes32"),
+        ("buyer", "address"),
+        ("node", "bytes32"),
+        ("version", "uint64"),
+        ("pool", "bytes32"),
+        ("expiresAt", "uint64"),
+    ],
     Receipt: [
         ("orderId", "bytes32"),
         ("requestDigest", "bytes32"),

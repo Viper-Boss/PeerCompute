@@ -139,8 +139,8 @@ def find(entries: list[Entry], ref: str) -> Entry:
     raise BuyerError("no such listing; use SELLER/NAME as `market list` shows it")
 
 
-def readiness(entry: Entry, info: dict, *, quoted: bool = False) -> str:
-    """An issued quote already holds a place but does not reserve computing time."""
+def readiness(entry: Entry, info: dict, *, reserved: bool = False) -> str:
+    """With a reservation, the order already has its place and its slot, which others see as taken."""
     listing = entry.listing
     binding = listing.binding and listing.binding.model_dump()
     if (info.get("seller"), info.get("escrow"), info.get("price"), info.get("terms"),
@@ -151,7 +151,9 @@ def readiness(entry: Entry, info: dict, *, quoted: bool = False) -> str:
         return "differs from listing"
     if info.get("accepting") is not True:
         return "paused"
-    if not quoted and info.get("has_free_place") is not True:
+    if reserved:
+        return "available"
+    if info.get("has_free_place") is not True:
         return "full"
     if info.get("can_start") is not True:
         return "busy" if info.get("can_start") is False else "capacity unknown"
@@ -167,11 +169,11 @@ def availability(service: BuyerService, entry: Entry) -> str:
 
 
 def recheck(service: BuyerService, entry: Entry, offer: Offer) -> None:
-    """Recheck after human confirmation and again after a new token approval.
-    A read cannot reserve a slot or prevent an update while the funding transaction is in flight.
+    """After human confirmation and again after a new token approval, each time with a reserved slot.
+    Nothing can prevent an update of the listing while the funding transaction is in flight.
     """
     info = service.info(entry.listing.url, timeout=3)
-    state = readiness(entry, info, quoted=True)
+    state = readiness(entry, info, reserved=True)
     if state != "available":
         raise BuyerError(f"provider is {state}; no order was funded")
     current = find(read_board(service.chain)[0], entry.ref)

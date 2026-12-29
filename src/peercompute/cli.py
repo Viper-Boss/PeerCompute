@@ -376,10 +376,13 @@ def buyer_buy(
     text = prompt_file.read_text(encoding="utf-8-sig") if prompt_file else prompt
     service = _buyer(rpc, deployment, home)
     offer = service.request_offer(url, max_spend, seller, weights)
-    _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wait)
+    can_reserve = isinstance(service.info(url).get("reservations"), dict)
+    if not can_reserve:
+        typer.echo("this seller runs an earlier version and cannot reserve a slot: a paid order may have to wait")
+    _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wait, reserve=can_reserve)
 
 
-def _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wait, *, entry=None, **costs) -> None:
+def _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wait, *, entry=None, reserve=True, **costs) -> None:
     """From an offer that was checked to the end of the order: show it, ask, pay, receive, ask again."""
     show({"seller": offer.quote.seller, "price": offer.quote.amount, "terms": offer.terms.model_dump(),
           "deliver_within_s": offer.quote.deliveryWindow, "review_within_s": offer.quote.reviewWindow,
@@ -389,13 +392,23 @@ def _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wai
         typer.confirm(f"Lock {offer.quote.amount} base units of test mUSD?", abort=True)
     guard = (lambda: trading.recheck(service, entry, offer)) if entry else None
     purchase = service.fund(url, offer, text, max_tokens, round(temperature * 1000), seed,
-                            before_payment=guard)
+                            before_payment=guard, reserve=reserve)
     typer.echo(f"order {purchase.order_id}\nfunded in {purchase.fund_tx}")
     _deliver(service, purchase, wait)
     if yes or typer.confirm("Confirm delivery and pay the seller?"):
         typer.echo(f"settled in {_send(service, 'confirm', purchase.order_id)}")
     else:
         typer.echo("Not confirmed. " + _options(service, purchase.order_id))
+
+
+@buyer.command("release")
+def buyer_release(order_id: str, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME):
+    """Give back the slot reserved for an order that you will not pay, for example after a crash."""
+    service = _buyer(rpc, deployment, home, "require", order_id)
+    if (state := service.order(order_id).state) != "None":
+        raise BuyerError(f"the order is {state}, not unpaid; the reservation was left alone")
+    service.release(service.load(order_id).url, order_id)
+    typer.echo("released; nothing was paid. A new purchase needs a new quote")
 
 
 @buyer.command("fetch")

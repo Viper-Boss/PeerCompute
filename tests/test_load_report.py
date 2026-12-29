@@ -237,7 +237,7 @@ def test_provider_publication_opt_in_and_comparison_view():
     from peercompute.provider import ProviderService
 
     config = ProviderConfig.model_validate(CONFIG)
-    store = SimpleNamespace(open_offers=list, setting=lambda _: None, counts=dict, open_count=lambda: 0)
+    store = SimpleNamespace(open_offers=list, setting=lambda _: None, counts=dict, open_count=lambda: 0, held=lambda _: [])
     chain = SimpleNamespace(
         account=SimpleNamespace(address="seller"),
         balance=lambda _: 0,

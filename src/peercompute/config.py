@@ -32,6 +32,8 @@ class OfferConfig(Strict):
     # What this provider waits for. A model server may go on after a timeout and needs a limit of its own.
     max_concurrency: int = Field(1, ge=1, le=64)
     inference_timeout: int = Field(120, ge=1, le=3600)
+    # How long a slot is kept for a buyer who is about to pay. Long enough for two transactions and the request.
+    reservation_ttl: int = Field(60, ge=20, le=300)
 
     @model_validator(mode="after")
     def _windows(self):
