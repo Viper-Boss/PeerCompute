@@ -360,6 +360,11 @@ class Chain:
         used = [self.w3.eth.get_transaction_receipt(tx) for tx in found]
         return sum(r["gasUsed"] * r["effectiveGasPrice"] for r in used if r["from"] == self.account.address)
 
+    def paid_in(self, order_id: str) -> int | None:
+        """The block with the payment of an order, on the chain as it is now."""
+        logs = self.escrow.events.Funded.get_logs(argument_filters={"orderId": order_id}, from_block=0)
+        return logs[-1]["blockNumber"] if logs else None
+
     def find_fund_tx(self, order_id: str) -> str | None:
         """The payment of an order, in case this buyer stopped before writing it down."""
         logs = self.escrow.events.Funded.get_logs(argument_filters={"orderId": order_id}, from_block=0)
