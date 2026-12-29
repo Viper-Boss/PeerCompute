@@ -18,7 +18,7 @@ from eth_utils import is_address, to_checksum_address
 from requests import RequestException
 from web3.exceptions import Web3Exception
 
-from . import adaptive, comparison, compat, counterparties, devchain, disputes, failover, idle, metering, negotiation, nodes, sampling, selection, upgrade, webui, worldid
+from . import adaptive, comparison, compat, counterparties, devchain, disputes, failover, idle, metering, negotiation, nodes, sampling, selection, upgrade, usdc, webui, worldid
 from . import review as reviewing
 from . import market as trading
 from .advice import advise, as_text, deadline_view, deadlines, moment, passed
@@ -129,7 +129,19 @@ def dev_extend(out: Path, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
 def dev_faucet(address: str, amount: int = 5_000_000, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
     """Give an address worthless test money (base units, 6 decimals)."""
     devchain.faucet(rpc, Deployment.load(deployment), address, amount)
-    typer.echo(f"sent {amount} base units of mUSD and 1 test ETH to {address}")
+    typer.echo(f"sent {amount} base units of the simulated USDC and 1 test ETH to {address}")
+
+
+@dev.command("coin")
+def dev_coin(rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
+    """Check the coin and the contracts of the deployment file against the code this program knows. Only reads."""
+    known = Deployment.load(deployment)
+    chain = Chain(rpc, known)
+    pinned = {"escrow": known.escrow, **{c.needed[0]: c.deployment.escrow for c in chain.markets()},
+              **{c.field: c.deployment.escrow for c in chain.by_use()}}  # each of them was checked when it was opened
+    show({"coin": chain.asset.view(), "settlement_contracts": pinned, "real_usdc": "not usable in this version",
+          "public_test_networks": {"enabled": False, "source": usdc.SOURCE, "coins": {
+              name: {"chain_id": a.chain_id, "address": a.address} for name, a in usdc.TESTNETS.items()}}})
 
 
 @dev.command("idle-signals")
@@ -484,7 +496,7 @@ def _deliver(service: BuyerService, purchase, wait: float, *, resume: bool = Fal
 @buyer.command("buy")
 def buyer_buy(
     url: str,
-    max_spend: Annotated[int, typer.Option(help="Spending limit in base units of mUSD.")],
+    max_spend: Annotated[int, typer.Option(help="Spending limit in base units of the simulated USDC.")],
     prompt: Annotated[str, typer.Option(help="Prompt text. Visible in shell history; prefer --prompt-file.")] = "",
     prompt_file: Annotated[Path | None, typer.Option(help="Read the prompt from a file.")] = None,
     max_tokens: int = 256,
@@ -517,7 +529,7 @@ def _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wai
           "max_output_tokens_requested": max_tokens, **costs})
     typer.echo(LIMITS + " The provider can read your prompt.")
     if not yes:
-        typer.confirm(f"Lock {offer.quote.amount} base units of test mUSD?", abort=True)
+        typer.confirm(f"Lock {offer.quote.amount} base units of the simulated USDC?", abort=True)
     agreed = time.monotonic()
     recheck = (lambda: trading.recheck(service, entry, offer, priced)) if entry else None
     guard = (lambda new: failover.guard(service.chain, service.home, text, offer.quote.seller, new, instead_of)) if entry else None
@@ -1253,7 +1265,7 @@ def _asker(chain: MarketChain, home: Path = BUYER_HOME) -> BuyerService:
 @market.command("compare")
 def market_compare(
     model: str = "",
-    max_price: Annotated[int | None, typer.Option(min=0, help="Base units of test mUSD.")] = None,
+    max_price: Annotated[int | None, typer.Option(min=0, help="Base units of the simulated USDC.")] = None,
     probe: Annotated[bool, typer.Option("--probe", help="Ask listed local providers for current load.")] = False,
     demo: Annotated[bool, typer.Option("--demo", help="Use only synthetic examples without a chain.")] = False,
     html: Annotated[Path | None, typer.Option(help="Save a new, offline .html file.")] = None,
@@ -1354,7 +1366,7 @@ def market_negotiate(
 def market_buy(
     listing: Annotated[str, typer.Argument(help="SELLER/NAME as shown by `market list`.")],
     revision: Annotated[int, typer.Option(help="The revision you looked at. Any later change is refused.")],
-    max_spend: Annotated[int, typer.Option(help="Spending limit in base units of mUSD, fee included.")],
+    max_spend: Annotated[int, typer.Option(help="Spending limit in base units of the simulated USDC, fee included.")],
     prompt: Annotated[str, typer.Option(help="Prompt text. Visible in shell history; prefer --prompt-file.")] = "",
     prompt_file: Annotated[Path | None, typer.Option(help="Read the prompt from a file.")] = None,
     max_tokens: int = 256,
@@ -1487,7 +1499,7 @@ def market_hall(
 
 @market.command("api")
 def market_api(
-    max_spend: Annotated[int, typer.Option(min=1, help="Most that one request may cost, in base units of mUSD.")],
+    max_spend: Annotated[int, typer.Option(min=1, help="Most that one request may cost, in base units of the simulated USDC.")],
     budget: Annotated[int, typer.Option(min=1, help="Most that all requests of this folder may cost together, earlier ones included.")],
     port: PagePort = 8813, verifiers: Verifiers = None, evidence: EvidenceFiles = None,
     rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME,
