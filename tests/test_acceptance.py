@@ -22,6 +22,8 @@ def test_the_whole_trade(tmp_path):
     assert before == after == 10_000_000
     assert report["simulated"] and set(report["not_proven"]) >= {"model", "quality", "network", "money"}
     text = acceptance.markdown(report)
+    guide = (Path(__file__).resolve().parents[1] / "docs" / "acceptance.zh-CN.md").read_text(encoding="utf-8")
+    assert [line for line in text.splitlines() if line.startswith("|") and line not in guide] == []  # the tables there are these
     assert "没有全部通过" not in text and all(s["title"] in text for s in scenes) and all(t in text for t in report["not_proven"].values())
 
 

@@ -280,17 +280,20 @@ def markdown(report: dict) -> str:
     def row(*cells) -> str:
         return "| " + " | ".join(map(str, cells)) + " |"
 
-    def moved(pair: list[int] | None) -> list[str]:
-        return [coins(pair[0]), coins(pair[1]), ("+" if pair[1] > pair[0] else "") + coins(pair[1] - pair[0])] if pair else ["—"] * 3
+    def moved(pair: list[int]) -> list[str]:
+        return [coins(pair[0]), coins(pair[1]), ("+" if pair[1] > pair[0] else "") + coins(pair[1] - pair[0]) if pair[0] != pair[1] else "不变"]
+
+    def whole(pair: list[int] | None) -> str:
+        return "{} → {}<br>**{}**".format(*moved(pair)) if pair and pair[0] != pair[1] else f"{coins(pair[0])}<br>不变" if pair else "—"
 
     names = {"buyer": "买家一", "dora": "买家二", "alice": "卖家甲", "bob": "卖家乙", "direct": "直连卖家", "maintenance": "维护费账户", "reviewer": "复核人"}
     states = {"Settled": "已结算", "Rejected": "已拒收", "Refunded": "已退款", None: "没有新订单"}
     lines = ["模拟 USDC，仅本机测试链。单位 mUSD，没有价值。" + ("全部通过。" if report["passed"] else "**没有全部通过。**"), "",
-             row("场景", "结果", "买家前", "买家后", "差", "卖家前", "卖家后", "差", "维护费前", "维护费后", "差", "合计"), row(*["---"] * 2, *["---:"] * 10)]
+             row("场景", "订单", "买家：前 → 后", "卖家：前 → 后", "维护费账户：前 → 后", "三方差额合计"), row(*["---"] * 5, "---:")]
     for r in report["scenarios"]:
         if "balances" in r:
             pairs = [r["balances"].get(r["buyer_was"]), r["balances"].get(r["seller_was"]), r["balances"].get("maintenance")]
-            lines.append(row(f"{KINDS[r['kind']]}：{r['title']}", states[r["state"]] if r["passed"] else "**失败**", *(c for p in pairs for c in moved(p)),
+            lines.append(row(f"{KINDS[r['kind']]}：{r['title']}", states[r["state"]] if r["passed"] else "**失败**", *map(whole, pairs),
                              sum(b - a for a, b in filter(None, pairs))))
     if report.get("totals"):
         lines += ["", row("从头到尾", "开始", "结束", "差"), row("---", *["---:"] * 3)]

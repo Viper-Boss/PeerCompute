@@ -230,4 +230,4 @@ uv run peercompute upgrade check .peercompute/provider
 
 ## 8. 这份指南没有证明什么
 
-没有真实模型，没有评判回答质量，没有跨网络实测，没有真实 USDC。完整清单见[联合验收](acceptance.zh-CN.md#没有证明的事)。
+没有真实模型，没有评判回答质量，没有跨网络实测，没有真实 USDC。完整清单见[联合验收](acceptance.zh-CN.md#6-没有证明的事)。
