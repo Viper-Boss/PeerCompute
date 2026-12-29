@@ -174,7 +174,18 @@ async function showCase(o, root) {
 // -- the seller's list -----------------------------------------------------------------------------------
 let shownCase = null;
 async function loadCases() {
-  const found = await api("cases"), root = $("cases");
+  const root = $("cases");
+  let place = null;
+  ghosts(root);
+  try {
+    const found = await api("cases");
+    recovered(root);
+    redraw(root, () => { place = showCases(found); });
+    if (shownCase) await showCase({order: shownCase}, place);
+  } catch (error) { failed(root, error, loadCases); }
+}
+function showCases(found) {
+  const root = $("cases");
   root.replaceChildren();
   const box = el("div", "panel stack", null, root), top = el("div", "row spread", null, box);
   el("h2", "", "争议中心（演练）", top);
@@ -202,5 +213,5 @@ async function loadCases() {
     if (found.total > found.orders.length) el("p", "dim small", "只显示最近 " + found.orders.length + " 单，共 " + found.total + " 单。", box);
   }
   box.append(place);
-  if (shownCase) await open(shownCase);
+  return place;
 }

@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from . import casefile, disputes, idle, market
 from .chain import UNREACHABLE, ChainError, StagedOrder
 from .config import ProviderConfig
+from .income import Income
 from .protocol import Delivery, fee_on
 from .provider import ProviderService, Refused
 from .webui import Yes
@@ -179,6 +180,7 @@ class Owner:
     def __init__(self, service: ProviderService, path: Path, home: Path):
         self.service, self.path, self.home = service, Path(path).resolve(), home
         self._lock = threading.Lock()
+        self._income = Income(service.chain, service.address)
 
     # -- looking ------------------------------------------------------------------------------------
     def _read(self) -> tuple[bytes, str]:
@@ -198,6 +200,10 @@ class Owner:
             listings = self._listings()
         except (ChainError, *UNREACHABLE):
             listings = None
+        try:
+            income = self._income.view()
+        except (ChainError, *UNREACHABLE):
+            income = None
         said = config.pricing and config.pricing.model_dump()
         return {
             "version": self._read()[1], "market": service.chain.fee_bps > 0, "model": config.terms.model,
@@ -206,7 +212,7 @@ class Owner:
                                  for k, v in said.items()},
             "idle": rules and {**{k: getattr(rules, k) for k in IdleWanted.model_fields if k != "version"},
                                "allowed": permitted, "listing": rules.listing},
-            "orders": self.orders(), "listings": listings,
+            "orders": self.orders(), "listings": listings, "income": income,
         }
 
     def orders(self) -> list[dict]:

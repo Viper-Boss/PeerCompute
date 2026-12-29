@@ -312,88 +312,6 @@ function showQuote() {
   if (!timer.textContent.startsWith("已过期")) quoteTimer = setInterval(tick, 500);
 }
 
-// -- orders -----------------------------------------------------------------------------------------
-const PHASES = {paying: "正在提交付款，请勿重复下单。", working: "正在等卖家返回结果。可以关闭页面，稍后再取回。"};
-let orderTimer = null, lastOrders = "";
-async function loadOrders(force) {
-  clearTimeout(orderTimer);
-  const said = await api("orders"), text = JSON.stringify(said.orders.map(o =>
-    ({...o, deliver_in: o.deliver_in && Math.ceil(o.deliver_in / 20), review_in: o.review_in && Math.ceil(o.review_in / 20)})));
-  if (force || text !== lastOrders) showOrders(said);
-  lastOrders = text;
-  if (!$("orders").hidden) orderTimer = setTimeout(() => loadOrders().catch(e => toast(e.message, true)),
-    said.orders.some(o => PHASES[o.phase]) ? 1500 : 6000);
-}
-async function act(o, action) {
-  const out = o.outcomes[action], missing = action === "confirm" && o.answer !== "ready";
-  const words = {
-    confirm: {title: "验收并付款", yes: "确认验收", agree: "我已查看结果，同意把款项付给卖家。", warn: "验收后不能撤回。"},
-    reject: {title: "拒收已交付的结果", yes: "确认拒收", danger: true, agree: "我明白拒收只退回一半，且不能撤回。",
-      warn: "这不是取消付款。卖家已经交付，按演示规则双方各得一半，卖家那一半再扣 1% 维护费。"},
-    refund: {title: "全额退款", yes: "确认退款", agree: "卖家逾期未交付，我要求全额退款。"}}[action];
-  if (missing) {
-    words.warn = "你还没有收到通过校验的结果。现在验收，钱会付给卖家，且不能撤回。";
-    words.agree = "我没有可用的结果，仍然同意付款。";
-  }
-  const yes = await ask({...words, lines: [["退给你", usd(out.back)], ["卖家净得", usd(out.seller)], ["维护费", usd(out.fee)]]});
-  if (!yes) return;
-  const said = await api("orders/" + o.order + "/" + action, {amount: o.amount, agreed: true, without_answer: missing});
-  rows = [];  // the seller's record has changed: ask again, and do not show the old score until then
-  for (const id of ["offers", "excluded"]) $(id).replaceChildren();
-  toast(said.already ? "这一单之前已经处理过，没有重复扣款。" : "已完成：" + DONE[said.state][0]);
-  await Promise.all([loadOrders(true), loadState()]);
-}
-function showOrders({orders, total}) {
-  const root = $("orders");
-  root.replaceChildren();
-  if (!orders.length) note(root, "还没有订单。在“找算力”里选择卖家并获取报价。");
-  for (const o of orders) {
-    const card = el("article", "panel stack", null, root), top = el("div", "row spread", null, card);
-    card.id = "order-" + o.order;
-    el("h3", "said", o.model || "订单 " + brief(o.order), top);
-    top.append(pill(...(o.phase === "paying" ? ["正在付款", "amber"] : DONE[o.state] || DONE.unknown)));
-    if (o.state === "unusable") { note(card, o.trouble, "red"); continue; }
-    const finished = {Settled: "confirm", Rejected: "reject", Refunded: "refund"}[o.state], out = finished && o.outcomes[finished];
-    pairs(card, [["金额", usd(o.amount)], ["卖家", brief(o.seller)], ["订单号", brief(o.order)], ["替换原单", o.instead_of && brief(o.instead_of)], ["方式", o.way === "direct" ? "直连，零维护费" : null],
-      ["交付期限还剩", o.state === "Funded" ? (o.deliver_in ? span(o.deliver_in) : "已过期") : null],
-      ["验收期还剩", o.state === "Delivered" ? (o.review_in ? span(o.review_in) : "已结束，不能再拒收") : null],
-      ["退给你", out && usd(out.back)], ["卖家净得", out && usd(out.seller)], ["维护费", out && usd(out.fee)]]);
-    if (PHASES[o.phase]) note(card, PHASES[o.phase]);
-    else if (o.trouble) note(card, o.trouble, "amber");
-    if (o.state === "Delivered") note(card, "请先查看结果，再选择验收或拒收。程序不会替你自动验收。验收期过后，卖家可以自行收款。");
-    const answer = el("div", "", null, card), row = el("div", "row", null, card);
-    const reveal = async () => {
-      const a = await api("orders/" + o.order + "/answer");
-      open.add(o.order);
-      answer.className = "stack";
-      answer.replaceChildren();
-      el("small", "dim", "你的问题", answer);
-      el("pre", "", a.prompt, answer);
-      el("small", "dim", "卖家返回的结果（输出 " + a.tokens_out + " token，卖家自报）", answer);
-      el("pre", "", a.output, answer);
-    };
-    if (o.answer === "ready") {
-      button(row, open.has(o.order) ? "收起结果" : "查看结果", "plain", async () => {
-        if (open.has(o.order)) { open.delete(o.order); await loadOrders(true); } else { await reveal(); await loadOrders(true); }
-      });
-      if (open.has(o.order)) reveal().catch(e => toast(e.message, true));
-    } else if (o.actions.includes("fetch")) {
-      button(row, "取回结果（不再付款）", "do", async () => { await api("orders/" + o.order + "/fetch", {}); open.add(o.order); await loadOrders(true); });
-    }
-    if (o.actions.includes("confirm")) button(row, "验收并付款", "do", () => act(o, "confirm"));
-    if (o.actions.includes("reject")) button(row, "拒收（退回一半）", "danger", () => act(o, "reject"));
-    if (["None", "unpaid", "Refunded", "Rejected", "Settled"].includes(o.state) && !PHASES[o.phase]) button(row, "换个卖家", "plain", () => startSwitch(o));
-    else if (o.state === "Funded") note(card, "这一单还没有结束。在它结束之前，只查询原单，不会再次付款，也不会把问题发给别的卖家。");
-    if (o.actions.includes("refund")) button(row, "全额退款", "do", () => act(o, "refund"));
-    if (["Funded", "Delivered", "Settled", "Rejected", "Refunded"].includes(o.state) && !PHASES[o.phase]) {
-      const box = el("div", "", null, card), closed = () => { openCases.delete(o.order); box.className = ""; box.replaceChildren(); };
-      button(row, "争议中心", "plain", () => openCases.has(o.order) ? closed() : showCase(o, box));
-      if (openCases.has(o.order)) showCase(o, box).catch(e => toast(e.message, true));
-    }
-  }
-  if (total > orders.length) note(root, "只显示最近 " + orders.length + " 单，共 " + total + " 单。其余可用命令行 buyer orders 查看。");
-}
-
 // -- the page ---------------------------------------------------------------------------------------
 async function loadState() {
   const said = await api("state");
@@ -405,6 +323,7 @@ async function show(name) {
   for (const tab of ["market", "orders", "streams", "fees", "checks"]) {
     $(tab).hidden = tab !== name;
     $("tab-" + tab).setAttribute("aria-selected", String(tab === name));
+    $("tab-" + tab).tabIndex = tab === name ? 0 : -1;
   }
   clearTimeout(orderTimer);
   clearTimeout(streamTimer);
@@ -412,6 +331,14 @@ async function show(name) {
 }
 $("limits").textContent = LIMITS;
 for (const tab of ["market", "orders", "streams", "fees", "checks"]) $("tab-" + tab).addEventListener("click", () => show(tab).catch(e => toast(e.message, true)));
+document.querySelector("nav").addEventListener("keydown", event => {
+  const all = [...event.currentTarget.children], at = all.indexOf(document.activeElement);
+  const to = {ArrowRight: (at + 1) % all.length, ArrowLeft: (at + all.length - 1) % all.length, Home: 0, End: all.length - 1}[event.key];
+  if (at < 0 || to == null) return;
+  event.preventDefault();
+  all[to].focus();
+  all[to].click();
+});
 for (const id of ["f-model", "f-budget", "f-wait", "f-unmeasured", "f-verified"]) $(id).addEventListener("input", wishChanged);
 button($("again"), "刷新挂牌", "plain", () => loadMarket());
 show("market").then(async () => {

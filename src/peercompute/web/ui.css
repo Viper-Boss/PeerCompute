@@ -33,6 +33,8 @@ header h1 {white-space:nowrap}
 header h1 b {color:var(--teal)}
 #who {margin-left:auto; font-size:13.5px; color:var(--dim)}
 nav {display:flex; gap:2px; align-self:stretch}
+nav a {display:flex; align-items:center; padding:0 12px; min-height:56px; color:var(--dim); text-decoration:none; white-space:nowrap} nav a:hover {color:var(--ink)}
+main [id] {scroll-margin-top:12px}
 nav button {border:0; background:none; padding:0 12px; min-height:56px; border-bottom:2px solid transparent; color:var(--dim); white-space:nowrap}
 nav button:hover {color:var(--ink)}
 nav button[aria-selected=true] {color:var(--ink); border-color:var(--teal); font-weight:600}
@@ -62,6 +64,32 @@ dt {color:var(--dim); padding-right:16px} dd {text-align:right}
 .tiles .tile {background:none; border-radius:0; margin:0; padding:2px 18px; border-left:1px solid var(--line)}
 .tiles .tile:first-child {padding-left:0; border-left:0}
 .tile small {display:block}
+.tile .link {padding:4px 0; font-size:13.5px}
+
+/* the desks of both sides */
+.panel.shut {padding-block:12px} .panel.shut h3 {font-weight:500}
+.failed {border-left:3px solid var(--red)} .failed p {flex:1 1 260px}
+.panel .empty,.panel.empty {padding-block:18px}
+.ghosts i {display:block; height:16px; margin:14px 0; border-radius:4px; background:var(--raised); animation:wait 1.4s ease-in-out infinite alternate} .ghosts i:nth-of-type(even) {width:62%}
+.gauge .bar {position:relative; display:flex; height:10px; background:var(--raised); border-radius:5px; overflow:hidden}
+.gauge .bar i {display:block; height:100%} .gauge .teal {--part:var(--teal)} .gauge .amber {--part:var(--warn)} .gauge .bar i {background:var(--part)}
+.gauge .bar b {position:absolute; top:0; bottom:0; width:3px; margin-left:-1px; background:var(--ink)}
+.gauge .legend {margin:6px 0 0; gap:2px 18px} .gauge .all {color:var(--ink); font-size:14px; font-variant-numeric:tabular-nums; margin-right:auto}
+.gauge .of {color:var(--dim)} .gauge .of::before {content:""; display:inline-block; width:9px; height:9px; margin-right:6px; border-radius:2px; background:var(--part,var(--raised)); outline:1px solid var(--edge); outline-offset:-1px}
+.gauge .of.stop::before {width:3px; height:11px; vertical-align:-1px; background:var(--ink); outline:0}
+.steps {display:flex; list-style:none; margin-block:18px 0; padding:0; font-size:14px}
+.steps li {flex:1; position:relative; padding:20px 12px 0 0; color:var(--dim)}
+.steps li::before {content:""; position:absolute; left:0; top:3px; width:10px; height:10px; border-radius:50%; border:2px solid var(--edge); box-sizing:border-box; background:var(--face)}
+.steps li:not(:last-child)::after {content:""; position:absolute; left:14px; right:4px; top:7px; border-top:2px solid var(--line)}
+.steps b {display:block; font-weight:600} .steps small {display:block; line-height:1.5} .steps button {display:block; margin-top:8px}
+.steps .done b,.steps .now b,.steps .open b {color:var(--ink)}
+.steps .done::before {background:var(--teal); border-color:var(--teal)} .steps .done:not(:last-child)::after {border-color:#2f7d72}
+.steps .now::before {border-color:var(--warn); box-shadow:0 0 0 3px var(--warn-bg)} .steps .now small {color:var(--warn)}
+.steps .open::before {border-color:var(--teal)}
+.steps .bad::before {background:var(--red); border-color:var(--red); border-radius:0} .steps .bad :is(b,small) {color:var(--red)}
+button.chip {border:1px solid var(--line); border-radius:999px; background:none; padding:3px 14px; min-height:34px; color:var(--dim); font-size:14px} button.chip:hover {color:var(--ink)}
+button.chip[aria-pressed=true] {background:var(--teal-bg); border-color:#3c6f6c; color:var(--teal); font-weight:600}
+button.danger.halt {position:sticky; bottom:12px; z-index:3; background:#2a1d25; box-shadow:0 0 0 6px var(--face)} button.danger.halt:hover {background:var(--red-bg)}
 pre {white-space:pre-wrap; margin:0; background:var(--field); border-radius:8px; padding:14px 16px; max-height:420px; overflow:auto; font:14px/1.7 ui-monospace,Consolas,"Noto Sans CJK SC",monospace; unicode-bidi:plaintext}
 summary {cursor:pointer; font-weight:600}
 details>*+* {margin-top:12px}
@@ -72,6 +100,7 @@ button.do,button.plain,button.danger {border-radius:7px; padding:7px 16px; min-h
 button.do:hover {background:#6be0cb}
 button.plain {background:none; color:var(--teal); border-color:#3c6f6c} button.plain:hover {background:var(--teal-bg)}
 button.danger {background:none; color:var(--red); border-color:#80504f} button.danger:hover {background:var(--red-bg)}
+main a,dialog a {color:var(--teal); text-underline-offset:4px}
 button.link {border:0; background:none; padding:4px 2px; color:var(--teal); text-underline-offset:4px}
 button.link:hover {text-decoration:underline}
 button:disabled {opacity:.5; cursor:default}
@@ -182,7 +211,11 @@ dialog::backdrop {background:#05090fcc}
   header .in {padding-block:8px 0; min-height:0; gap:0 12px}
   #who {font-size:12.5px}
   nav {order:3; flex:1 0 100%; overflow-x:auto; scrollbar-width:none; margin-inline:calc(-1*var(--gap)); padding-inline:calc(var(--gap) - 10px)}
-  nav button {min-height:44px; padding-inline:10px}
+  nav button,nav a {min-height:44px; padding-inline:10px}
+  .steps {flex-direction:column} .steps li {padding:0 0 14px 24px} .steps li:last-child {padding-bottom:0}
+  .steps li::before {top:6px} .steps li:not(:last-child)::after {left:4px; right:auto; top:20px; bottom:-2px; border-top:0; border-left:2px solid var(--line)}
+  .steps li small {display:inline-block; margin-left:0} .steps li b {display:inline-block; min-width:5.2em}
+  button.chip {min-height:44px}
   main {padding-top:12px}
   .case .line li {grid-template-columns:1fr} .case .line small {grid-column:1}
   .limits {font-size:12.5px; line-height:1.5; margin-bottom:12px}
