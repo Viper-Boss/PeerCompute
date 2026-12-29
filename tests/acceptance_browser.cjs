@@ -18,13 +18,18 @@ function blot() {
 async function main() {
   const browser = await playwright().chromium.launch(), seen = [];
   for (const [size, width] of [["wide", 1280], ["narrow", 390]]) {
-    for (const {page: which, tab, name} of plan.shots) {
+    for (const {page: which, tab, name, press} of plan.shots) {
       const context = await browser.newContext({viewport: {width, height: size === "wide" ? 900 : 1200}, deviceScaleFactor: 2, locale: "zh-CN"});
       const page = await context.newPage();
       page.on("pageerror", e => seen.push("error " + e.message));
       page.on("request", r => { if (!r.url().startsWith("http://127.0.0.1:")) seen.push("outside"); });
       await page.goto(plan.pages[which]);
       if (tab) await page.getByRole("tab", {name: tab}).click();
+      if (press) {
+        const button = page.getByRole("button", {name: press}).first();
+        await button.click();
+        await page.locator(".case").first().waitFor();
+      }
       await page.waitForLoadState("networkidle").catch(() => {});  // a page that asks again and again is never idle
       const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
       assert.ok(over <= 0, name + " " + size + " is " + over + " px too wide");

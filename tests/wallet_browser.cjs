@@ -36,11 +36,11 @@ async function main() {
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth) <= 0, "the page is too wide");
       assert.ok(await wallet.evaluate(e => e.scrollWidth - e.clientWidth) <= 0, "the wallet is too wide");
     };
-    const order = async () => {
+    const order = async (which = ".offer") => {
       await page.getByRole("tab", {name: "找算力"}).click();
       if (!await page.locator("#f-budget").isVisible()) await page.locator("#f-more").click();  // folded on a phone
       await page.locator("#f-budget").fill("0.3");
-      await page.locator(".offer").first().getByRole("button", {name: "获取报价"}).click();
+      await page.locator(which).first().getByRole("button", {name: "获取报价"}).click();
       await page.getByRole("button", {name: "预留名额"}).click();
       await page.locator("#prompt").fill("示例问题：什么是哈希？");
       await page.getByRole("button", {name: /^核对并锁款/}).click();
@@ -103,7 +103,7 @@ async function main() {
     await card.waitFor({state: "detached", timeout: 15000});
     await page.locator("#orders article", {hasText: "已拒收"}).first().waitFor();
     // The issuer pauses the coin just when the next order ends. The money stays in the contract until it is collected.
-    await order();
+    await order('.offer[data-price="0.25"]');  // of the seller whose console is open here
     await page.locator("#w-yes").click();
     await wallet.waitFor({state: "detached"});
     await page.getByRole("tab", {name: "我的订单"}).click();
@@ -118,7 +118,25 @@ async function main() {
     const kept = page.locator("#owed");
     await kept.waitFor({timeout: 20000});
     assert.match(await kept.textContent(), /有 [0-9.]+ simUSDC 没能转给你/);
+    // The seller sees the same for its own part, can have it only after the pause, and then once.
+    const seller = await context.newPage(), collect = seller.locator("#collect"), arrived = seller.locator("#income .tile .big").first();
+    seller.on("pageerror", e => seen.push("error " + e.message));
+    await seller.goto(urls.console);
+    await collect.waitFor({timeout: 15000});
+    await seller.getByText("有 0.12375 模拟 USDC 没能转给你").waitFor();
+    const income = await arrived.textContent();
+    await collect.click();
+    await seller.locator("#toast:not([hidden])").waitFor({timeout: 15000});
+    assert.ok(!(await seller.locator("#toast").textContent()).includes("已领取"), "collected in spite of the pause");
+    assert.ok(await collect.isVisible(), "the offer stays");
+    assert.ok(await seller.evaluate(() => document.documentElement.scrollWidth - innerWidth) <= 0, "the console is too wide");
+    if (folder) await seller.locator("#income").screenshot({path: path.join(folder, "collect-seller-" + size + ".png")});
     await issuer(page, "unpause()");
+    await collect.click();
+    await seller.getByText("已领取。").waitFor({timeout: 15000});
+    await collect.waitFor({state: "detached", timeout: 15000});
+    assert.equal(Math.round((Number(await arrived.textContent()) - Number(income)) * 1e6), 123750);
+    await seller.close();
     if (folder) await kept.screenshot({path: path.join(folder, "owed-" + size + ".png")});
     const poor = await money();
     await page.locator("#owed-collect").click();

@@ -5,8 +5,9 @@
 
 Two buyers, three sellers, a relay and a reviewer, each a program of its own as in `no_center_nodes.py`, on 127.0.0.1
 with a new test chain, throwaway keys, worthless tokens and a stand-in instead of a model. Everything goes well, the
-seller breaks its word, the buyer breaks its word, somebody is cut off, money is refunded, an appeal is entered, a
-damaged seller is restored, and in the end both sellers leave. For each of it: who had how much before and after.
+seller breaks its word, the buyer breaks its word, somebody is cut off, money is refunded, a payment is blocked and
+collected later, an appeal is entered, a damaged seller is restored, and in the end both sellers leave. For each of it:
+who had how much before and after. In the end every order is compared with the coins that really moved.
 
 SIMULATED: this shows nothing about real models, their quality, real networks or real USDC. The report says so, too.
 """
@@ -29,20 +30,21 @@ from peercompute.devchain import find_anvil
 from peercompute.procs import interrupt_on_termination, kill_tree
 
 WORDS = {"bob": "the sellers private words", "buyer": "the buyers private words", "reviewer": "the reviewers private words"}
-KINDS = {"listing": "挂牌", "normal": "正常", "seller": "卖家违约", "buyer": "买家违约", "cut": "断线", "refund": "退款",
+KINDS = {"listing": "挂牌", "normal": "正常", "seller": "卖家违约", "buyer": "买家违约", "cut": "断线", "refund": "退款", "kept": "付款受阻",
          "dispute": "争议", "recovery": "恢复", "leaving": "退出"}
 NOT_PROVEN = {
     "model": "没有运行真实模型。回答来自替身程序，无法说明卖家真的运行了所说的模型。",
     "quality": "没有评判回答好坏。程序只核对签名、单号、字数和摘要，付款不等于质量合格。",
     "network": "只有一台电脑，全部走 127.0.0.1。没有验证不同网络、家用路由器、真实延迟或攻击流量。",
-    "money": "只有本机测试链上的测试币。没有接入真实 USDC、真实钱包、公共测试网或主网。",
+    "money": "只有本机测试链上的模拟 USDC。没有接入真实 USDC、真实钱包、公共测试网或主网。",
     "contracts": "合约有自动测试，但没有经过独立安全审计。",
     "count": "这里的程序都如实计数。虚报用量由合约测试和 tests/test_streaming.py 覆盖，本次演练没有演示。",
     "people": "没有验证真实身份。同一个人可以有许多地址；World ID 只有模拟。",
 }
-PICTURES = [  # which page, which tab, name of the file
+PICTURES = [  # which page, which tab, name of the file, and perhaps a button to press before
     {"page": "hall", "tab": "找算力", "name": "market"},
     {"page": "hall", "tab": "我的订单", "name": "orders"},
+    {"page": "hall", "tab": "我的订单", "name": "dispute", "press": "争议中心"},
     {"page": "hall", "tab": "维护费", "name": "fees"},
     {"page": "console", "tab": None, "name": "seller"},
 ]
@@ -53,7 +55,7 @@ class AcceptanceRun(NoCenterRun):
     names = ("operator", "alice", "bob", "direct", "buyer", "dora", "relay-1", "reviewer")
     readers = ("dora", "alice")
     hall_of = "buyer"
-    scenarios = 15
+    scenarios = 16
     secret_count = NoCenterRun.secret_count + 1 + len(WORDS)  # the key of the reviewer, and what was written
     pictures: Path | None = None
     tell = staticmethod(lambda text: None)
@@ -76,7 +78,7 @@ class AcceptanceRun(NoCenterRun):
             self.scenario(name, action, changes, *args, **more)
         finally:
             result, after = self.results[-1], self.measure()["balances"]
-            result |= {"kind": kind, "title": title, "seller_was": seller, "balances": {
+            result |= {"kind": kind, "title": title, "buyer_was": self.who, "seller_was": seller, "balances": {
                 n: [before[n], after[n]] for n in (self.who, seller, "maintenance") if n}}
             self.tell(f"{'通过' if result['passed'] else '失败'}  {KINDS[kind]}：{title}")
 
@@ -139,10 +141,11 @@ class AcceptanceRun(NoCenterRun):
         order = self.ask("refused")["peercompute"]["order"]
         check("what was confirmed is paid", self.decide(order, "reject")["cost"] == str(WHOLE))
 
-    def refused_unread(self, check, new_order) -> None:
+    def refused_fixed_price(self, check, new_order) -> None:
         self.start_program("bob")
         self.wait_ready("bob")
         self.disputed = order = self.left_open("bob", new_order, 3)
+        self.cli("buyer", "buyer", "fetch", order, "--wait", 30)
         self.cli("buyer", "buyer", "reject", order)
 
     def buyer_cut_off(self, check, new_order) -> None:
@@ -180,12 +183,50 @@ class AcceptanceRun(NoCenterRun):
         enter("bob", "appeal")
         enter("buyer", "answer")
         enter("reviewer", "review", "--position", 1)
+        console = Page(self, "bob", "provider", "console", "--admin-port", self.ports["bob"][1])
+        files = self.hall(f"orders/{self.disputed}/case/evidence", {"with_answer": True})["files"]
+        changed = [{**files[0], "output": "another answer"}, *files[1:]]
+        for name, given, right in (("the buyer's evidence holds", files, True), ("a changed answer is found out", changed, False)):
+            told = console("case-check", {"order": self.disputed, "files": given})
+            check(name, len(told["files"]) >= 2 and all(f["fits"] == (right or n > 0) for n, f in enumerate(told["files"])) and told["fault"] == "never decided here")
+        kill_tree(console.process)
         seen = json.loads(self.cli("dora", "dispute", "show", self.disputed).stdout)
         check("everybody sees three entries", [e["entry"] for e in seen["entries"]] == ["appeal", "answer", "review"])
         check("an unknown reviewer does not count", seen["reviews_not_counted"] == 1)
         enter("buyer", "withdraw-rejection")
         seen = json.loads(self.cli("dora", "dispute", "show", self.disputed).stdout)
         check("put right, the money stays as it was", (seen["status"], seen["order_state"]) == ("rejection withdrawn", "rejected"))
+
+    def payee_blocked(self, check, new_order) -> None:
+        """As the issuer of a real coin could, the simulated one blocks the seller just when the order ends."""
+        order = self.ask("blocked")["peercompute"]["order"]
+        self.issuer("blacklist", self.parties["alice"])
+        before = self.plain.balance(self.parties["alice"])
+        self.decide(order, "confirm")
+        books = self.settlement()
+        check("the order ended, and the rest was paid", self.buyer_orders()[order] == "Settled")
+        check("the part of the seller is kept", sum(int(c["kept"]) for c in books["contracts"]) == WHOLE - WHOLE // 100
+              and self.plain.balance(self.parties["alice"]) == before)
+        self.cli("alice", "market", "collect", "--home", HOME, code=1)
+        self.issuer("unBlacklist", self.parties["alice"])
+        self.cli("alice", "market", "collect", "--home", HOME)
+        check("collected once, nothing is kept any more", json.loads(self.cli("alice", "market", "collect", "--home", HOME).stdout)["collected"] == []
+              and sum(int(c["kept"]) for c in self.settlement()["contracts"]) == 0)
+
+    def issuer(self, what: str, *values) -> None:
+        coin, w3 = self.plain.token.functions, self.plain.w3
+        w3.eth.wait_for_transaction_receipt(coin[what](*values).transact({"from": coin.issuer().call()}))
+
+    def settlement(self) -> dict:
+        """Every order against the coins that moved. The command fails if anything does not add up."""
+        return json.loads(self.cli("dora", "market", "settlement").stdout)
+
+    def books(self) -> dict:
+        both = (("buyer", "buyer"), ("dora", "buyer"), ("alice", "provider"), ("bob", "provider"))
+        moved, *own = self.together(self.settlement, *(lambda n=n, r=r: json.loads(self.cli(n, r, "reconcile").stdout) for n, r in both))
+        return {**super().books(), "every_order_as_the_coins_moved": moved["agrees"], "orders_compared": len(moved["orders"]),
+                "nothing_kept": all(c["kept"] == c["balance"] == "0" for c in moved["contracts"]),
+                "own_records_agree": all(o["counts"]["unknown"] == 0 for o in own)}
 
     def restored(self, check, new_order) -> None:
         """With an open order: stop, upgrade, lose the database, restore, start, and finish the order."""
@@ -231,7 +272,7 @@ class AcceptanceRun(NoCenterRun):
         scene("buyer", "收到后不表态，验收期满卖家自动收款", "silent buyer", self.silent, alice, "Settled", seller="alice",
               **paid | {"buyer_transactions": 2})
         scene("buyer", "按量单读完再拒收，已确认的照付", "refused after reading", self.refused_after_reading, by_use, "Rejected", seller="alice", **paid)
-        scene("buyer", "固定价单拒收，双方各担一半", "refused, split", self.refused_unread,
+        scene("buyer", "固定价单拒收，双方各担一半", "refused, split", self.refused_fixed_price,
               {"buyer": -125_000, "bob": 123_750, "maintenance": 1_250}, "Rejected", seller="bob", **paid)
         scene("dispute", "卖家申诉，买家说明并更正，款项不变", "appeal and correction", self.disputed_order, {}, seller="bob", buyer_transactions=2)
         scene("cut", "买家中途断线，重连后续读并付款", "buyer cut off", self.buyer_cut_off, by_use, "Settled", seller="alice", **paid)
@@ -239,6 +280,7 @@ class AcceptanceRun(NoCenterRun):
               **paid | {"buyer_transactions": 2})
         scene("refund", "卖家无法按约定交付，马上全额退款", "cannot deliver", self.cannot_deliver, {}, "Refunded", seller="alice",
               **paid | {"buyer_transactions": 2})
+        scene("kept", "卖家账户被冻结，款项留在合约，解冻后领回", "payee blocked", self.payee_blocked, by_use, "Settled", seller="alice", **paid)
         scene("recovery", "带着未结订单升级，数据库损坏后恢复", "upgraded and restored", self.restored, bob, "Settled", seller="bob", **paid)
         if self.pictures:
             self.take_pictures()
@@ -264,7 +306,7 @@ class AcceptanceRun(NoCenterRun):
 
 # -- the report ---------------------------------------------------------------------------------------
 def coins(units: int) -> str:
-    """Whole numbers only: 1 mUSD is 1000000 units."""
+    """Whole numbers only: 1 simulated USDC is 1000000 units."""
     return f"{'-' if units < 0 else ''}{abs(units) // 1_000_000}.{abs(units) % 1_000_000:06d}"
 
 
@@ -288,7 +330,7 @@ def markdown(report: dict) -> str:
 
     names = {"buyer": "买家一", "dora": "买家二", "alice": "卖家甲", "bob": "卖家乙", "direct": "直连卖家", "maintenance": "维护费账户", "reviewer": "复核人"}
     states = {"Settled": "已结算", "Rejected": "已拒收", "Refunded": "已退款", None: "没有新订单"}
-    lines = ["模拟 USDC，仅本机测试链。单位 mUSD，没有价值。" + ("全部通过。" if report["passed"] else "**没有全部通过。**"), "",
+    lines = ["模拟 USDC，仅本机测试链。单位：模拟 USDC，没有价值。" + ("全部通过。" if report["passed"] else "**没有全部通过。**"), "",
              row("场景", "订单", "买家：前 → 后", "卖家：前 → 后", "维护费账户：前 → 后", "三方差额合计"), row(*["---"] * 5, "---:")]
     for r in report["scenarios"]:
         if "balances" in r:
