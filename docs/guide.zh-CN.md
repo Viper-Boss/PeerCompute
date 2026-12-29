@@ -154,7 +154,6 @@ uv run peercompute buyer buy http://127.0.0.1:8700 --max-spend 250000 --prompt "
 | 查看一个订单的金额、状态、截止时间和下一步 | `peercompute buyer status 订单号` |
 | 离线查看本机已保存的回答 | `peercompute buyer result 订单号 --show` |
 | 只接受指定卖家或权重 | `buyer buy` 加 `--seller 地址`、`--weights SHA256` |
-| 恢复备份或崩溃后，和链上逐单核对 | `peercompute buyer reconcile`、`provider reconcile`，见[故障恢复与对账](recovery.zh-CN.md) |
 | 暂停 / 恢复 / 查看卖家 | `peercompute provider pause`、`resume`、`status` |
 
 ### 断线或重启后找回订单
@@ -323,7 +322,7 @@ inference_timeout = 120   # 单次推理的超时（秒）
 | 字段 | 含义 |
 |---|---|
 | `quotes.open` | 现在是否报价 |
-| `quotes.reason` | 不报价的原因：`paused` 暂停、`resuming` 正在恢复、`checking` 正在和链上对账、`full` 未结订单已满；`explanation` 是文字说明 |
+| `quotes.reason` | 不报价的原因：`paused` 暂停、`resuming` 正在恢复、`full` 未结订单已满；`explanation` 是文字说明 |
 | `capacity.open_orders` | 未结订单的上限 `limit`、占用 `used`、剩余 `free` |
 | `capacity.inference` | 卖家程序推理名额的上限、占用、剩余和超时秒数，不含模型服务仍在处理的旧请求 |
 

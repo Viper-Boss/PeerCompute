@@ -359,6 +359,9 @@ def test_after_the_owners_word_open_records_promise_the_whole_amount(staged):
     assert buyer.run(kept, wait=30).problems == []  # and is read as usual
     lost = w.buy(buyer, most=40)
     (w.tmp / "buyer" / "staged" / f"{lost.order_id}.json").unlink()
+    w.streams.chain.w3.provider.make_request("evm_increaseTime", [200])
+    w.streams.chain.w3.provider.make_request("evm_mine", [])
+    w.service.sweep()  # given back, so there is a place for another order
     with pytest.raises(BuyerError, match="have no record here"):
         w.buy(w.buyer(), most=40)
 

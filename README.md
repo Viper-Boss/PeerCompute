@@ -86,8 +86,6 @@ Moving orders to a new version and back, tried with the real programs of two ear
 uv run python scripts/upgrade_nodes.py
 ```
 
-After a crash or an older backup: compare both sides with the chain, and never run, pay or refund twice / 故障恢复与对账，不重复推理、付款或退款: **[故障恢复与对账（中文）](docs/recovery.zh-CN.md)**
-
 The public format, a small separate client, and two markets that never mix. **No foreign implementation exists yet; the client is our own** / 公开格式、独立最小客户端与两个互不混用的市场。**目前没有第三方实现，客户端由本项目自写**: **[市场互通与开放格式（中文）](docs/interop.zh-CN.md)**
 
 ```bash
