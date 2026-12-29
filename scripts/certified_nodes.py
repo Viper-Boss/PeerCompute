@@ -32,7 +32,7 @@ engine = "stand-in"
 
 class CertifiedRun(MarketRun):
     names = ("operator", *SELLERS, "verifier", "buyer")
-    scenarios = 5
+    scenarios = 7
     # Four keys, two admin tokens, prompt, answer, three secrets of the verifier, one nullifier, five parts of a proof.
     secret_count = 17
 
@@ -104,6 +104,10 @@ class CertifiedRun(MarketRun):
         self.submit("alice")
         check("certified first, although dearer", self.trusted() == [("alice", "certified"), ("bob", "not certified")])
         check("shown as simulated", "SIMULATED" in self.cli("buyer", "market", "list", "--verifiers", "trust.toml").stdout)
+        rows = self.compared()
+        check("the comparison agrees", [r["seller"] for r in rows] == ["alice", "bob"] and rows[0]["score"] > rows[1]["score"])
+        check("and calls it a mock", [r["identity_mode"] for r in rows] == ["mock", None])
+        check("no meter, no judgement", {(r["risk"]["status"], r["risk"]["factor"]) for r in rows} == {("unknown", 1.0)})
         check("not above the budget", self.trusted("--max-price", CHEAP) == [("bob", "not certified")])
         check("no trust, no preference", [name for name, _ in self.offered()] == ["bob", "alice"])
         check("the buyer received the checked answer", ANSWER in self.cli("buyer", *self.order("alice")).stdout)
@@ -127,6 +131,34 @@ class CertifiedRun(MarketRun):
     def no_verifier(self, check, new_order) -> None:
         check("the revoked seller sells without any verifier", ANSWER in self.cli("buyer", *self.order("alice")).stdout)
 
+    def compared(self) -> list[dict]:
+        found = json.loads(self.cli("buyer", "market", "compare", "--probe", "--verifiers", "trust.toml").stdout)["rows"]
+        names = {self.ref(name): name for name in SELLERS}
+        return [{**row, "seller": names[row["node"]]} for row in found]
+
+    def busy(self, check, new_order) -> None:
+        self.model.hold()
+        buyer = self.start("buyer", *self.order("bob"))
+        self.wait_for(buyer, self.model.entered.is_set, "buyer")
+        check("a working node is shown as busy", {r["seller"]: r["state"] for r in self.compared()} == {
+            "alice": "available", "bob": "busy"})
+        check("and not offered", [name for name, _ in self.trusted()] == ["alice"])
+        self.model.release()
+        self.until(lambda: buyer.poll() is not None, "waiting buyer")
+
+    def disputed(self, check, new_order) -> None:
+        order_id = self.delivered_without_decision(check, "bob", new_order)
+        self.cli("buyer", "buyer", "reject", order_id)
+        [row] = [r for r in self.compared() if r["seller"] == "bob"]
+        history = json.loads(self.cli("alice", "buyer", "history", row["hardware"]["node"]).stdout)
+        [event] = history["adverse_events"]
+        check("anybody finds the dispute", event["state"] == "Rejected" and row["rejections"] == 1)
+        logs = self.market.escrow.events.Closed.get_logs(from_block=event["block"], to_block=event["block"])
+        [log] = [entry for entry in logs if entry["logIndex"] == event["log_index"]]
+        check("on the chain", "0x" + bytes(log["args"]["orderId"]).hex() == order_id)
+        check("without naming the customer", self.parties["buyer"] not in json.dumps([row, history]))
+        check("a better record comes before a lower price", [name for name, _ in self.trusted()] == ["alice", "bob"])
+
     def run_all(self) -> None:
         self.set_up()
         paid = dict(payments=1, inferences=1, buyer_transactions=3)
@@ -137,6 +169,9 @@ class CertifiedRun(MarketRun):
         self.scenario("copied or repeated result", self.copied, {})
         self.scenario("revoked, verifier stopped", self.revoked, {})
         self.scenario("trade without a verifier", self.no_verifier, alice, "Settled", **paid)
+        self.scenario("busy node", self.busy, {"buyer": -CHEAP, "bob": CHEAP_NET, "maintenance": FEE}, "Settled", **paid)
+        self.scenario("rejected order stays visible", self.disputed, {"buyer": -125_000, "bob": 123_750, "maintenance": 1_250},
+                      "Rejected", **paid)
 
     def secrets(self) -> list[str]:
         home = self.nodes["verifier"] / ".peercompute" / "verifier" / "test"

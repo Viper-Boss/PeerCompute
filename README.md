@@ -50,6 +50,12 @@ How to use it, and where the fee goes / 用法与费用去向: **[市场指南�
 
 Optional: sellers can register nodes and have their operator checked through World ID, which puts them first among the offers that fit. **Only a local simulation so far; no real identity was ever checked**, and it proves nothing about hardware or models / 可选：卖家可登记节点并通过 World ID 认证，在合格报价中优先显示。**目前仅为本地模拟，从未验证过真实身份**，也不能证明硬件或模型: **[节点与认证（中文）](docs/worldid.zh-CN.md)**
 
+Compare nodes on an offline page before buying / 购买前用离线网页比较节点: **[比较节点并购买（中文）](docs/compare.zh-CN.md)**. Details / 细节: [评分与性能](docs/insights.zh-CN.md) · [负载](docs/load-report.zh-CN.md) · [产能证据](docs/evidence.zh-CN.md)
+
+```bash
+uv run peercompute market compare --demo --html demo.html
+```
+
 Real models, two computers and all commands / 真实模型、两台电脑及全部命令: **[使用指南（中文）](docs/guide.zh-CN.md)** · [测试报告](docs/test-report-v0.1.1.zh-CN.md)
 
 ### Known limits / 已知局限
@@ -60,8 +66,8 @@ Real models, two computers and all commands / 真实模型、两台电脑及全�
   **不能证明运行了指定模型。** 只校验签名、订单标识和摘要。
 - **The provider can read your prompt.** Do not send personal or confidential data.
   **卖家能看到提示词。** 不要发送个人或机密数据。
-- **A listing is only a claim.** Anyone can list anything. There is no reputation and no protection against one seller posing as many.
-  **挂牌只是卖家自己的说法。** 任何人都能挂牌，没有信誉记录，也不能防止一个卖家冒充多个。
+- **A listing is only a claim.** The experimental score uses seller history. A seller may operate multiple addresses.
+  **挂牌信息由卖家声明。** 实验评分只依据卖家历史，同一卖家仍能使用多个地址。
 - Not audited. The contracts and the program refuse any chain other than the local test chain (id 31337).
   未经审计。合约和程序只接受本地测试链（ID 31337）。
 

@@ -407,12 +407,13 @@ class Certification:
         }
 
 
-def certifications(chain: NodeMarketChain, trust: Trust | None) -> dict[str, Certification]:
+def certifications(chain: NodeMarketChain, trust: Trust | None, block: int | None = None) -> dict[str, Certification]:
     """The last word of each trusted verifier about each node; a valid one wins. Rebuilt from the chain."""
     if trust is None:
         return {}
-    now, events, last = chain.block_time(), chain.attestations.events, {}
-    for log_entry in chain.logs(chain.height(), events.Attested, events.Revoked):
+    block = chain.height() if block is None else block
+    now, events, last = chain.w3.eth.get_block(block)["timestamp"], chain.attestations.events, {}
+    for log_entry in chain.logs(block, events.Attested, events.Revoked):
         args = log_entry["args"]
         if args["verifier"] not in trust.verifiers:
             continue

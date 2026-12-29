@@ -60,6 +60,10 @@ jobs:
         if: always()
         shell: bash
         run: cat certified-report.json
+      - name: Comparison page and load report, offline
+        run: |
+          node tests/test_comparison_ui.cjs
+          uv run --locked python scripts/load_demo.py
       - name: Simulated trade, first run
         run: uv run --locked python scripts/demo.py config/provider.simulated.toml
       - name: Simulated trade, second run

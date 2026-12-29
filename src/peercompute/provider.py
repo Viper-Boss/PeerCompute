@@ -14,6 +14,8 @@ from . import nodes
 from .backends import Backend, BackendError
 from .chain import UNREACHABLE, Chain, ChainError, Order
 from .config import ProviderConfig
+from .load_report import LoadReport
+from .performance import Performance
 from .protocol import (
     CHAIN_ID,
     NOT_PROOF,
@@ -60,27 +62,6 @@ def _why(error: Exception) -> str:
     return str(error) if isinstance(error, ChainError | Refused) else type(error).__name__
 
 
-class Slots:
-    """Inferences this provider waits for at the same time. Like a semaphore, but it can say how many.
-
-    After a timeout the slot is free again, although the model server may not have noticed that nobody waits.
-    """
-
-    def __init__(self, limit: int):
-        self.limit, self.used, self._lock = limit, 0, threading.Lock()
-
-    def acquire(self) -> bool:
-        with self._lock:
-            if self.used >= self.limit:
-                return False
-            self.used += 1
-            return True
-
-    def release(self) -> None:
-        with self._lock:
-            self.used -= 1
-
-
 class ProviderService:
     def __init__(self, config: ProviderConfig, chain: Chain, backend: Backend, store: Store):
         self.config, self.chain, self.backend, self.store = config, chain, backend, store
@@ -88,10 +69,12 @@ class ProviderService:
         self.escrow = chain.deployment.escrow
         self._require_own_contract()
         self.binding = nodes.current_binding(chain, config) if chain.bound else None
+        self._profile = Offer.model_construct(terms=config.terms, binding=self.binding).terms_hash()
         self._pausing = threading.Lock()
         # "open", "paused" or, for a moment while resuming, "switching". A pause survives a restart.
         self._mode = "paused" if store.setting("paused") else "open"
-        self._slots = nodes.slots(config) or Slots(config.offer.max_concurrency)
+        self._slots = LoadReport(config.offer.max_concurrency, pool=nodes.pool(config))
+        self.performance = Performance()
         self._payments_seen = -1  # last block whose payments are in the journal; starts over with each run
 
     def _require_own_contract(self) -> None:
@@ -148,9 +131,27 @@ class ProviderService:
                 self._try_refund(order_id)
 
     # -- quoting ------------------------------------------------------------------------------------
+    def _load(self, accepting: bool) -> dict:
+        offer = self.config.offer
+        return self._slots.report(
+            profile=self._profile,
+            output_tokens=self.config.terms.max_output_tokens,
+            deadline=offer.delivery_window - CHAIN_MARGIN,
+            timeout=offer.inference_timeout,
+            accepting=accepting,
+        )
+
     def info(self) -> dict:
         offer = self.config.offer
+        extra = {}
+        used = self._slots.used
+        free = self.store.open_count() < offer.max_open_orders if (
+            self.chain.fee_bps or self.config.server.publish_load) else None
+        if self.config.server.publish_load:
+            extra["load"] = self._load(self._mode == "open" and free)
+            used = extra["load"]["running"]
         return {
+            **extra,
             "protocol": PROTOCOL,
             "chain_id": CHAIN_ID,
             "escrow": self.escrow,
@@ -162,9 +163,11 @@ class ProviderService:
             "delivery_window": offer.delivery_window,
             "review_window": offer.review_window,
             "notice": NOT_PROOF,
-            # Sellers in the market say whether there is a place. How many there are remains their own business.
             **({"node": self.binding.model_dump()} if self.binding else {}),
-            **({"has_free_place": self.store.open_count() < offer.max_open_orders} if self.chain.fee_bps else {}),
+            # Space for another quote is different from a slot to run it.
+            **({"has_free_place": free,
+                "can_start": self._mode == "open" and used < self._slots.limit and self._slots.pool_free()}
+               if self.chain.fee_bps else {}),
         }
 
     def quote(self, buyer: str) -> Offer:
@@ -216,6 +219,8 @@ class ProviderService:
             reason = "full"
         return {
             "paused": mode == "paused",
+            "performance": self.performance.summary(),
+            "load": self._load(reason is None),
             "quotes": {"open": reason is None, "reason": reason, "explanation": reason and WHY_NO_QUOTES[reason]},
             "capacity": {
                 "open_orders": {
@@ -260,13 +265,14 @@ class ProviderService:
 
         self._check_funding(order_id, offer.quote)
         self._require_open(order_id, offer)
-        if not self._slots.acquire():
+        ticket = self._slots.acquire(request.maxTokens, offer.quote.termsHash)
+        if ticket is None:
             raise Refused(503, "busy", "all slots are in use; retry before the delivery deadline")
         try:
             if self.store.start(order_id, request_digest):
-                return self._run(order_id, offer, sent, request_digest)
+                return self._run(order_id, offer, sent, request_digest, ticket)
         finally:
-            self._slots.release()
+            self._slots.release(ticket)
         if self._row(order_id)["state"] == "quoted":  # a pause was stored after the check above
             self._require_open(order_id, offer)
             raise Refused(503, "busy", "provider is just pausing or resuming; retry")
@@ -288,12 +294,14 @@ class ProviderService:
             raise Refused(401, "stale", "signed fetch is too old")
         return self._existing(order_id)
 
-    def _run(self, order_id: str, offer: Offer, sent: SignedInference, request_digest: str) -> Delivery:
+    def _run(self, order_id: str, offer: Offer, sent: SignedInference, request_digest: str, ticket) -> Delivery:
         request = sent.request
         try:
+            began = time.monotonic()
             made = self.backend.generate(
                 sent.prompt, request.maxTokens, request.temperatureMilli / 1000, request.seed
             )
+            duration = time.monotonic() - began
             if made.completion_tokens > request.maxTokens:
                 # Known to break the buyer's limit, so it must never become payable.
                 raise BackendError("model server exceeded the requested output length")
@@ -318,6 +326,8 @@ class ProviderService:
             log.warning("inference failed order=%s error=%s", order_id, type(error).__name__)
             self._give_back(order_id, "running")
             raise Refused(502, "inference_failed", "inference failed; the order is being refunded") from None
+        self.performance.completed(duration, made.completion_tokens)
+        self._slots.completed(ticket, duration, made.completion_tokens)
         if not in_time:
             log.warning("result discarded, order was closed meanwhile order=%s", order_id)
         return self._existing(order_id)

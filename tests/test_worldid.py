@@ -103,7 +103,7 @@ def test_certified_node_comes_first_but_only_if_it_fits(town):
 def test_same_price_keeps_a_stable_order(town):
     town.dear.publish(price=LOW)
     a, b = town.dear.address, town.cheap.address
-    expected = sorted([a, b], key=str.lower)
+    expected = [e for _, e in sorted([(town.node(town.dear), a), (town.node(town.cheap), b)])]
     assert town.order() == expected == town.order()
     for number, seller in enumerate((town.dear, town.cheap)):
         town.certify(seller, f"person {number}")
@@ -369,7 +369,7 @@ def test_whole_way_by_command_line(town, monkeypatch):
     check = first["operator_check"]
     assert check["simulated"] is True and "SIMULATED" in check["meaning"] and "not a real check" in check["status"]
     assert second["operator_check"]["status"] == "not certified"
-    assert set(first["record"]["this_node"]) == {"settled", "refunded", "rejected", "open"}
+    assert set(first["record"]["this_node"]) == {"settled", "refunded", "rejected"}
     plain = json.loads(run("market", "list"))["listings"]
     assert [e["price"] for e in plain] == [LOW, HIGH], "without a trust file nobody comes first"
     assert "SIMULATED" in run("market", "node", first["node"]["id"], "--verifiers", trust)

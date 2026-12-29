@@ -5,7 +5,7 @@ has been verified. Orders made before nodes existed can only be attributed to a 
 """
 
 import os
-import threading
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal
@@ -15,7 +15,7 @@ from pydantic import Field, ValidationError
 
 from .chain import ChainError, NodeMarketChain
 from .config import ProviderConfig
-from .local import LockedError, hold_lock
+from .local import LockedError, file_lock, hold_lock
 from .protocol import Binding, Message, _canonical
 
 Text = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,59}$")]
@@ -52,10 +52,10 @@ class Version:
     hardware: Hardware | None  # None if the seller published something unreadable
 
 
-def read_nodes(chain: NodeMarketChain) -> dict[str, list[Version]]:
+def read_nodes(chain: NodeMarketChain, block: int | None = None) -> dict[str, list[Version]]:
     """All versions of all nodes, oldest first, rebuilt from the events."""
     found: dict[str, dict[int, tuple]] = {}
-    for log in chain.logs(chain.height(), chain.nodes.events.Configured):
+    for log in chain.logs(chain.height() if block is None else block, chain.nodes.events.Configured):
         args = log["args"]
         found.setdefault("0x" + bytes(args["node"]).hex(), {})[args["version"]] = (
             args["seller"], "0x" + bytes(args["pool"]).hex(), args["since"], _hardware(args["data"]))
@@ -74,13 +74,13 @@ def _hardware(data: bytes) -> Hardware | None:
         return None
 
 
-def read_bindings(chain: NodeMarketChain) -> dict[str, tuple[Binding, str]]:
+def read_bindings(chain: NodeMarketChain, block: int | None = None) -> dict[str, tuple[Binding, str]]:
     """Which node, configuration and pool each order was sold for: order id -> (binding, pool)."""
     return {
         "0x" + bytes(log["args"]["orderId"]).hex(): (
             Binding(node="0x" + bytes(log["args"]["node"]).hex(), version=log["args"]["version"]),
             "0x" + bytes(log["args"]["pool"]).hex())
-        for log in chain.logs(chain.height(), chain.escrow.events.Bound)
+        for log in chain.logs(chain.height() if block is None else block, chain.escrow.events.Bound)
     }
 
 
@@ -118,40 +118,49 @@ def current_binding(chain: NodeMarketChain, config: ProviderConfig) -> Binding:
     return Binding(node=node, version=current.version)
 
 
-class PoolSlots:
-    """Like `Slots`, but shared with every provider on this computer that uses the same pool folder.
+class Pool:
+    """What hardware can do at a time, shared by every provider on this computer that uses the same folder.
 
-    One lock file for each inference the hardware can do at a time. The system frees them if a program dies.
+    One lock file for each inference. The system frees them if a program dies. Whoever looks or takes holds
+    the guard, so that looking never makes the pool seem full to somebody else.
     """
 
-    def __init__(self, limit: int, folder: Path, pool_limit: int):
-        self.limit, self.folder, self.pool_limit = limit, folder, pool_limit
-        self._held, self._lock = [], threading.Lock()
+    def __init__(self, folder: Path, limit: int):
+        self.folder, self.limit = folder, limit
 
-    @property
+    def _free(self) -> list[int]:
+        """Locks all free slots."""
+        held = []
+        for number in range(self.limit):
+            with suppress(LockedError):
+                held.append(hold_lock(self.folder / f"slot-{number}"))
+        return held
+
     def used(self) -> int:
-        """By this provider alone."""
-        return len(self._held)
+        """If nobody can tell, the pool counts as full."""
+        try:
+            with file_lock(self.folder / "guard", wait=5):
+                held = self._free()
+                for handle in held:
+                    os.close(handle)
+        except (LockedError, OSError):
+            return self.limit
+        return self.limit - len(held)
 
-    def acquire(self) -> bool:
-        with self._lock:
-            if len(self._held) >= self.limit:
-                return False
-            for number in range(self.pool_limit):
-                try:
-                    self._held.append(hold_lock(self.folder / f"slot-{number}"))
-                    return True
-                except LockedError:
-                    continue
-            return False
+    def acquire(self) -> int | None:
+        try:
+            with file_lock(self.folder / "guard", wait=5):
+                held = self._free()
+                for handle in held[1:]:
+                    os.close(handle)
+        except (LockedError, OSError):
+            return None
+        return held[0] if held else None
 
-    def release(self) -> None:
-        with self._lock:
-            os.close(self._held.pop())
+    def release(self, handle: int) -> None:
+        os.close(handle)
 
 
-def slots(config: ProviderConfig) -> PoolSlots | None:
+def pool(config: ProviderConfig) -> Pool | None:
     node = config.node
-    if node is None or node.pool_folder is None:
-        return None
-    return PoolSlots(config.offer.max_concurrency, node.pool_folder.resolve(), node.pool_concurrency)
+    return Pool(node.pool_folder.resolve(), node.pool_concurrency) if node and node.pool_folder else None

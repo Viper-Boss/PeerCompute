@@ -79,7 +79,7 @@ uv run peercompute market withdraw chat
 
 ## 4. 买家
 
-列出当前可购买的挂牌，按价格从低到高排列，同价时顺序固定。可以让[已认证的节点](worldid.zh-CN.md)优先：
+列出当前可购买的挂牌。没有历史时按价格从低到高，有历史时先看信用分。想并排比较，请用[离线比较页](compare.zh-CN.md)。可以让[已认证的节点](worldid.zh-CN.md)优先：
 
 ```bash
 uv run peercompute market list

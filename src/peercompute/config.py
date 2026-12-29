@@ -19,6 +19,7 @@ class ServerConfig(Strict):
     public_port: int = Field(8700, ge=0, le=65535)
     admin_port: int = Field(8701, ge=0, le=65535)
     requests_per_minute: int = Field(60, ge=1)
+    publish_load: bool = False
 
 
 class OfferConfig(Strict):

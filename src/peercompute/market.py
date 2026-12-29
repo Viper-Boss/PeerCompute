@@ -5,19 +5,23 @@ list and no server. What a listing claims is unverified: it only helps to find a
 seller's freshly signed quote, compared with the listing the buyer chose.
 """
 
+import hashlib
+import json
 import re
-from collections import Counter
-from collections.abc import Collection
+from collections import Counter, defaultdict
+from collections.abc import Collection, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import Annotated, Literal
 
 from eth_utils import keccak
 from pydantic import Field, ValidationError
 
 from .buyer import BuyerError, BuyerService
-from .chain import ChainError, MarketChain
+from .chain import ChainError, MarketChain, NodeMarketChain
 from .config import ProviderConfig
+from .evidence import HOUR, PoolConfig
 from .nodes import current_binding, read_bindings, read_nodes
 from .protocol import STATES, Address, Binding, Message, Offer, ProtocolError, Terms, UInt, _canonical, fee_on
 
@@ -61,6 +65,11 @@ class Entry:
     listing: Listing | None = None
 
     @property
+    def stable(self) -> str:
+        """Breaks ties. A registered node keeps its place under another name."""
+        return self.node or self.ref.lower()
+
+    @property
     def node(self) -> str | None:
         return self.listing.binding.node if self.listing and self.listing.binding else None
 
@@ -69,15 +78,16 @@ class Entry:
         return f"{self.seller}/{self.listing.name}"
 
 
-def read_board(chain: MarketChain) -> tuple[list[Entry], int]:
+def read_board(chain: MarketChain, *, block: int | None = None) -> tuple[list[Entry], int]:
     """The current entry of every service, whatever its state, and how many older revisions were replaced.
 
     A replaced revision never comes back: if the newest one is unusable or withdrawn, so is the service.
     """
-    now, latest, seen = chain.block_time(), {}, set()
-    known = read_nodes(chain.node_market()) if chain.deployment.node_market else {}
+    last = chain.height() if block is None else block
+    now, latest, seen = chain.w3.eth.get_block(last)["timestamp"], {}, set()
+    known = read_nodes(chain.node_market(), last) if chain.deployment.node_market else {}
     events = chain.board.events
-    for log in chain.logs(chain.height(), events.Listed, events.Withdrawn):
+    for log in chain.logs(last, events.Listed, events.Withdrawn):
         args = log["args"]
         key, revision = (args["seller"], bytes(args["serviceId"])), args["revision"]
         seen.add((*key, revision))
@@ -107,15 +117,15 @@ def _parse(data: bytes, key: tuple[str, bytes], chain: MarketChain, known: dict)
 
 
 def choose(entries: list[Entry], model: str = "", max_price: int | None = None, seller: str | None = None,
-           certified: Collection[str] = ()) -> list[Entry]:
-    """Active listings that fit: nodes with a valid certification first, then by total price.
+           certified: Collection[str] = (), scores: Mapping[str, float] | None = None) -> list[Entry]:
+    """Active listings that fit: nodes with a valid certification first, then by score, then by total price.
 
     The rest of the order only has to be the same for everybody and to survive a new name for a listing."""
     found = [e for e in entries if e.state == "active" and model.casefold() in e.listing.terms.model.casefold()
              and (max_price is None or e.listing.price <= max_price)
              and (seller is None or e.seller.lower() == seller.lower())]
-    return sorted(found, key=lambda e: (e.node is None or e.node not in certified, e.listing.price, e.seller.lower(),
-                                        e.node or "", e.listing.name))
+    return sorted(found, key=lambda e: (e.node is None or e.node not in certified, -(scores or {}).get(e.ref, 0),
+                                        e.listing.price, e.stable))
 
 
 def find(entries: list[Entry], ref: str) -> Entry:
@@ -129,21 +139,46 @@ def find(entries: list[Entry], ref: str) -> Entry:
     raise BuyerError("no such listing; use SELLER/NAME as `market list` shows it")
 
 
-def availability(service: BuyerService, entry: Entry) -> str:
-    """What the seller says right now. Uses no place for an order: no quote is requested."""
+def readiness(entry: Entry, info: dict, *, quoted: bool = False) -> str:
+    """An issued quote already holds a place but does not reserve computing time."""
     listing = entry.listing
-    try:
-        info = service.info(listing.url, timeout=3)
-    except (BuyerError, ConnectionError):
-        return "unreachable"
     binding = listing.binding and listing.binding.model_dump()
-    if info.get("node") != binding or (info.get("seller"), info.get("escrow"), info.get("price"), info.get("terms")) != (
-        entry.seller, listing.market, str(listing.price), listing.terms.model_dump()
+    if (info.get("seller"), info.get("escrow"), info.get("price"), info.get("terms"),
+        info.get("delivery_window"), info.get("review_window"), info.get("node")) != (
+        entry.seller, listing.market, str(listing.price), listing.terms.model_dump(),
+        listing.delivery_window, listing.review_window, binding
     ):
         return "differs from listing"
     if info.get("accepting") is not True:
         return "paused"
-    return "available" if info.get("has_free_place") is True else "full"
+    if not quoted and info.get("has_free_place") is not True:
+        return "full"
+    if info.get("can_start") is not True:
+        return "busy" if info.get("can_start") is False else "capacity unknown"
+    return "available"
+
+
+def availability(service: BuyerService, entry: Entry) -> str:
+    """What the seller says right now. Uses no place for an order: no quote is requested."""
+    try:
+        return readiness(entry, service.info(entry.listing.url, timeout=3))
+    except (BuyerError, ConnectionError):
+        return "unreachable"
+
+
+def recheck(service: BuyerService, entry: Entry, offer: Offer) -> None:
+    """Recheck after human confirmation and again after a new token approval.
+    A read cannot reserve a slot or prevent an update while the funding transaction is in flight.
+    """
+    info = service.info(entry.listing.url, timeout=3)
+    state = readiness(entry, info, quoted=True)
+    if state != "available":
+        raise BuyerError(f"provider is {state}; no order was funded")
+    current = find(read_board(service.chain)[0], entry.ref)
+    if current != entry:
+        raise BuyerError("the listing changed before payment; look again with market quote")
+    service.check_offer(offer, entry.listing.price, entry.seller)
+    check_against_listing(offer, current)
 
 
 def availabilities(service: BuyerService, entries: list[Entry]) -> list[str]:
@@ -262,23 +297,50 @@ def read_books(chain: MarketChain, last: int) -> dict[str, Account]:
     return books
 
 
-def records(chain: MarketChain) -> dict[str, Counter]:
-    """How the orders of each seller, and of each node, ended. Counts from the chain, not a judgement.
+def pool_configs(chain: NodeMarketChain, block: int) -> list[PoolConfig]:
+    """What was declared for each pool in the last 24 complete hours, as `evidence.pool_report` needs it.
 
-    Orders of the first market contract name no node, so they count for the seller only."""
-    found: dict[str, Counter] = {}
-    for contract in chain.markets():
-        nodes = read_bindings(contract) if contract.bound else {}
-        for order_id, order in read_books(contract, contract.height()).items():
-            for key in (order.seller, *((nodes[order_id][0].node,) if order_id in nodes else ())):
-                found.setdefault(key, Counter())[order.state] += 1
+    One piece per hour and configuration. Nothing that is published later changes a piece of a past hour, so
+    a seller cannot shake off an independent measurement by registering or listing something new. Where the
+    nodes of one pool declare different hardware there is no piece, and so no judgement. A node stands for all
+    its listings, whatever their names. All of this is declared by sellers; it is not a measurement.
+    """
+    stop = chain.w3.eth.get_block(block)["timestamp"] // HOUR * HOUR
+    known, terms, times = read_nodes(chain, block), defaultdict(list), {}
+    for log in chain.logs(block, chain.board.events.Listed):
+        try:
+            listing = Listing.model_validate_json(log["args"]["data"])
+        except (ValidationError, ValueError):
+            continue
+        bound, number = listing.binding, log["blockNumber"]
+        if bound and bound.node in known and known[bound.node][0].seller == log["args"]["seller"]:
+            if number not in times:
+                times[number] = chain.w3.eth.get_block(number)["timestamp"]
+            terms[bound.node, bound.version].append((times[number], listing.terms.hash()))
+    pools = defaultdict(list)
+    for version in (v for versions in known.values() for v in versions):
+        if version.until is None or version.until > stop - 24 * HOUR:
+            pools[version.pool].append(version)
+    found = []
+    for pool, members in pools.items():
+        changes = {t for v in members for t in (v.since, v.until) if t is not None}
+        for hour in range(stop - 24 * HOUR, stop, HOUR):
+            for start, end in pairwise(sorted({hour, hour + HOUR, *(t for t in changes if hour < t < hour + HOUR)})):
+                active = sorted((v for v in members if v.since <= start and (v.until is None or v.until >= end)),
+                                key=lambda v: v.node)
+                hardware = {v.hardware for v in active}
+                if len(hardware) != 1 or None in hardware:
+                    continue
+                offered = sorted({h for v in active for t, h in terms[v.node, v.version] if t < end})
+                [declared] = hardware
+                found.append(PoolConfig(
+                    pool, _digest([start, [(v.node, v.version) for v in active]]), start, end, declared.gpu_count,
+                    _digest([declared.model_dump(), offered]) if offered else "", frozenset(v.node for v in active)))
     return found
 
 
-def record_view(counts: Counter | None) -> dict:
-    counts = counts or Counter()
-    return {"settled": counts["Settled"], "refunded": counts["Refunded"], "rejected": counts["Rejected"],
-            "open": counts["Funded"] + counts["Delivered"]}
+def _digest(value) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
 def ledgers(chain: MarketChain, order_id: str | None = None, party: str | None = None) -> dict:
@@ -321,11 +383,16 @@ def ledger(chain: MarketChain, order_id: str | None = None, party: str | None = 
         raise ChainError("the market is too busy to compare its books with the balances; try again")
     if order_id is not None and order_id not in books:
         raise BuyerError("the market has no payment for this order; direct orders are not listed here")
+    bound = read_bindings(chain) if chain.bound else {}
     view, wrong = [], [i for i, order in books.items() if not order.consistent(chain.fee_bps)]
     for number, order in books.items():
         if order_id not in (None, number) or party and party.lower() not in (order.buyer.lower(), order.seller.lower()):
             continue
-        entry = {"order": number, "state": order.state, "buyer": order.buyer, "seller": order.seller}
+        entry = {"order": number, "state": order.state, "seller": order.seller}
+        if order_id or party:  # no list of all customers, although anybody could make one from the chain
+            entry["buyer"] = order.buyer
+        if number in bound:
+            entry |= {"node": bound[number][0].node, "configuration": bound[number][0].version}
         if order.closed:
             entry["booked"] = {"back_to_buyer": order.to_buyer, "seller_net": order.seller_net,
                                "maintenance_fee": order.fee}
