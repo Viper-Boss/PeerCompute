@@ -58,7 +58,7 @@ async function main() {
     await live.getByText("已收完").waitFor({timeout: 30000});
     const card = page.locator("#s-list article").first();
     await card.getByText("已交付，待你决定").waitFor();
-    assert.ok(Number((await card.getByText("已用额度").locator("xpath=following-sibling::*[1]").textContent())) <= 0.2);
+    assert.equal(await card.getByText("已用额度").locator("xpath=following-sibling::*[1]").textContent(), "0.1999");  // one character more would be too much
     await card.getByText("由你停止").waitFor();
     assert.match(await value(card, "Gas（另付）"), /测试 ETH$/);
     await fits("order " + size);

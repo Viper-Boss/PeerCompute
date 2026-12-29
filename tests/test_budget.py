@@ -74,8 +74,7 @@ def test_answer_ends_before_the_budget_does(world, limit, most):
     stream = b.run(w.buy(b, budget=limit))
     assert stream.problems == [] and stream.text == WORDS[:units(stream.text)]
     view = b.view(stream)
-    assert int(view["cost"]) <= limit and units(stream.text) <= most
-    assert units(stream.text) >= min(most - 5, 60), "and not much earlier than necessary"
+    assert int(view["cost"]) <= limit and units(stream.text) == most, "all that the budget allows, and not one more"
     assert view["finish"] == ("stopped" if most < 60 else "complete") and view["cap"] == str(price(100))
     b.chain.close("confirm", stream.order_id)
     assert START - b.chain.balance(b.address) == int(view["cost"]) <= limit

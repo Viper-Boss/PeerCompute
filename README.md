@@ -74,11 +74,11 @@ uv run python scripts/dispute_nodes.py
 
 Capacity shared by several machines in two simulated network segments, never sold twice / 两个模拟网段里的跨机容量，断网时不超卖: **[分布式发现与跨机容量（中文）](docs/discovery.zh-CN.md)**
 
-Listings passed on between two simulated segments inside the trading hall, with source, age and unknowns marked / 大厅里的挂牌转发模拟，标明来源、时间和未知项: **[大厅里的挂牌转发（中文）](docs/relay.zh-CN.md)**
-
 ```bash
 uv run python scripts/segments_demo.py
 ```
+
+Listings passed on between two simulated segments inside the trading hall, with source, age and unknowns marked / 大厅里的挂牌转发模拟，标明来源、时间和未知项: **[大厅里的挂牌转发（中文）](docs/relay.zh-CN.md)**
 
 Moving orders to a new version and back, tried with the real programs of two earlier versions / 带着在途订单升级和回退，用两个真实旧版程序实测: **[升级、回退与兼容矩阵（中文）](docs/upgrade-lab.zh-CN.md)**
 
@@ -93,6 +93,8 @@ uv run python scripts/interop_nodes.py
 ```
 
 Trial: answers read while they are written, paid by use up to an agreed limit, and one local API for programs / 试验功能：流式响应、按量计费（有最高支出）和本机统一 API: **[流式与按量计费（中文）](docs/streaming.zh-CN.md)** · **[分段确认、争议与更正（中文）](docs/metered-disputes.zh-CN.md)**
+
+A budget for answers paid by use: they stop before they cost more, whatever the seller does / 按量订单的预算保护，到额就停: **[买方预算保护（中文）](docs/budget.zh-CN.md)**
 
 ```bash
 uv run python scripts/streaming_nodes.py

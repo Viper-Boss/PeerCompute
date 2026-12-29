@@ -620,20 +620,22 @@ class StagedBuyer(MeteredBuyer):
         with self._signing:  # the budget may be lowered at this very moment
             most = limits.may_confirm(quote, asked_for, stream.budget)
             have = min(units(stream.text), max(most, stream.signed))
-            over = units(stream.text) >= most < quote.maxOutput
-            if have == stream.confirmed or not (asked or over) and 2 * (have - stream.confirmed) < quote.step:
+            if have == stream.confirmed or not asked and 2 * (have - stream.confirmed) < quote.step:
                 have = None
             elif have > stream.signed:
                 stream.signed = have
                 self._save(stream)  # before the seller can have it
         if have is not None:
             self._confirm(stream, asked_for, have)
-        if over and not stream.halted:
-            with suppress(ConnectionError, ProviderRefused):  # asked for again with the next piece; it cannot cost more anyway
-                self.stop(stream)
-                stream.halted = True
-        if over and asked and have is None and stream.confirmed:
-            self._confirm(stream, asked_for, stream.confirmed)  # says that no more will come, so that nobody waits for it
+        elif asked and units(stream.text) > stream.confirmed:
+            # One more step could cost too much, so nothing more is confirmed. The seller stops once it has written all that
+            # the budget allows, or has already come to the end.
+            with suppress(ConnectionError, ProviderRefused):  # it asks again
+                if not stream.halted and units(stream.text) >= stream.confirmed + quote.step:
+                    self.stop(stream)
+                    stream.halted = True
+            if stream.confirmed:
+                self._confirm(stream, asked_for, stream.confirmed)  # once more: no other will come, so nobody need wait for one
 
     def _confirm(self, stream: StagedStream, asked_for: int, have: int) -> None:
         said = Progress(orderId=stream.order_id, inputUnits=asked_for, outputUnits=have,
