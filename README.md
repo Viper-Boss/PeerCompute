@@ -106,6 +106,8 @@ uv run python scripts/no_center_nodes.py
 
 A budget for answers paid by use: they stop before they cost more, whatever the seller does / 按量订单的预算保护，到额就停: **[买方预算保护（中文）](docs/budget.zh-CN.md)**
 
+Look at one step before going on, pay only for the terms that were shown, and leave when nothing comes / 先看一段再决定、只按看到的条件付款、出问题时怎么退出: **[先看一段与退出方法（中文）](docs/buyer-shield.zh-CN.md)**
+
 ```bash
 uv run python scripts/streaming_nodes.py
 ```

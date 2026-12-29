@@ -65,6 +65,7 @@ MARGIN = 10  # seconds kept free for the delivery transaction
 START_TIME = 30  # seconds the slot is kept after the last moment to pay
 UNPAID_LIMIT, UNPAID_WINDOW = 3, 600
 READERS = 4  # connections that read one answer at the same time
+LAST_MOMENT = 2  # seconds for a last confirmation that is on its way while the buyer says stop
 ASK_AGAIN = 1  # seconds after which a missing confirmation is asked for again
 BEAT = 5  # seconds without news after which the reader hears that nothing is lost
 
@@ -85,6 +86,7 @@ class Live:
     def __init__(self, input_units: int):
         self.input_units, self.text, self.over, self.stop = input_units, "", False, threading.Event()
         self.began, self.first, self.last = time.monotonic(), None, None
+        self.enough: float | None = None  # until when a last confirmation is waited for once the buyer wants no more
         self.waited = 0.0  # seconds for the buyer, which are not the model's
         # Characters the buyer has confirmed, and up to where a confirmation is needed now.
         self.confirmed, self.wanted, self.salt, self.news = 0, 0, "", threading.Condition()
@@ -111,6 +113,7 @@ class Streams:
         self.service, self.chain, self.rules, self.store = service, chain, rules, service.store
         self.escrow = chain.deployment.escrow
         self.live: dict[str, Live] = {}
+        self.ending: dict[str, Live] = {}  # written to the end, but not delivered: the last confirmation may still come
         self._readers: dict[str, int] = {}
         self._threads: list[threading.Thread] = []
         self._lock = service.by_use_lock
@@ -433,7 +436,8 @@ class Streams:
         with self._lock:
             if self._move(order_id, "quoted", "cancelled"):
                 self._free(order_id)
-            elif live := self.live.get(order_id):
+            elif live := self.live.get(order_id) or self.ending.get(order_id):
+                live.enough = time.monotonic() + LAST_MOMENT
                 live.stop.set()
                 with live.news:
                     live.news.notify_all()
@@ -602,10 +606,6 @@ class StagedStreams(Streams):
 
     table, name, offer_type, _quote_type = "staged", "staged", StagedOffer, StagedQuote
 
-    def __init__(self, service, chain, rules: MeteredConfig | None):
-        self.ending: dict[str, Live] = {}  # written to the end, but not delivered: the last confirmation may still come
-        super().__init__(service, chain, rules)
-
     @classmethod
     def prepare(cls, store: Store) -> bool:
         found = super().prepare(store)
@@ -661,7 +661,8 @@ class StagedStreams(Streams):
             return
         until = time.monotonic() + offer.quote.patience
         with live.news:
-            while live.confirmed < live.wanted and time.monotonic() < until:
+            # A buyer who says stop after the end will hardly confirm it. One that stopped before may well do.
+            while live.confirmed < live.wanted and time.monotonic() < (min(until, live.enough) if live.enough else until):
                 live.news.wait(max(0.0, min(1.0, until - time.monotonic())))
         self.ending.pop(order_id, None)
 
