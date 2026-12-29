@@ -532,9 +532,17 @@ class MeteredBuyer:
         stream.end, stream.problems = end, problems
 
     # -- what the buyer decides ---------------------------------------------------------------------
+    def decline(self, url: str, offer: MeteredOffer) -> None:
+        """A quote that will not be paid: the seller need not keep the slot."""
+        with suppress(BuyerError, ConnectionError):
+            self._stop(check_url(url), digest(offer.quote, self.escrow))
+
     def stop(self, stream: Stream) -> dict:
-        request = StreamStop(orderId=stream.order_id, issuedAt=int(time.time()))
-        return self._base._call("POST", stream.url + f"/v0/{self.name}/stop", SignedStop(
+        return self._stop(stream.url, stream.order_id)
+
+    def _stop(self, url: str, order_id: str) -> dict:
+        request = StreamStop(orderId=order_id, issuedAt=int(time.time()))
+        return self._base._call("POST", url + f"/v0/{self.name}/stop", SignedStop(
             request=request, signature=sign(request, self.escrow, self.chain.account)).model_dump(), timeout=30)
 
     def dispute(self, stream: Stream, counted: tuple[int, int] | None = None) -> str:

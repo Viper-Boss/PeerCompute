@@ -306,10 +306,10 @@ class Requests:
             raise Problem("budget_too_small", "“花到多少就停”低于问题加第一段的价格，无法保证不超支。没有付款。", 402)
         buyer = self.buyers["staged" if tariff.step else "metered"]
         offer = buyer.quote(entry.listing.url, entry.seller, most_in, most, wish.max_spend)
-        if (offer.terms, offer.binding) != (entry.listing.terms, entry.listing.binding):
-            raise ProtocolError("the offer differs from the listing")
-        if other := tariff.differs(offer.quote):
-            raise ProtocolError(f"the offer differs from what the seller announced: {other}")
+        listed = (offer.terms, offer.binding) == (entry.listing.terms, entry.listing.binding)
+        if not listed or (other := tariff.differs(offer.quote)):
+            buyer.decline(entry.listing.url, offer)
+            raise ProtocolError(f"the offer differs from what the seller announced: {other}" if listed else "the offer differs from the listing")
         self._chosen(job, buyer.name, digest(offer.quote, buyer.escrow), offer.cap)
         stream = job.stream = self._buy(buyer, job, wish, entry, info, offer)
         self._read(job, stream)

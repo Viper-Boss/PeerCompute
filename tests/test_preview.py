@@ -162,6 +162,7 @@ def test_quote_that_differs_from_the_announcement_is_not_paid(world, monkeypatch
         said = d.ask().json()
         assert said["error"]["code"] == "other_terms", said
         assert d.funded() == 0 and d.spent() == 0
+        assert w.streams._rows("SELECT state FROM staged")[0]["state"] == "cancelled", "the slot is free for others"
     finally:
         d.close()
     announced = Tariff.agreed(w.service.info(), w.streams.escrow, "staged")
