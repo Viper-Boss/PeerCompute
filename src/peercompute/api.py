@@ -22,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, Header
@@ -29,11 +30,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import comparison, failover, negotiation, recovery, selection
+from . import comparison, failover, negotiation, recovery, selection, wallet
 from . import market as trading
 from .budget import GAS
 from .buyer import BuyerError, BuyerService, ProviderRefused, require_all_known, stored_purchase
-from .chain import UNREACHABLE, ChainError, MarketChain
+from .chain import UNREACHABLE, ChainError, MarketChain, NotSigned
 from .compat import Incompatible
 from .local import LockedError, hold_lock
 from .metered import MeteredBuyer, StagedBuyer, Stream, Tariff, TooLow, whole
@@ -342,10 +343,20 @@ class Requests:
                 raise BuyerError("the listing changed before payment")
             self._confirmed(entry)
 
+        lock = buyer.orders / ".lock"
         try:
+            try:
+                wallet.agree(buyer.chain, offer, lock)
+            except NotSigned:
+                with suppress(BuyerError, ChainError, *UNREACHABLE):
+                    buyer.stop(SimpleNamespace(order_id=job.order, url=entry.listing.url))  # the seller need not keep the slot
+                raise
             return buyer.buy(entry.listing.url, offer, wish.prompt, wish.temperature_milli, wish.seed, key=job.key, listing=entry.ref,
-                                  seats=entry.listing.market if info.get("fleet") else None, before_payment=unchanged, budget=wish.stop_at,
+                             seats=entry.listing.market if info.get("fleet") else None, before_payment=unchanged, budget=wish.stop_at,
                              preview=wish.preview)
+        except BaseException:
+            wallet.take_back(buyer.chain, lock, job.order)
+            raise
         finally:
             if buyer.record(job.order) is None:  # certainly unpaid: another seller may be asked
                 job.order = job.kind = None
