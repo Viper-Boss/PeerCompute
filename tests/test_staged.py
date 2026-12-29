@@ -174,7 +174,8 @@ def test_buyer_who_reads_on_and_confirms_no_more(world, after):
     assert whole - gross <= limit
 
 
-def test_seller_who_counts_more(world, monkeypatch):
+@pytest.mark.parametrize("remembered", [None, (5, 12)])  # the second: an older copy of the buyer's record
+def test_seller_who_counts_more(world, monkeypatch, remembered):
     """More than a step is refused by the contract, and of a step the buyer who objects in time loses half."""
     w = world()
     buyer = w.buyer()
@@ -193,7 +194,7 @@ def test_seller_who_counts_more(world, monkeypatch):
     assert "BeyondStep" in refused[0]
     said = buyer.view(stream)
     assert said["count_differs"] and said["reported"]["output"] == 46 and said["confirmed"]["output"] == 40
-    buyer.dispute(stream)
+    buyer.dispute(stream, remembered)
     left, seller, fee, _ = books(w, buyer)
     over = START - left - price(stream, 40)
     assert 0 < over <= exposure(stream.offer.quote)["after_a_confirmation"]["buyer"]
@@ -236,6 +237,28 @@ def test_lost_confirmations_are_made_again(world, lose):
     assert (order.output_units, order.confirmed_output) == (40, 40)
     buyer.chain.close("confirm", stream.order_id)
     assert START - books(w, buyer)[0] == price(stream, 40)
+
+
+def test_sweeper_does_not_deliver_before_the_last_confirmation(world, monkeypatch):
+    """The regular round over all orders comes just when the answer is written, but its end is not confirmed yet."""
+    w, swept = world(), threading.Event()
+    confirm, last_word = w.streams.confirm, w.streams._last_word
+
+    def late(sent):
+        assert sent.progress.outputUnits < 40 or swept.wait(10)
+        return confirm(sent)
+
+    def meanwhile(order_id, *more):
+        w.streams.sweep(w.streams.chain.block_time())
+        swept.set()
+        last_word(order_id, *more)
+
+    monkeypatch.setattr(w.streams, "confirm", late)
+    monkeypatch.setattr(w.streams, "_last_word", meanwhile)
+    buyer = w.buyer()
+    stream = buyer.run(w.buy(buyer), wait=30)
+    order = buyer.chain.order(stream.order_id)
+    assert swept.is_set() and (order.output_units, order.confirmed_output) == (40, 40)
 
 
 def test_lost_connections_and_confirmations_together(world):
