@@ -32,6 +32,8 @@ class MarketRun(Run):
     scenarios = 9
     secret_count = 9  # four keys, three admin tokens, the prompt and the answer
     buyers = ("buyer",)
+    readers = ("buyer", "bob")  # who read the books independently in the end
+    price, fees_of_others = PRICE, 0
 
     def set_up(self) -> None:
         operator = self.nodes["operator"]
@@ -238,8 +240,8 @@ class MarketRun(Run):
 
     def books(self) -> dict:
         """Two new programs read the chain independently, and must agree with the balances."""
-        first, second = self.together(*(lambda n=n: json.loads(self.cli(n, "market", "ledger").stdout) for n in ("buyer", "bob")))
-        fees = sum(r["maintenance_fee"] for r in self.results)
+        first, second = self.together(*(lambda n=n: json.loads(self.cli(n, "market", "ledger").stdout) for n in self.readers))
+        fees = self.fees_of_others + sum(r["maintenance_fee"] for r in self.results)
         whole = first["whole_market"]
         return {
             "same_for_everybody": first == second,
@@ -271,7 +273,7 @@ class MarketRun(Run):
 
 def run(timeout: float, kind: type[MarketRun] = MarketRun) -> dict:
     report = {"scope": "one computer, loopback only, test tokens, no real model; other networks were not tested",
-              "price": PRICE, "fee_percent": 1, "passed": False, "error": None}
+              "price": kind.price, "fee_percent": 1, "passed": False, "error": None}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as name:
         nodes = kind(Path(name), timeout)
         try:

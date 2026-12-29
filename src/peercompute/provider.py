@@ -15,6 +15,7 @@ from .backends import Backend, BackendError
 from .chain import UNREACHABLE, Chain, ChainError, Order
 from .config import ProviderConfig
 from .load_report import LoadReport
+from .negotiation import Desk
 from .performance import Performance
 from .protocol import (
     CHAIN_ID,
@@ -24,10 +25,14 @@ from .protocol import (
     Address,
     Delivery,
     Offer,
+    PricedOffer,
+    PriceTag,
     ProtocolError,
     Quote,
     Receipt,
     Reservation,
+    SignedAnswer,
+    SignedBid,
     SignedFetch,
     SignedInference,
     SignedReservation,
@@ -39,6 +44,7 @@ from .protocol import (
     sign,
 )
 from .store import FINISHED, Store
+from .tape import Tape, View, service_of
 
 log = logging.getLogger("peercompute.provider")
 FETCH_MAX_AGE = 120
@@ -76,9 +82,17 @@ class ProviderService:
         self._require_own_contract()
         self.binding = nodes.current_binding(chain, config) if chain.bound else None
         self._profile = Offer.model_construct(terms=config.terms, binding=self.binding).terms_hash()
+        self.rule = config.pricing.rule() if config.pricing else None
+        if self.rule and not chain.fee_bps:
+            self.store.close()
+            raise ChainError("[pricing] works through the market only: add --market, or set a fixed offer.price")
+        self._tape = Tape(chain) if self.rule else None
+        self._service = service_of(config.terms.hash(), config.offer.delivery_window, config.offer.review_window)
+        self.desk = Desk(self)
         self._pausing = threading.Lock()
         # "open", "paused" or, for a moment while resuming, "switching". A pause survives a restart.
         self._mode = "paused" if store.setting("paused") else "open"
+        self.guard = None  # with `idle.IdleGuard`: asked before every promise and every start
         self._pool_id = chain.node(self.binding.node).pool if self.binding else NOWHERE
         self._reserving = threading.Lock()
         self._slots = LoadReport(config.offer.max_concurrency, pool=nodes.pool(config),
@@ -112,10 +126,46 @@ class ProviderService:
         self._mode = "paused" if value else "open"
 
     def pause(self) -> None:
+        """By the owner. Nothing but the owner ends it."""
         with self._pausing:
+            self.store.put("paused_by_guard", 0)
             self.paused = True
 
-    def resume(self) -> None:
+    # A pause made by the idle guard is an ordinary one, with the same refunds, but it remembers who made it.
+    @property
+    def open_by_guard(self) -> bool:
+        return self.guard is not None and self._mode == "open"
+
+    def close_for_owner(self) -> None:
+        """Stop at once, without the chain. Unpaid reservations end; `sweep` refunds what was paid and not started;
+        a running answer is finished and delivered."""
+        if self.paused:
+            return
+        with self._pausing:
+            if not self.paused:
+                self.store.put("paused_by_guard", 1)
+                self.paused = True
+        with self._reserving:
+            for order_id in self.store.end_all_reservations(int(time.time())):
+                self._slots.cancel(order_id)
+
+    def open_for_guard(self) -> bool:
+        """False if the owner has paused it, or if the end of the pause cannot be settled with the chain."""
+        try:
+            self.resume(guard=True)
+        except Refused:
+            return False
+        return self._mode == "open"
+
+    def pool_free(self) -> bool:
+        return self._slots.pool_free()
+
+    def _ask_guard(self) -> None:
+        if self.guard is not None and not self.guard.ready():
+            # The same words as for any pause: why is nobody else's business.
+            raise Refused(503, "paused", "provider is not accepting orders")
+
+    def resume(self, guard: bool = False) -> None:
         """Take orders again. One block, C, separates the payments of the pause from those after it.
 
         Paid in or before C and not started: refunded. Paid after C: a normal order. C is read only once the
@@ -127,7 +177,10 @@ class ProviderService:
         pause simply goes on; after it, refunds are retried until they succeed, and a marked order never starts.
         """
         with self._pausing:
-            if not self.paused:
+            if not self.paused or guard and not self.store.setting("paused_by_guard"):
+                return
+            if self.guard is not None and not guard:  # the owner allows it again; the guard decides when
+                self.store.put("paused_by_guard", 1)
                 return
             try:
                 for order_id in self.store.quoted_ids():  # the slow part, still paused
@@ -156,9 +209,40 @@ class ProviderService:
             accepting=accepting,
         )
 
+    def price(self) -> tuple[int, View | None]:
+        """What one request costs now. A new price applies to new quotes only; signed ones stay as they are."""
+        if self.rule is None:
+            return self.config.offer.price, None
+        view = self._tape.view(self.address, self._service)
+        amount = view.price(self.rule)
+        if amount is None:
+            raise Refused(503, "no_price", f"no automatic price: {view.market.status}")
+        return amount, view
+
+    def _price_or_none(self) -> int | None:
+        try:
+            return self.price()[0]
+        except Refused:
+            return None
+
+    def preview(self) -> dict:
+        """The price of this hour and what it is based on. Takes no place and promises nothing."""
+        if self.rule is None:
+            return {"mode": "fixed", "price": str(self.config.offer.price)}
+        view = self._tape.view(self.address, self._service)
+        amount, base = view.price(self.rule), view.market.base(self.rule)
+        return {
+            "mode": self.rule.mode, "rule": self.rule.model_dump(mode="json"), "rule_digest": self.rule.digest(),
+            "period": view.period, "valid_until": (view.period + 1) * 3600, "block": view.block,
+            "block_hash": view.block_hash, "base": base and str(base), "demand_bps": view.market.push(self.rule),
+            "price": amount and str(amount), "status": view.market.status if self.rule.mode == "market" else "ok",
+        }
+
     def info(self) -> dict:
-        offer = self.config.offer
+        offer, price = self.config.offer, self._price_or_none()
         extra = {}
+        if self.guard is not None:
+            self.guard.ready()
         free = self.store.open_count() < offer.max_open_orders if (
             self.chain.fee_bps or self.config.server.publish_load) else None
         if self.config.server.publish_load:
@@ -170,8 +254,9 @@ class ProviderService:
             "escrow": self.escrow,
             "token": self.chain.deployment.token,
             "seller": self.address,
-            "accepting": not self.paused,
-            "price": str(offer.price),
+            "accepting": not self.paused and price is not None,
+            "price": price and str(price),
+            **({"pricing": self.rule.model_dump()} if self.rule else {}),
             "terms": self.config.terms.model_dump(),
             "delivery_window": offer.delivery_window,
             "review_window": offer.review_window,
@@ -185,6 +270,23 @@ class ProviderService:
         }
 
     def quote(self, buyer: str) -> Offer:
+        return self._quote(buyer, self.price()[0])
+
+    def quote_priced(self, buyer: str, amount: int | None = None, view: View | None = None) -> PricedOffer:
+        """A quote with the ground for its price. `amount` is lower than the price of the hour after negotiating."""
+        if self.rule is None:
+            raise Refused(409, "fixed_price", "the price of this seller is fixed; ask for an ordinary quote")
+        if view is None:
+            amount, view = self.price()
+        offer = self._quote(buyer, amount)
+        tag = PriceTag(
+            orderId=digest(offer.quote, self.escrow), rule=self.rule.digest(), period=view.period, block=view.block,
+            blockHash=view.block_hash, base=view.market.base(self.rule), demand=view.market.push(self.rule),
+            listAmount=view.price(self.rule), amount=amount)
+        return PricedOffer(offer=offer, tag=tag, signature=sign(tag, self.escrow, self.chain.account))
+
+    def _quote(self, buyer: str, amount: int) -> Offer:
+        self._ask_guard()
         if self.paused:
             raise Refused(503, "paused", "provider is not accepting orders")
         if self._mode == "switching":
@@ -200,7 +302,7 @@ class ProviderService:
             buyer=buyer,
             seller=self.address,
             token=self.chain.deployment.token,
-            amount=cfg.price,
+            amount=amount,
             termsHash=Offer.model_construct(**draft).terms_hash(),
             expiresAt=self.chain.now() + cfg.quote_ttl,
             deliveryWindow=cfg.delivery_window,
@@ -239,6 +341,7 @@ class ProviderService:
             raise Refused(401, "stale", "signed request is too old; are both clocks right?")
         if request.release:
             return self._release(order_id, quote.buyer)
+        self._ask_guard()
         if self.paused or offer.terms != self.config.terms or offer.binding != self.binding:
             raise Refused(503, "paused", "provider is not accepting this order; nothing was reserved")
         if self._mode == "switching":
@@ -256,6 +359,8 @@ class ProviderService:
                     return SignedReservation.model_validate_json(known["signed"])
                 raise Refused(409, "reservation_over", "the reservation of this quote is over; get a new quote")
             self._limit_unpaid(quote.buyer, now)
+            if self.paused:  # since the check above
+                raise Refused(503, "paused", "provider is not accepting orders")
             until = now + self.config.offer.reservation_ttl
             reservation = Reservation(
                 orderId=order_id, buyer=quote.buyer, pool=self._pool_id, expiresAt=until,
@@ -305,6 +410,7 @@ class ProviderService:
             reason = "full"
         return {
             "paused": mode == "paused",
+            "price": self.preview(),
             "performance": self.performance.summary(),
             "load": self._load(reason is None),
             "quotes": {"open": reason is None, "reason": reason, "explanation": reason and WHY_NO_QUOTES[reason]},
@@ -323,6 +429,7 @@ class ProviderService:
                     "note": SLOTS_NOTE,
                 },
             },
+            **({"idle": self.guard.view()} if self.guard else {}),
             "resumed_after_block": self.store.setting("resumed_after_block"),
             "seller": self.address,
             "balance": str(self.chain.balance(self.address)),
@@ -402,6 +509,8 @@ class ProviderService:
 
     def _require_open(self, order_id: str, offer: Offer) -> None:
         """Friendly early answer for a paid order. What actually prevents a start is `Store.start`."""
+        if self.guard is not None:
+            self.guard.ready()  # closes the provider if the owner is back
         if self.paused or offer.terms != self.config.terms or offer.binding != self.binding:
             self._give_back(order_id, "quoted")
             raise Refused(503, "refunded", "provider stopped accepting work; the order is being refunded")
@@ -531,6 +640,8 @@ class ProviderService:
         Deadlines are compared with block time, as the contract does. If the chain cannot be reached nothing
         is erased: whether an output is still needed is only known from the chain.
         """
+        if self.guard is not None:
+            self.guard.ready()
         now = self.chain.block_time()
         self._notice_payments()
         for row in self.store.due(now, self.paused):
@@ -693,6 +804,18 @@ def public_app(service: ProviderService) -> FastAPI:
     def quote(buyer: Address) -> Offer:
         return service.quote(buyer)
 
+    @app.get("/v1/price", dependencies=[limit])
+    def price():
+        return service.preview()
+
+    @app.post("/v1/quotes/{buyer}", dependencies=[limit])
+    def quote_priced(buyer: Address) -> PricedOffer:
+        return service.quote_priced(buyer)
+
+    @app.post("/v1/bids", dependencies=[limit])
+    def bid(sent: SignedBid) -> SignedAnswer:
+        return service.desk.answer(sent)
+
     @app.post("/v0/reservations", dependencies=[limit])
     def reserve(sent: SignedSlotRequest) -> SignedReservation | dict:
         return service.reserve(sent) or {"released": True}
@@ -733,6 +856,6 @@ def admin_app(service: ProviderService, token: str) -> FastAPI:
     @app.post("/resume", dependencies=[Depends(authorize)])
     def resume():
         service.resume()
-        return {"paused": False}
+        return {"paused": service.paused}
 
     return app

@@ -57,7 +57,7 @@ def test_public_surface_is_fixed(world):
 
     assert paths(public_app(world.provider)) == [
         "/v0/inference", "/v0/info", "/v0/quotes/{buyer}", "/v0/reservations", "/v0/result",
-        "/v0/timing",
+        "/v0/timing", "/v1/bids", "/v1/price", "/v1/quotes/{buyer}",
     ]
     for path in ("/status", "/pause", "/docs", "/openapi.json", "/v1/chat/completions"):
         assert world.http.get(path).status_code == 404
@@ -112,8 +112,9 @@ def test_config_errors(tmp_path):
     for bad in ({"delivery_window": 30, "inference_timeout": 20}, {"result_ttl": 60, "review_window": 600}, {"prise": 1}):
         with pytest.raises(ValueError):
             ProviderConfig.model_validate({**CONFIG, "offer": {**CONFIG["offer"], **bad}})
-    for name in ("simulated", "qwen"):
-        ProviderConfig.load(ROOT / f"config/provider.{name}.toml")
+    for name in ("simulated", "qwen", "pricing", "idle"):
+        example = ProviderConfig.load(ROOT / f"config/provider.{name}.toml")
+        assert example.idle is None or not example.idle.enabled, "nobody sells while idle just by using an example"
 
 
 @pytest.fixture

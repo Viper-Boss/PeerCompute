@@ -52,6 +52,8 @@ Optional: sellers can register nodes and have their operator checked through Wor
 
 Compare nodes on an offline page before buying / 购买前用离线网页比较节点: **[比较节点并购买（中文）](docs/compare.zh-CN.md)**. Details / 细节: [评分与性能](docs/insights.zh-CN.md) · [预留名额与计时](docs/reservations.zh-CN.md) · [负载](docs/load-report.zh-CN.md) · [独立计量](docs/metering.zh-CN.md) · [产能证据](docs/evidence.zh-CN.md)
 
+Prices that follow finished orders, automatic agreement on a price, and selling while the computer is idle (**simulated signals only**) / 浮动定价、自动议价与闲时出售（**仅模拟信号**）: **[定价与议价（中文）](docs/pricing.zh-CN.md)** · **[闲时出售（中文）](docs/idle.zh-CN.md)**
+
 ```bash
 uv run peercompute market compare --demo --html demo.html
 ```
@@ -68,6 +70,8 @@ Real models, two computers and all commands / 真实模型、两台电脑及全�
   **卖家能看到提示词。** 不要发送个人或机密数据。
 - **A listing is only a claim.** The experimental score uses seller history. A seller may operate multiple addresses.
   **挂牌信息由卖家声明。** 实验评分只依据卖家历史，同一卖家仍能使用多个地址。
+- **Market prices can be manipulated** by many invented accounts that trade among themselves. Set a floor, a cap and a spending limit.
+  **市价可能被操纵。** 大量虚假账户互相交易仍能推动价格，请设好底价、封顶和预算。
 - Not audited. The contracts and the program refuse any chain other than the local test chain (id 31337).
   未经审计。合约和程序只接受本地测试链（ID 31337）。
 

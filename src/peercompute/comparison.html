@@ -456,6 +456,21 @@ function measured(r) {
   const ignored = Object.entries(data.evidence?.ignored || {});
   if (ignored.length) el("small", "hint", "全部证据中未采用：" + ignored.map(([why,n]) => (reasons[why] || "其他原因") + " " + n + " 条").join("，"), panel);
 }
+function pricing(r) {
+  const p = r.pricing;
+  if (!p) return;
+  const panel = section("定价方式");
+  line(panel, "方式", {fixed:"固定总价", market:"跟随市价", anchor:"自定锚价"}[p.mode] || "未知");
+  if (p.mode !== "market" && p.mode !== "anchor") return;
+  line(panel, p.mode === "market" ? "市场参考价" : "卖家锚价", money(p.base) + " mUSD");
+  line(panel, "需求调整", p.demand_bps > 0 ? "偏忙，向上限靠近 " + fmt(p.demand_bps / 100) + "%" :
+    p.demand_bps < 0 ? "偏闲，向下限靠近 " + fmt(-p.demand_bps / 100) + "%" : "无");
+  line(panel, "浮动范围", "+" + fmt(p.up_bps / 100) + "% / −" + fmt(p.down_bps / 100) + "%");
+  line(panel, "底价 / 封顶", money(p.floor) + " / " + money(p.cap) + " mUSD");
+  line(panel, "可协商", p.negotiable ? "可以，成交价不高于当前价" : "不可以");
+  line(panel, "本小时价格有效至", timeLabel(p.valid_until));
+  el("small", "hint", "价格由本机按链上已结束的订单重算，不采用卖家自报。每小时最多变动一档，过期后请重新查看。大量虚假账户互相交易仍可能影响市价，请设好自己的预算上限。", panel);
+}
 function fees(r) {
   const panel = section("正常结算 · 1% 维护费");
   line(panel, "买家总价", money(r.price) + " mUSD");
@@ -474,6 +489,7 @@ function display(item) {
   hardware(item.r);
   measured(item.r);
   scores(item.r);
+  pricing(item.r);
   fees(item.r);
   historyPanel(item.r);
   const back = el("button", "back", "返回节点列表", $("detail"));

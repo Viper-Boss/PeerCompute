@@ -212,6 +212,22 @@ function report(...rows) {return {rows,timestamp:now,block:21,demo:false};}
   assert.match(none.detail.all,/产能未知/);
   assert.doesNotMatch(none.detail.all,/编造/);
 }
+{
+  const huge="90071992547409931234567";
+  const moving={mode:"market",now:huge,base:huge,demand_bps:-2500,up_bps:2000,down_bps:1050,floor:"150000",cap:huge,
+    negotiable:true,status:"ok",valid_until:now+600};
+  const all=show(report(row("Moving",{price:huge,pricing:moving}))).detail.all;
+  for (const term of ["跟随市价","市场参考价","90071992547409931.234567","偏闲，向下限靠近 25%","+20% / −10.5%","0.15","可以，成交价不高于当前价",
+    "不采用卖家自报","仍可能影响市价"]) {
+    assert.ok(all.includes(term),term);
+  }
+  const own=show(report(row("Own",{pricing:{...moving,mode:"anchor",base:"250000",demand_bps:0,negotiable:false}}))).detail.all;
+  assert.match(own,/自定锚价/);
+  assert.match(own,/不可以/);
+  assert.match(show(report(row("Fixed",{pricing:{mode:"fixed"}}))).detail.all,/固定总价/);
+  const odd=show(report(row("Odd",{pricing:{mode:"<img src=x>"}}))).detail.all;
+  assert.ok(odd.includes("未知") && !odd.includes("<img"));
+}
 console.log("PASS: identity priority, fraud flags, TTL, queues, privacy, exact money, text-only seller fields and filters.");
 
 if (process.argv[2]) {

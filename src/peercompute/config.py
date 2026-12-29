@@ -3,10 +3,12 @@
 import hashlib
 import tomllib
 from pathlib import Path
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .backends import Backend, OpenAIBackend, SimulatedBackend
+from .pricing import PriceRule
 from .protocol import Terms
 
 
@@ -23,7 +25,8 @@ class ServerConfig(Strict):
 
 
 class OfferConfig(Strict):
-    price: int = Field(gt=0, description="base units of mUSD per request")
+    # The total for one request, fixed until the file is changed. Left out if [pricing] says how prices move.
+    price: int | None = Field(None, gt=0, description="base units of mUSD per request")
     quote_ttl: int = Field(120, ge=10, le=3600)
     delivery_window: int = Field(300, ge=30, le=86400)
     review_window: int = Field(600, ge=30, le=604800)
@@ -42,6 +45,48 @@ class OfferConfig(Strict):
         if self.result_ttl < self.review_window:
             raise ValueError("result_ttl must cover the review window")
         return self
+
+
+class PricingConfig(Strict):
+    """A price that moves by a public rule, see `pricing`. All of it but `negotiate_bps` is published."""
+
+    mode: Literal["market", "anchor"]
+    anchor: int | None = Field(None, gt=0, description="your own number, for the mode `anchor`")
+    up_bps: int = Field(0, ge=0, le=10_000)
+    down_bps: int = Field(0, ge=0, le=10_000)
+    floor: int = Field(gt=0, description="never less in total, whatever the market does")
+    cap: int = Field(gt=0, description="never more in total")
+    # How far below the price of the hour this provider may go by itself when a buyer asks. 0: not at all.
+    negotiate_bps: int = Field(0, ge=0, le=10_000)
+
+    @model_validator(mode="after")
+    def _complete(self):
+        self.rule()
+        return self
+
+    def rule(self) -> PriceRule:
+        return PriceRule(**self.model_dump(exclude={"negotiate_bps"}), negotiable=self.negotiate_bps > 0)
+
+
+class IdleConfig(Strict):
+    """Selling only while the owner does not need this computer, see `idle`. Nothing of this is published."""
+
+    enabled: bool = False
+    signals_file: Path = Field(description="SIMULATED state of this computer; nothing real is read")
+    signal_timeout: int = Field(5, ge=2, le=60, description="seconds; an older signal counts as none")
+    listing: str = Field("idle", pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")
+    min_idle_seconds: int = Field(600, ge=0, le=86400)
+    min_vram_gb: float = Field(gt=0)
+    max_power_w: float = Field(gt=0)
+    max_temperature_c: float = Field(gt=0, le=110)
+    margin_percent: int = Field(10, ge=0, le=50, description="how far below the two limits before it opens again")
+    hours: list[Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$")]] = Field(
+        [], max_length=10, description="by the clock of this computer; empty: always")
+    settle_seconds: int = Field(60, ge=0, le=86400, description="how long all must be well before it opens")
+    listing_lifetime: int = Field(6 * 3600, ge=300, le=7 * 86400)
+    withdraw_after: int = Field(1800, ge=0, le=86400, description="seconds closed before the listing is withdrawn")
+    min_change_interval: int = Field(900, ge=0, le=86400, description="seconds between transactions for the listing")
+    max_changes_per_day: int = Field(12, ge=1, le=100)
 
 
 class BackendConfig(Strict):
@@ -70,6 +115,14 @@ class ProviderConfig(Strict):
     terms: Terms
     backend: BackendConfig = BackendConfig()
     node: NodeConfig | None = None
+    pricing: PricingConfig | None = None
+    idle: IdleConfig | None = None
+
+    @model_validator(mode="after")
+    def _one_price(self):
+        if (self.offer.price is None) == (self.pricing is None):
+            raise ValueError("give either offer.price for a fixed price, or [pricing] for one that moves, not both")
+        return self
 
     @model_validator(mode="after")
     def _fits_the_pool(self):

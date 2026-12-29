@@ -17,7 +17,7 @@ import uvicorn
 from requests import RequestException
 from web3.exceptions import Web3Exception
 
-from . import comparison, devchain, metering, nodes, worldid
+from . import comparison, devchain, idle, metering, negotiation, nodes, worldid
 from . import market as trading
 from .advice import advise, as_text, deadline_view, deadlines, moment, passed
 from .buyer import (
@@ -37,6 +37,7 @@ from .procs import interrupt_on_termination
 from .protocol import NOT_PROOF, ProtocolError, sign
 from .provider import ProviderService, admin_app, public_app
 from .store import Store
+from .tape import Tape
 from .verify import local_problems
 
 LIMITS = (
@@ -101,6 +102,24 @@ def dev_faucet(address: str, amount: int = 5_000_000, rpc: Rpc = RPC, deployment
     typer.echo(f"sent {amount} base units of mUSD and 1 test ETH to {address}")
 
 
+@dev.command("idle-signals")
+def dev_idle_signals(
+    file: Path,
+    owner_active: Annotated[bool, typer.Option("--owner-active/--owner-away")] = False,
+    idle_seconds: float = 3600, other_jobs: int = 0, vram: float = 24, power: float = 50, temperature: float = 40,
+    seconds: Annotated[float, typer.Option(help="Keep the file fresh for so long; then the signal is lost.")] = 60,
+):
+    """TEST ONLY: write a made-up state of a computer for [idle]. Reads nothing from this one."""
+    typer.echo("SIMULATED signals, no device is read")
+    stop = time.monotonic() + seconds
+    while True:
+        idle.write_signals(file, at=time.time(), owner_active=owner_active, idle_seconds=idle_seconds, other_jobs=other_jobs,
+                           vram_available_gb=vram, power_w=power, temperature_c=temperature)
+        if time.monotonic() + 1 > stop:
+            break
+        time.sleep(1)
+
+
 @app.command("hash-file")
 def hash_file(path: Path):
     """SHA-256 of a model file, for terms.weights_sha256."""
@@ -135,6 +154,19 @@ def provider_run(
     public = server(public_app(service), settings.server.public_port)
     admin = server(admin_app(service, token), settings.server.admin_port)
     stop = threading.Event()
+    guard = None
+    if settings.idle and settings.idle.enabled:
+        if not through_market:
+            service.store.close()
+            raise ChainError("[idle] lists and sells through the market: add --market")
+        guard = idle.IdleGuard(service, settings, home)
+
+    def watching():
+        while not stop.wait(1):
+            try:
+                guard.tick()
+            except Exception as error:
+                logging.getLogger("peercompute").warning("idle guard: %s", type(error).__name__)
 
     def housekeeping():
         while not stop.wait(5):
@@ -144,9 +176,12 @@ def provider_run(
                 logging.getLogger("peercompute").warning("sweep failed: %s", type(error).__name__)
 
     threads = [threading.Thread(target=housekeeping), threading.Thread(target=admin.run)]
+    if guard:
+        threads.append(threading.Thread(target=watching))
+        typer.echo("SIMULATED idle signals: takes orders only while they say that nobody needs this computer")
     for thread in threads:
         thread.start()
-    if service.paused:
+    if service.paused and not guard:
         typer.echo("still paused from last time; `provider resume` takes orders again")
     typer.echo(f"seller {service.address}\npublic http://127.0.0.1:{settings.server.public_port}\n{LIMITS}")
     if through_market:
@@ -169,6 +204,62 @@ def _admin(method: str, path: str, port: int, home: Path) -> None:
         raise ChainError(response.json()["message"])
     response.raise_for_status()
     show(response.json())
+
+
+@provider.command("idle-allow")
+def provider_idle_allow(
+    config: Path, home: Home = SELLER_HOME,
+    yes: Annotated[bool, typer.Option("--yes", help="Do not ask.")] = False,
+):
+    """Allow selling while this computer is idle, for exactly this configuration. Any change of it needs a new yes."""
+    settings, account = ProviderConfig.load(config), load_or_create_key(home)
+    if settings.idle is None or not settings.idle.enabled:
+        raise ChainError("selling while idle is off; set enabled = true in [idle] first")
+    show(settings.idle.model_dump(mode="json"))
+    typer.echo("SIMULATED: only the test file named above is read, no real device. Your program will list and withdraw"
+               " the offer by itself; when it does so is public on the test chain.")
+    if not yes:
+        typer.confirm("Allow this?", abort=True)
+    idle.allow(home, settings, account.address)
+    typer.echo("allowed; `provider idle-revoke` ends it at once")
+
+
+@provider.command("idle-revoke")
+def provider_idle_revoke(home: Home = SELLER_HOME):
+    """Take the permission back. A running provider stops taking orders within a second."""
+    typer.echo("revoked" if idle.revoke(home) else "nothing was allowed")
+
+
+@provider.command("idle-check")
+def provider_idle_check(config: Path, home: Home = SELLER_HOME):
+    """Would it sell right now, and if not, why? Only reads; the answer stays on this computer."""
+    settings, address = ProviderConfig.load(config), existing_address(home)
+    if settings.idle is None:
+        return show({"enabled": False, "would_sell": False})
+    found = idle.obstacles(settings.idle, idle.read_signals(settings.idle.signals_file), time.time(), idle.local_minute(),
+                           is_open=False)
+    permitted = address is not None and idle.allowed(home, settings, address)
+    show({"enabled": settings.idle.enabled, "allowed": permitted, "obstacles": found, "simulated_signals": True,
+          "would_sell": settings.idle.enabled and permitted and not found})
+
+
+@provider.command("price")
+def provider_price(config: Path, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = SELLER_HOME):
+    """What a configuration would charge this hour and why. Only reads: publishes nothing and starts nothing."""
+    settings, chain = ProviderConfig.load(config), _market(rpc, deployment)
+    if settings.pricing is None:
+        return show({"mode": "fixed", "price": settings.offer.price})
+    address = existing_address(home)
+    if address is None:
+        raise ChainError("no test key in this folder yet; `provider address` creates one")
+    offer = settings.offer
+    entry = trading.Entry(address, b"", 0, "active", listing=trading.Listing.model_construct(
+        terms=settings.terms, delivery_window=offer.delivery_window, review_window=offer.review_window,
+        pricing=settings.pricing.rule()))
+    entry.basis = Tape(chain).view(address, entry.listing.service)
+    entry.price = entry.basis.price(entry.listing.pricing)
+    show({**trading.price_view(entry), "automatic_discount_bps": settings.pricing.negotiate_bps,
+          "note": "null: no automatic price, so no orders would be taken" if entry.price is None else None})
 
 
 AdminPort = Annotated[int, typer.Option("--admin-port")]
@@ -393,7 +484,7 @@ def buyer_buy(
               schedule=comparison.schedule(info, int(time.time())))
 
 
-def _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wait, *, entry=None, reserve=True, **costs) -> None:
+def _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wait, *, entry=None, priced=None, reserve=True, **costs) -> None:
     """From an offer that was checked to the end of the order: show it, ask, pay, receive, ask again."""
     show({"seller": offer.quote.seller, "price": offer.quote.amount, "terms": offer.terms.model_dump(),
           "deliver_within_s": offer.quote.deliveryWindow, "review_within_s": offer.quote.reviewWindow,
@@ -402,7 +493,7 @@ def _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wai
     if not yes:
         typer.confirm(f"Lock {offer.quote.amount} base units of test mUSD?", abort=True)
     agreed = time.monotonic()
-    guard = (lambda: trading.recheck(service, entry, offer)) if entry else None
+    guard = (lambda: trading.recheck(service, entry, offer, priced)) if entry else None
     purchase = service.fund(url, offer, text, max_tokens, round(temperature * 1000), seed,
                             before_payment=guard, reserve=reserve)
     typer.echo(f"order {purchase.order_id}\nfunded in {purchase.fund_tx}")
@@ -936,13 +1027,14 @@ def market_list(
     ignored = {state: sum(e.state == state for e in entries) for state in ("expired", "withdrawn", "invalid")}
     typer.echo(_plain_json({
         "listings": [
-            {"listing": e.ref, "revision": e.revision, "price": e.listing.price, "capacity": e.listing.capacity,
+            {"listing": e.ref, "revision": e.revision, "price": e.price, "pricing": trading.price_view(e), "capacity": e.listing.capacity,
              **({"now": state} if state else {}), "expires_at": moment(e.expires_at), "url": e.listing.url,
              "terms": e.listing.terms.model_dump(), **_trust_view(e, checked, record, known, capacity)}
             for e, state in zip(found, now, strict=True) if state in (None, "available")
         ],
         "not_taking_orders": [{"listing": e.ref, "now": state} for e, state in zip(found, now, strict=True)
                               if state not in (None, "available")],
+        "without_a_price": [e.ref for e in entries if e.state == "active" and e.price is None],
         "ignored": {**ignored, "replaced_revisions": replaced},
         "evidence": capacity.account,
         "ordering": ORDERING,
@@ -1025,12 +1117,64 @@ def market_quote(listing: str, verifiers: Verifiers = None, rpc: Rpc = RPC, depl
     typer.echo(_plain_json({
         "listing": entry.ref, "revision": entry.revision, "now": state,
         "schedule": comparison.schedule(info, int(time.time())) if info else None,
-        "estimate": trading.costs(chain, entry.listing.price), "terms": entry.listing.terms.model_dump(),
+        "pricing": trading.price_view(entry),
+        "estimate": trading.costs(chain, entry.price) if entry.price else None, "terms": entry.listing.terms.model_dump(),
         "deliver_within_s": entry.listing.delivery_window, "review_within_s": entry.listing.review_window,
         **_trust_view(entry, _checked(chain, verifiers), comparison.History(chain, chain.height()), known),
         "notice": FOUND_ONLY,
-        "buy_with": f"market buy {entry.ref} --revision {entry.revision} --max-spend {entry.listing.price}",
+        "buy_with": f"market buy {entry.ref} --revision {entry.revision} --max-spend {entry.price}" if entry.price else None,
     }))
+
+
+@market.command("preview")
+def market_preview(listing: str, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
+    """The price of this hour, computed here from the chain, next to what the seller says. Only reads.
+
+    Exit code 1 if the two differ."""
+    chain = _market(rpc, deployment)
+    entry = trading.find(trading.read_board(chain)[0], listing)
+    mine, rule = trading.price_view(entry), entry.listing.pricing
+    said = _asker(chain)._call("GET", f"{entry.listing.url}/v1/price", timeout=5) if rule else None
+    same = rule is None or [said.get(k) for k in ("rule_digest", "period", "block", "block_hash", "price")] == [
+        rule.digest(), entry.basis.period, entry.basis.block, entry.basis.block_hash,
+        str(entry.price) if entry.price else None]
+    typer.echo(_plain_json({"listing": entry.ref, "revision": entry.revision, "price": entry.price, "computed_here": mine,
+                            "seller_says": said, "same": same, "notice": "no quote was asked for and nothing is reserved"}))
+    if not same:
+        raise typer.Exit(1)
+
+
+@market.command("negotiate")
+def market_negotiate(
+    listing: Annotated[str, typer.Argument(help="SELLER/NAME as shown by `market list`.")],
+    revision: Annotated[int, typer.Option(help="The revision you looked at.")],
+    max_spend: Annotated[int, typer.Option(help="Never bid more than this. The seller learns your bids, not this limit.")],
+    start: Annotated[int | None, typer.Option(min=1, help="First bid; without it, 90% of the price of the hour.")] = None,
+    rounds: Annotated[int, typer.Option(min=1, max=negotiation.ROUNDS)] = negotiation.ROUNDS,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME,
+):
+    """Agree on a lower price with the seller's program. Pays nothing: the result is a quote that is locked for a
+    short time, and `market buy --locked` asks you before it is paid. Exit code 4 if there is no agreement."""
+    chain = _market(rpc, deployment, home, key=True)
+    entry = _entry_at(chain, listing, revision)
+    chain = chain.settling(entry.listing.market)
+    priced, steps = negotiation.negotiate(_asker(chain, home), entry, max_spend, Tape(chain), start, rounds)
+    if priced is None:
+        typer.echo(_plain_json({"agreed": False, "steps": steps, "paid": False}))
+        raise typer.Exit(4)
+    order_id, quote = negotiation.keep_lock(home, entry, priced, steps), priced.offer.quote
+    typer.echo(_plain_json({
+        "agreed": True, "order": order_id, "steps": steps, "price": quote.amount, "price_of_the_hour": priced.tag.listAmount, "paid": False,
+        "locked_until": moment(quote.expiresAt), "costs": trading.costs(chain, quote.amount),
+        "buy_with": f"market buy {entry.ref} --revision {entry.revision} --max-spend {quote.amount} --locked {order_id}"}))
+
+
+def _entry_at(chain: MarketChain, listing: str, revision: int) -> trading.Entry:
+    entry = trading.find(trading.read_board(chain)[0], listing)
+    if entry.revision != revision:
+        raise BuyerError(f"the listing changed: you named revision {revision}, now it is {entry.revision}."
+                         " Nothing was paid; look at it again with `market quote`")
+    return entry
 
 
 @market.command("buy")
@@ -1043,6 +1187,7 @@ def market_buy(
     max_tokens: int = 256,
     temperature: Annotated[float, typer.Option(min=0, max=2)] = 0.0,
     seed: int = 0,
+    locked: Annotated[str | None, typer.Option(help="Pay the price agreed on with `market negotiate`; its order id.")] = None,
     yes: Annotated[bool, typer.Option("--yes", help="Do not ask before paying or confirming.")] = False,
     wait: float = 300,
     rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME,
@@ -1050,20 +1195,23 @@ def market_buy(
     """Buy from exactly this listing. Never changes to another seller; other `buyer` commands work as usual after."""
     text = prompt_file.read_text(encoding="utf-8-sig") if prompt_file else prompt
     chain = _market(rpc, deployment, home, key=True)
-    entry = trading.find(trading.read_board(chain)[0], listing)
+    entry = _entry_at(chain, listing, revision)
     chain = chain.settling(entry.listing.market)
-    service = _asker(chain, home)
-    if entry.revision != revision:
-        raise BuyerError(f"the listing changed: you named revision {revision}, now it is {entry.revision}."
-                         " Nothing was paid; look at it again with `market quote`")
-    offer = service.request_offer(entry.listing.url, max_spend, entry.seller)
-    trading.check_against_listing(offer, entry)
+    service, priced = _asker(chain, home), None
+    if locked:
+        priced = negotiation.locked(service, entry, locked, max_spend, Tape(chain))
+    elif entry.listing.pricing:
+        priced = negotiation.request_priced(service, entry, max_spend, Tape(chain))
+    offer = priced.offer if priced else service.request_offer(entry.listing.url, max_spend, entry.seller)
+    trading.check_against_listing(offer, entry, priced)
     info = service.info(entry.listing.url)
     if not isinstance(info.get("reservations"), dict):
         raise BuyerError("this seller runs an earlier version that cannot reserve a slot; nothing was paid")
     typer.echo(FEE_RULE)
     _purchase(service, entry.listing.url, offer, text, max_tokens, temperature, seed, yes, wait,
-              entry=entry, costs=trading.costs(chain, offer.quote.amount),
+              entry=entry, priced=priced, costs=trading.costs(chain, offer.quote.amount),
+              pricing={**trading.price_view(entry), "locked_until": moment(offer.quote.expiresAt),
+                       **({"price_of_the_hour": priced.tag.listAmount} if priced else {})},
               schedule=comparison.schedule(info, int(time.time())))
 
 

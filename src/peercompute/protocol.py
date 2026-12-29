@@ -2,7 +2,7 @@
 
 import json
 import secrets
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from eth_account import Account
 from eth_account.messages import encode_typed_data
@@ -180,6 +180,67 @@ class MeterStatement(Message):
     issuedAt: UInt
 
 
+class PriceTag(Message):
+    """Signed by the seller together with a quote whose price follows a rule: what the price was computed from.
+
+    The buyer computes it again from its own chain. `amount` is what the quote says; it differs from `listAmount`
+    only after a negotiation, and is then lower."""
+
+    orderId: Bytes32
+    rule: Bytes32
+    period: UInt
+    block: UInt
+    blockHash: Bytes32
+    base: Annotated[int, Field(gt=0, lt=2**256, strict=True)]
+    demand: Annotated[int, Field(ge=-10_000, le=10_000, strict=True)]
+    listAmount: Annotated[int, Field(gt=0, lt=2**256, strict=True)]
+    amount: Annotated[int, Field(gt=0, lt=2**256, strict=True)]
+
+
+class PricedOffer(Message):
+    """Version 2 of a quote: the offer as it always was, and the ground for its price."""
+
+    version: Literal[2] = 2
+    offer: Offer
+    tag: PriceTag
+    signature: Signature
+
+
+class PriceBid(Message):
+    """Signed by a buyer who asks for a lower price. No order, and no promise to pay."""
+
+    buyer: Address
+    seller: Address
+    rule: Bytes32
+    terms: Bytes32
+    session: Bytes32
+    round: UInt
+    previous: Bytes32  # digest of the answer before, or zero
+    period: UInt
+    amount: Annotated[int, Field(gt=0, lt=2**256, strict=True)]
+    issuedAt: UInt
+
+
+class SignedBid(Message):
+    bid: PriceBid
+    signature: Signature
+
+
+class PriceAnswer(Message):
+    """Signed by the seller. With `accepted`, a quote at this amount comes with it; that quote is the lock."""
+
+    bid: Bytes32
+    accepted: UInt = Field(le=1)
+    amount: Annotated[int, Field(gt=0, lt=2**256, strict=True)]
+    orderId: Bytes32  # zero unless accepted
+
+
+class SignedAnswer(Message):
+    answer: PriceAnswer
+    signature: Signature
+    offer: PricedOffer | None = None
+
+
 class Receipt(Message):
     orderId: Bytes32
     requestDigest: Bytes32
@@ -237,6 +298,30 @@ _TYPES: dict[type[Message], list[tuple[str, str]]] = {
         ("environment", "uint64"),
         ("issuedAt", "uint64"),
     ],
+    PriceTag: [
+        ("orderId", "bytes32"),
+        ("rule", "bytes32"),
+        ("period", "uint64"),
+        ("block", "uint64"),
+        ("blockHash", "bytes32"),
+        ("base", "uint256"),
+        ("demand", "int64"),
+        ("listAmount", "uint256"),
+        ("amount", "uint256"),
+    ],
+    PriceBid: [
+        ("buyer", "address"),
+        ("seller", "address"),
+        ("rule", "bytes32"),
+        ("terms", "bytes32"),
+        ("session", "bytes32"),
+        ("round", "uint64"),
+        ("previous", "bytes32"),
+        ("period", "uint64"),
+        ("amount", "uint256"),
+        ("issuedAt", "uint64"),
+    ],
+    PriceAnswer: [("bid", "bytes32"), ("accepted", "uint64"), ("amount", "uint256"), ("orderId", "bytes32")],
     ResultFetch: [("orderId", "bytes32"), ("issuedAt", "uint64")],
     SlotRequest: [("orderId", "bytes32"), ("release", "uint64"), ("issuedAt", "uint64")],
     Reservation: [
