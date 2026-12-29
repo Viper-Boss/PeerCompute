@@ -12,7 +12,7 @@ async function loadFees() {
     const tile = el("div", "panel tile", null, tiles);
     el("small", "dim", name, tile);
     el("div", "big num", money(value), tile);
-    el("small", "dim", "mUSD · " + hint, tile);
+    el("small", "dim", COIN + " · " + hint, tile);
   }
   if (f.books_agree) note(root, "✓ 账目相符。以上四项口径不同，不能相加。", "green");
   else note(root, "✗ 账目不符，请勿采信这些数字。" + (f.orders_that_do_not_add_up.length ? "有问题的订单：" + f.orders_that_do_not_add_up.map(brief).join("、") : ""), "red");

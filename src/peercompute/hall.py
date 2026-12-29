@@ -51,6 +51,7 @@ class PickWanted(Body):
     max_seconds: int | None = Field(None, ge=1, le=86400)
     allow_unmeasured: bool = False
     instead_of: OrderId | None = None  # only offers of other sellers, and only once that order has ended
+    prefer_certified: bool = True
     fresh: bool = False
 
 
@@ -194,7 +195,7 @@ class Hall:
         """The offers that fit, best first, and the others with the reason. Asks for no quote and pays nothing."""
         old = self._ended(wanted.instead_of) if wanted.instead_of else None
         wish = selection.Wish(wanted.model.strip(), wanted.budget and int(wanted.budget), wanted.max_seconds,
-                              wanted.allow_unmeasured, old and old.seller)
+                              wanted.allow_unmeasured, old and old.seller, wanted.prefer_certified)
         report = self._look(wanted.fresh)
         found = selection.select(report["rows"], wish, int(time.time()), report["block"], report["unpriced"])
         shown = self.market(report)
@@ -605,7 +606,8 @@ class Hall:
 
 def hall_app(hall: Hall) -> FastAPI:
     app = new_app({"/": "hall.html", "/static/ui.css": "ui.css", "/static/ui.js": "ui.js", "/static/hall.js": "hall.js",
-                   "/static/fees.js": "fees.js", "/static/checks.js": "checks.js", "/static/stream.js": "stream.js"})
+                   "/static/fees.js": "fees.js", "/static/checks.js": "checks.js", "/static/stream.js": "stream.js",
+                   "/static/market.js": "market.js"})
 
     @app.get("/api/state")
     def state():

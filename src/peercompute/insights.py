@@ -122,6 +122,19 @@ def market_order(items):
     return sorted(items, key=lambda i: (not i["verified"], -i["score"], i["price"], i.get("stable") or i["node"]))
 
 
+HOW_MANY = ((0, "0"), (19, "1-19"), (49, "20-49"), (99, "50-99"), (499, "100-499"))
+HOW_MANY_BUYERS = ((0, "0"), (9, "1-9"), (19, "10-19"), (49, "20-49"), (99, "50-99"))
+
+
+def span(n: int, steps=HOW_MANY) -> str:
+    """Roughly how many. Exact small numbers would help to find single customers."""
+    return next((name for most, name in steps if n <= most), f"{steps[-1][0] + 1}+")
+
+
+def sample(trades) -> dict:
+    return {"orders": span(len(trades)), "buyer_addresses": span(len({t.buyer for t in trades}), HOW_MANY_BUYERS)}
+
+
 def volume_bucket(trades, start, now):
     """One complete non-overlapping UTC calendar week. No free-form range or cumulative differencing.
     Privacy guard for the summary only. Cannot hide public transaction data.
