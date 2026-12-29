@@ -117,7 +117,7 @@ async function main() {
     await card.waitFor({state: "detached", timeout: 15000});
     const kept = page.locator("#owed");
     await kept.waitFor({timeout: 20000});
-    assert.match(await kept.textContent(), /有 [0-9.]+ simUSDC 没能转给你/);
+    assert.match(await kept.textContent(), /有 [0-9.]+ 模拟 USDC 没能转给你/);
     await issuer(page, "unpause()");
     if (folder) await kept.screenshot({path: path.join(folder, "owed-" + size + ".png")});
     const poor = await money();

@@ -50,8 +50,12 @@ def kill_tree(process: subprocess.Popen) -> None:
 def interrupt_on_termination() -> None:
     """Treat a request to terminate like Ctrl+C, so that every `finally` runs.
 
-    A script starts its background jobs with Ctrl+C ignored. Passing the request on as one would then do nothing at all.
+    A script starts its background jobs with Ctrl+C ignored, and whatever these start inherits that. Passing the
+    request on as Ctrl+C would then do nothing at all, and `stop` would have to kill every program.
     """
+    if not WINDOWS and signal.getsignal(signal.SIGINT) == signal.SIG_IGN and os.getsid(0) == os.getpid():
+        signal.signal(signal.SIGINT, signal.default_int_handler)  # started by `spawn`: only `stop` sends this one
+
     def end(*_):
         if signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
             raise KeyboardInterrupt
