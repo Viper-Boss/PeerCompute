@@ -34,7 +34,7 @@ const send = (path, body) => api(path, body || {});
 
 let liveText = "";
 function showLive(s, o) {
-  const text = JSON.stringify([s.paused, s.quotes, s.capacity, s.fleet && {...s.fleet, as_of: Math.floor(s.fleet.as_of / 20)}, s.idle && [s.idle.open, s.idle.reasons], s.price.price, s.speed, s.announced && s.announced.listings.map(x => ({...x, at: Math.floor(x.at / 10), valid_for_s: 0})), s.metered, s.staged, o.orders.map(x => ({...x, until: null}))]);
+  const text = JSON.stringify([s.paused, s.quotes, s.capacity, s.fleet && {...s.fleet, as_of: Math.floor(s.fleet.as_of / 20)}, s.idle && [s.idle.open, s.idle.reasons], s.price.price, s.speed, s.queue, s.announced && s.announced.listings.map(x => ({...x, at: Math.floor(x.at / 10), valid_for_s: 0})), s.metered, s.staged, o.orders.map(x => ({...x, until: null}))]);
   if (text === liveText) return;
   liveText = text;
   const root = $("live"), c = s.capacity;
@@ -64,17 +64,17 @@ function showLive(s, o) {
     el("small", "dim", name, t); el("div", "big num", value, t); el("small", "dim", hint, t);
   }
   if (s.announced) {
-    const a = s.announced, p = s.speed, made = timed(p.simulated), count = p.answers ? (p.simulated ? "模拟后端，" : "") + "近一天 " + p.answers + " 次的中位数" : null;
+    const a = s.announced, p = s.speed, made = timed(p.simulated), count = p.answers ? (p.simulated ? "模拟后端，" : "") + "近一天 " + p.answers + " 次" + (p.answers < 20 ? "，满 20 次才有 P95" : "") : null;
     el("h3", "", "买家看到的挂牌声明", box);
     if (!a.offered) note(box, a.why === "direct" ? "直连不经过市场，没有挂牌。" : "没有开启 publish_load，所以不公开空位。买家仍可直接询问和下单。");
     else if (!a.listings.length) note(box, "现在没有有效挂牌。");
     else table(box, [{name: "挂牌"}, {name: "来源"}, {name: "更新时间"}, {name: "空位", right: true}, {name: "排队估时", right: true}], a.listings.map(x => [x.name,
       x.withdrawn ? "已撤下，正在告知买家" : "测试链第 " + x.revision + " 版，本机签名", since(x.at), x.withdrawn ? "—" : x.confirmed ? x.free + " / " + x.seats : pill("无法确认", "amber"),
       x.withdrawn ? "—" : wait(x.free, x.free_within_s) || "未知"]));
-    pairs(box, [["首字延迟", figure(p.first_ms_p50 == null ? null : quick(p.first_ms_p50), made, count)],
-      ["吞吐量", figure(p.chars_per_s_p50 == null ? null : p.chars_per_s_p50 + " 字符/秒", made, count)],
+    pairs(box, [["首字延迟", figure(firstChar(p), made, count)], ["吞吐量", figure(flowOf(p), made, count)],
       ["是否告诉买家", p.published ? "是，按整点汇总" : "否，满 20 次并过整点后才公开"]]);
   }
+  if (s.queue) showQueue(box, s.queue);
   if (s.fleet) {
     const f = s.fleet, whole = f.answering === f.machines, bar = el("div", "row spread", null, box);
     el("h3", "", "跨机容量", bar);
@@ -106,6 +106,17 @@ function showLive(s, o) {
   if (o.orders.length) table(box, [{name: "订单"}, {name: "状态"}, {name: "买家"}, {name: "金额", right: true}, {name: "维护费", right: true}, {name: "预计净得", right: true}, {name: "截止时间"}],
     o.orders.map(x => [brief(x.order), pill(...(ORDER[x.state] || ["未知", ""])), x.buyer + "…", money(x.amount), money(x.fee), money(x.net), x.until ? moment(x.until) : "—"]));
   else note(box, "没有在途订单。");
+}
+
+function showQueue(box, q) {
+  const c = q.card, p = q.past, made = timed(q.simulated);
+  el("h3", "", c ? "一张显卡，多个模型" : "开工预测", box);
+  if (c) table(box, [{name: "模型"}, {name: "状态"}, {name: "显存", right: true}, {name: "运行中", right: true}, {name: "已预留", right: true}], c.models.map(m => [
+    m.name + (m.own ? "（本程序）" : ""), pill(m.loading_s ? "装载中，还需 " + m.loading_s + " 秒" : m.running ? "运行中" : "已装载", m.loading_s ? "amber" : "green"),
+    m.gb + " GB", m.running, m.reserved]));
+  pairs(box, [...(c ? [["可用显存", figure(c.usable_gb + " / " + c.memory_gb + " GB", ["simulated"])], ["共用名额", String(c.seats)]] : []),
+    ["现在来一单", figure(startLine(q.now), ["simulated"].slice(q.simulated ? 0 : 1), "预测，不是排位")],
+    ["近一天等待", p ? figure(waitsLine(p, q.simulated), made, p.answers + " 次" + (p.answers < 20 ? "，满 20 次才有 P95" : "") + (c ? "，其中 " + p.switches_percent + "% 等过装载" : "")) : figure(null, [], "本次启动后还没有订单")]]);
 }
 
 function field(parent, name, value, hint) {

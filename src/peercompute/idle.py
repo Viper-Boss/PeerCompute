@@ -91,7 +91,10 @@ def obstacles(rules: IdleConfig, seen: Signals | None, now: float, minute: int, 
 # -- consent ----------------------------------------------------------------------------------------
 def _about(config: ProviderConfig, address: str) -> str:
     """Consent covers what may be sold and when. If any of that changes, it has to be given again."""
-    text = json.dumps({"seller": address, **config.model_dump(mode="json")}, sort_keys=True)
+    said = config.model_dump(mode="json")
+    if config.card is None:  # a section that earlier versions did not know must not end a consent given to them
+        del said["card"]
+    text = json.dumps({"seller": address, **said}, sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()
 
 

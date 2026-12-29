@@ -78,6 +78,8 @@ class Announcer:
             view = {"confirmed": True, "seats": (shared or load)["slots"], "free": free,
                     "free_within_s": 0 if free else load["free_within_s"]}
             where = service._pool_id if shared and service._pool_id != NOWHERE else str(service.config.server.public_port)
+            if service._slots.card:  # its seats count once for each address that sells on it
+                where = service._slots.card.identity()
             fleet = "0x" + keccak(text=f"PeerCompute seats {service.address} {where}").hex()
         else:
             return None

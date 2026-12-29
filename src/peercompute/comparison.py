@@ -110,12 +110,48 @@ def streaming(info, now):
     data = info.get("streaming")
     if not isinstance(data, dict):
         return {}
-    first, pace, count, until = (data.get(k) for k in ("first_ms_p50", "chars_per_s_p50", "samples_at_least", "sampled_until"))
+    count, until = data.get("samples_at_least"), data.get("sampled_until")
     if type(count) is not int or not 20 <= count <= 10**6 or type(until) is not int or not now - 90_000 <= until <= now + 5:
         return {}
-    return {"first_ms_p50": first if type(first) is int and 0 <= first <= 10**7 else None,
-            "chars_per_s_p50": pace if type(pace) in (int, float) and isfinite(pace) and 0 < pace < 10**7 else None,
+    first, late = (n if type(n) is int and 0 <= n <= 10**7 else None for n in (data.get("first_ms_p50"), data.get("first_ms_p95")))
+
+    def paces(said):
+        half, slow = (n if type(n) in (int, float) and isfinite(n) and 0 < n < 10**7 else None
+                      for n in (said.get("chars_per_s_p50"), said.get("chars_per_s_p5")))
+        return {"chars_per_s_p50": half, "chars_per_s_p5": slow if None not in (half, slow) and slow <= half else None}
+
+    windows = data.get("windows") if isinstance(data.get("windows"), list) else []
+    return {"first_ms_p50": first, "first_ms_p95": late if None not in (first, late) and late >= first else None, **paces(data),
+            "windows": [{"from": w["from"], **paces(w)} for w in windows[:5] if isinstance(w, dict) and type(w.get("from")) is int],
             "samples_at_least": count, "sampled_until": until}
+
+
+WHY_WAIT = ("now", "loading", "seats", "other model", "unknown")
+
+
+def queue(info, now):
+    """What a seller foretells about the start of one more order and what it measured before, or {}. Shape only."""
+    data = info.get("queue")
+
+    def seconds(where, name):
+        n = where.get(name)
+        return n if type(n) in (int, float) and isfinite(n) and 0 <= n <= 86400 else None
+
+    if not isinstance(data, dict) or type(data.get("observed_at")) is not int or not -2 <= now - data["observed_at"] <= 15:
+        return {}
+    usual, latest = seconds(data, "start_typical_s"), seconds(data, "start_within_s")
+    result = {"start_typical_s": usual if None not in (usual, latest) and usual <= latest else None, "start_within_s": latest,
+              "why": data["why"] if data.get("why") in WHY_WAIT else "unknown", "simulated": data.get("simulated") is True,
+              "observed_at": data["observed_at"], "past": None}
+    past = data.get("past")
+    if isinstance(past, dict):
+        count, until = past.get("samples_at_least"), past.get("sampled_until")
+        kept = past.get("in_time_percent")
+        if type(count) is int and 20 <= count <= 10**6 and type(until) is int and now - 90_000 <= until <= now + 5:
+            result["past"] = {**{k: seconds(past, k) for k in ("foreseen_p50", "foreseen_p95", "wait_p50", "wait_p95")},
+                              "in_time_percent": kept if type(kept) is int and 0 <= kept <= 100 else None,
+                              "samples_at_least": count, "sampled_until": until}
+    return result
 
 
 def schedule(info, now):
@@ -416,6 +452,8 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, eviden
             rows[-1]["relay"] = passed_on
         if pace := streaming(info, clock):
             rows[-1]["streaming"] = pace
+        if waits := queue(info, clock):
+            rows[-1]["queue"] = waits
         if shared := seats(info, clock):
             rows[-1]["fleet"] = shared
         if info and (tariff := _by_use(info, chain.deployment)):

@@ -1037,6 +1037,8 @@ def meter_simulate(
     times: Annotated[float, typer.Option(min=0, max=100, help="Output as a multiple of the conservative capacity.")],
     out: Annotated[Path, typer.Option(help="New file for the statements.")],
     hours: Annotated[int, typer.Option(min=1, max=24, help="For how many of the last complete hours.")] = 3,
+    ceiling: Annotated[list[int] | None, typer.Option(min=1, max=10**6, help="Tokens per second of one model of the pool;"
+                                                      " once for each, for hardware with several models.")] = None,
     rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = METER_HOME,
 ):
     """TEST ONLY: make up what a meter would have found for the pool of a node. Nothing is measured."""
@@ -1046,7 +1048,7 @@ def meter_simulate(
     if versions is None:
         raise BuyerError("no such node")
     made = metering.simulate(trading.pool_configs(chain, block), versions[-1].pool, times, hours, chain.block_time(),
-                             chain.deployment.nodes, load_or_create_key(home))
+                             chain.deployment.nodes, load_or_create_key(home), tuple(ceiling or ()))
     with out.open("x", encoding="utf-8", newline="\n") as file:
         file.write(made.model_dump_json())
     typer.echo(metering.SIMULATED)

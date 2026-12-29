@@ -188,7 +188,7 @@ class Pool:
             with self._look() as (free, holds, runs):
                 if key in holds:
                     return True
-                if len(free) <= len(holds):
+                if len(free) <= len(holds) or not self._may_hold(key, until, holds, runs, free):
                     return False
                 self._write({**holds, key: until}, runs)
                 return True
@@ -205,7 +205,7 @@ class Pool:
         try:
             with self._look() as (free, holds, runs):
                 holds.pop(key, None)
-                if len(free) <= len(holds):
+                if len(free) <= len(holds) or not self._may_run(key, until, holds, runs, free):
                     return None
                 number, handle = free[0]
                 runs = {n: at for n, at in runs.items() if int(n) != number} | ({str(number): until} if until else {})
@@ -217,6 +217,13 @@ class Pool:
 
     def release(self, handle: int) -> None:
         os.close(handle)
+
+    # For hardware on which not only the number of slots matters, see `card.CardPool`. Called under the guard.
+    def _may_hold(self, key: str, until: int, holds: dict, runs: dict, free: list) -> bool:
+        return True
+
+    def _may_run(self, key: str | None, until: int | None, holds: dict, runs: dict, free: list) -> bool:
+        return True
 
 
 def pool(config: ProviderConfig) -> Pool | None:

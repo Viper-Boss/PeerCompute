@@ -75,12 +75,27 @@ function knownLines(r) {
   const within = k ? k.free_within_s : f ? f.free_within_s : l.free_within_s, from = k ? ["statement"] : ["seller"];
   if (f && f.simulated) from.push("simulated");
   const made = r.terms.backend === "simulated" ? ["simulated"] : [], pace = (mine, sold) =>
-    mine != null ? [mine, timed(m.simulated), (m.simulated ? "模拟后端，本机计时 " : "本机 ") + m.answers + " 次的中位数"] : sold != null ? [sold, ["seller", ...made], "近一天中位数，至少 " + s.samples_at_least + " 次"] : [null];
-  const each = n => n == null ? null : n + " 字符/秒", first = pace(m && m.first_ms_p50 != null ? quick(m.first_ms_p50) : null, s && s.first_ms_p50 != null ? quick(s.first_ms_p50) : null);
-  let flow = pace(m && each(m.chars_per_s_p50), s && each(s.chars_per_s_p50));
+    mine != null ? [mine, timed(m.simulated), (m.simulated ? "模拟后端，本机计时 " : "本机 ") + m.answers + " 次" + (m.answers < 20 ? "，满 20 次才有 P95" : "")]
+      : sold != null ? [sold, ["seller", ...made], "近一天，至少 " + s.samples_at_least + " 次"] : [null];
+  const first = pace(m && firstChar(m), s && firstChar(s));
+  let flow = pace(m && flowOf(m), s && flowOf(s));
   if (flow[0] == null && l.request_output_tokens_per_s_p50) flow = [l.request_output_tokens_per_s_p50 + " token/秒", ["seller", ...made], "上一分钟，至少 " + l.samples_at_least + " 次"];
   return [["挂牌来源", sourceOf(r)], ["更新时间", since(k ? k.at : r.observed_at, 15)], ["空位", figure(free == null ? null : free + " / " + seats, from)],
-    ["排队估时", figure(wait(free, within), from)], ["首字延迟", figure(...first)], ["吞吐量", figure(...flow)], ...seatLines(f, true)];
+    ["排队估时", figure(wait(free, within), from)], ...queueLines(r.queue, made), ["首字延迟", figure(...first)], ["吞吐量", figure(...flow)], ...paceLine(r.pace), ...seatLines(f, true)];
+}
+function queueLines(q, made) {
+  if (!q) return [];
+  const from = ["seller", ...(q.simulated && !made.length ? ["simulated"] : made)], p = q.past;
+  return [["开工预测", figure(startLine(q), from, "不是排位，也没有替你占位")],
+    ["近一天等待", p ? figure(waitsLine(p, from.includes("simulated")), from, "至少 " + p.samples_at_least + " 次") : figure(null, [], "不足 20 次，或还没过整点")]];
+}
+// The buyer's own answers against what the seller says of the same day. A hint for this buyer, nothing more.
+function paceLine(c) {
+  if (!c || c.why === "no claim") return [];
+  const said = c.status === "slower than said" ? "异常：多个时段的吞吐量低于卖家自报" : c.status === "as said" ? "与卖家自报相符"
+    : c.why === "one slow window only" ? "证据不足：只有一个时段偏慢" : "证据不足：同一时段的样本太少";
+  const late = c.waiting ? "首字偏慢，多为排队或换模型，不算产能异常。" : "";
+  return [["产能核对", figure(said, [], late + "本机 " + c.answers + " 次，按 6 小时时段比较。原因未知，不影响评分")]];
 }
 function whyNot(c) {
   if (c.check === "model") return "模型不符：" + c.have;
@@ -149,7 +164,7 @@ function showMarket() {
       const cell = (text, cls) => { const s = document.createElement("span"); s.className = cls || ""; s.textContent = text; return s; };
       return [cell(name + " · " + brief(seller), "said"), cell(e.model || "未知", "said"),
         (failed.map(c => c.check === "available" && NOT_CONFIRMED[e.relay && e.relay.why] || whyNot(c)).join("；") || "暂无可确认的价格")
-          + (e.relay && !e.relay.may_order ? lastHeard(e.relay) : "")];
+          + (e.relay && !e.relay.may_order ? lastHeard(e.relay) : "") + (e.queue && e.queue.start_within_s ? "。卖家预测" + startLine(e.queue) + "可开工，不是排位" : "")];
     }));
     el("p", "small dim", "未知的数据按未知处理，不会当成零或满足条件。", fold);
   }
