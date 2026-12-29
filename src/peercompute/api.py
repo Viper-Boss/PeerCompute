@@ -88,10 +88,11 @@ class Job:
 
 
 class Requests:
-    def __init__(self, chain: MarketChain, home: Path, *, budget: int | None = None, client=None, trust=None, evidence=(), workers: int = 4):
+    def __init__(self, chain: MarketChain, home: Path, *, budget: int | None = None, client=None, trust=None, evidence=(), workers: int = 4,
+                 relay=None):
         """budget: for all requests of this folder together, whether made now or earlier. None: no limit but the one each names."""
         self.chain, self.home, self.client, self.trust, self.evidence = chain, home, client, trust, evidence
-        self.budget, self.jobs = budget, {}
+        self.budget, self.jobs, self.relay = budget, {}, relay
         # Paid by use, by the kind of the rule. Those confirmed in steps come first.
         kinds = ((StagedBuyer, chain.staged()), (MeteredBuyer, chain.metered()))
         self.buyers = {kind.name: kind(contract, home, client) for kind, contract in kinds if contract}
@@ -236,8 +237,9 @@ class Requests:
 
     def _offers(self, wish: Wish) -> list[trading.Entry]:
         """In the order the market recommends: certified first, then the score, then the price."""
-        board = {e.ref: e for e in trading.read_board(self.chain)[0]}
-        report = comparison.compare(self.chain, BuyerService(self.chain, self.home, client=self.client), trust=self.trust, evidence=self.evidence)
+        board = {e.ref: e for e in trading.read_board(self.chain)[0] if e.listing}
+        report = comparison.compare(self.chain, BuyerService(self.chain, self.home, client=self.client), trust=self.trust, evidence=self.evidence,
+                                    relay=self.relay)
         found = selection.select(report["rows"], selection.Wish(), int(time.time()), report["block"], report["unpriced"])
         return [e for v in found["chosen"] if (e := board.get(v["node"]))
                 and (wish.model == "auto" or e.listing.terms.model == wish.model) and wish.listing in (None, e.ref)]
@@ -297,10 +299,15 @@ class Requests:
         stream = job.stream = self._buy(buyer, job, wish, entry, info, offer)
         self._read(job, stream)
 
+    def _confirmed(self, entry: trading.Entry) -> None:
+        if self.relay is not None:
+            self.relay.require(BuyerService(self.chain, self.home, client=self.client), entry)
+
     def _buy(self, buyer, job, wish, entry, info, offer) -> Stream:
         def unchanged():
             if trading.find(trading.read_board(self.chain)[0], entry.ref) != entry:
                 raise BuyerError("the listing changed before payment")
+            self._confirmed(entry)
 
         try:
             return buyer.buy(entry.listing.url, offer, wish.prompt, wish.temperature_milli, wish.seed, key=job.key, listing=entry.ref,
@@ -330,8 +337,12 @@ class Requests:
             self._chosen(job, "fixed", order_id, offer.quote.amount)
 
         most = min(offer.terms.max_output_tokens, wish.max_tokens or offer.terms.max_output_tokens)
+        def last_look() -> None:
+            trading.recheck(service, entry, offer, priced)
+            self._confirmed(entry)
+
         purchase = service.fund(entry.listing.url, offer, wish.prompt, most, wish.temperature_milli, wish.seed, reserve=True, guard=guard,
-                                before_payment=lambda: trading.recheck(service, entry, offer, priced))
+                                before_payment=last_look)
         self._collect(job, service, purchase)
 
     def _collect(self, job: Job, service: BuyerService, purchase) -> None:

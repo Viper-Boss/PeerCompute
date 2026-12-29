@@ -31,7 +31,7 @@ function pairs(parent, list) {
   for (const [name, value, cls] of list) {
     if (value == null) continue;
     el("dt", "", name, dl);
-    el("dd", "num " + (cls || ""), value, dl);
+    el("dd", "num " + (cls || ""), value instanceof Node ? null : value, dl).append(...(value instanceof Node ? [value] : []));
   }
   return dl;
 }
@@ -136,13 +136,38 @@ function span(s) {
   return s < 5400 ? Math.round(s / 60) + " 分钟" : (s / 3600).toFixed(1) + " 小时";
 }
 const quick = ms => ms == null ? "—" : ms < 1000 ? ms + " 毫秒" : (ms / 1000).toFixed(1) + " 秒";
+// A figure and where it comes from: measured, reported by the seller, simulated, or unknown. Unknown is never zero.
+const KINDS = {measured: ["实测", "green"], seller: ["卖家自报", ""], statement: ["卖家签名声明", ""], simulated: ["模拟", "amber"], unknown: ["未知", ""]};
+const timed = simulated => [simulated ? "simulated" : "measured"];  // a clock in front of a simulated model measures no model
+function figure(value, kinds, more) {
+  const node = el("span", "figure");
+  if (value != null) node.append(el("span", "", value));
+  for (const kind of value == null ? ["unknown"] : kinds) node.append(pill(...KINDS[kind]));
+  if (more) node.append(el("small", "dim", more));
+  return node;
+}
+// Counts on while the page is open, so that an old number does not look new.
+function since(unix, oldAfter) {
+  if (unix == null) return pill(...KINDS.unknown);
+  const node = el("span", "");
+  node.dataset.at = unix;
+  node.dataset.old = oldAfter || "";
+  tell(node);
+  return node;
+}
+function tell(node) {
+  const age = Math.max(0, Math.floor(Date.now() / 1000 - Number(node.dataset.at))), old = node.dataset.old && age > Number(node.dataset.old);
+  node.textContent = span(age) + "前" + (old ? "，已旧，请刷新" : "");
+  node.className = old ? "amber" : "";
+}
+if (typeof setInterval === "function") setInterval(() => document.querySelectorAll("[data-at]").forEach(tell), 1000);
+const wait = (free, within) => free == null ? null : free ? "无需等待" : within == null ? null : "最迟 " + span(within) + "后有空位";
 // Seats that several machines of one seller share. Without a majority the number is unknown, never zero.
-function seatLines(f) {
+function seatLines(f, alone) {
   if (!f) return [];
   return [["跨机空位", f.confirmed ? f.free + " / " + f.seats + "，经多数机器确认" : "无法确认，暂不接新单", f.confirmed ? "" : "amber"],
     ["可联系的机器", f.answering + " / " + f.machines + "，至少需要 " + f.needed + " 台" + (f.simulated ? "（模拟机器）" : "")],
-    ["排队估时", !f.confirmed ? "未知" : f.free ? "无需等待" : f.free_within_s == null ? "未知" : "没有排队，最迟 " + span(f.free_within_s) + "后有空位"],
-    ["数据时间", moment(f.as_of) + (f.age_s == null ? "" : "，" + span(f.age_s) + "前")]];
+    ...(alone ? [] : [["排队估时", wait(f.free, f.free_within_s) || "未知"], ["数据时间", moment(f.as_of) + (f.age_s == null ? "" : "，" + span(f.age_s) + "前")]])];
 }
 const brief = hex => hex.length > 14 ? hex.slice(0, 6) + "…" + hex.slice(-4) : hex;
 const LIMITS = "仅限本机模拟链和测试币。程序只核对签名、订单号、模型配置和结果摘要，不能证明卖家真的运行了该模型。卖家能看到你的问题，请勿填写隐私内容。";

@@ -13,7 +13,7 @@ uv run python scripts/hall_demo.py
 大约一分钟后，终端会显示两个网址。**请复制完整网址**，在本机浏览器打开：
 
 - 买家交易大厅：找算力、我的订单、[流式按量](streaming.zh-CN.md)、维护费、模拟抽检
-- 卖家控制台：接单状态、[跨机容量](discovery.zh-CN.md)、按量订单、价格、闲时出售、我的挂牌
+- 卖家控制台：接单状态、买家看到的[挂牌声明](relay.zh-CN.md)、[跨机容量](discovery.zh-CN.md)、按量订单、价格、闲时出售、我的挂牌
 
 按 Ctrl+C 结束。演示用的密钥、测试币和订单会全部删除。
 
@@ -38,6 +38,8 @@ uv run peercompute provider console --admin-port 8701
 ## 3. 买家怎么用
 
 ![找算力](images/hall-market-wide.png)
+
+每张挂牌卡都写明来源、更新时间、空位、排队估时、首字延迟和吞吐量，并区分实测、模拟和未知，见[大厅里的挂牌转发](relay.zh-CN.md)。
 
 1. **筛选比较**：按模型、预算和最长等待筛选。每家入选或被排除都写明原因，见[选购与换卖家](picking.zh-CN.md)。想知道评分怎么来的，见[评分解释与复核](review.zh-CN.md)。
    拒收后可以登记[争议与更正](disputes.zh-CN.md)，“模拟抽检”页见[模型与质量抽检](sampling.zh-CN.md)和[分阶段抽检](adaptive.zh-CN.md)。两者都不影响款项。按量订单的拒收更正后[会更新评分](metered-disputes.zh-CN.md)，其余不影响评分。

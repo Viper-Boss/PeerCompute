@@ -54,7 +54,7 @@ def checks(row: Mapping, wish: Wish, now: int) -> list[dict]:
         {"check": "budget", "ok": None if price is None else wish.budget is None or price <= wish.budget,
          "want": wish.budget and str(wish.budget), "have": price and str(price)},
         {"check": "available", "ok": True if state == "available" else None if state in (
-            "stale", "unchecked", "capacity unknown") else False, "want": "available", "have": state},
+            "stale", "unchecked", "capacity unknown", "unconfirmed", "cut off") else False, "want": "available", "have": state},
     ]
     if wish.max_seconds is not None:
         found.append({"check": "time", "ok": time and time["seconds"] <= wish.max_seconds, "want": wish.max_seconds,

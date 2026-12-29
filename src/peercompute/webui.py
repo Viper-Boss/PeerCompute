@@ -27,6 +27,7 @@ from .failover import Blocked
 from .local import LockedError
 from .protocol import ProtocolError
 from .provider import BodyLimit
+from .relay import NotConfirmed
 
 def _really(said: bool) -> bool:
     if not said:
@@ -135,6 +136,16 @@ BLOCKED = {
 }
 
 
+# Why a new order is not placed, see relay.py. Orders already paid are not touched by any of these.
+NOT_CONFIRMED = {
+    "cut off": "模拟断网：联系不上这个卖家所在的网段，不能确认报价和空位。没有付款。旧订单仍可查询和结算。",
+    "unreachable": "连不上卖家，不能确认报价和空位。没有付款。", "no statement": "还没有收到这个挂牌的有效声明，不能确认空位。没有付款，请稍后刷新。",
+    "old": "挂牌声明超过 15 秒没有更新，不能确认空位。没有付款，请刷新。", "expired": "挂牌声明已过期，不能确认空位。没有付款，请刷新。",
+    "withdrawn": "卖家已声明撤下这个挂牌。没有付款。", "not listed": "声明与测试链上的挂牌不一致，可能刚刚改过价。没有付款，请刷新。",
+    "unconfirmed": "卖家自己也无法确认空位，暂不接新单。没有付款。", "contradictory": "卖家的声明互相矛盾，两份都不采信。没有付款。",
+}
+
+
 def explain(error: BaseException) -> Problem:
     """Chinese words for whatever went wrong. Unknown errors are not quoted: they may contain what a seller wrote."""
     if isinstance(error, Problem):
@@ -146,6 +157,8 @@ def explain(error: BaseException) -> Problem:
         return Problem("dispute_" + error.code, DISPUTES[error.code])
     if isinstance(error, Blocked):
         return Problem(error.code, BLOCKED[error.code], retry_after=error.wait)
+    if isinstance(error, NotConfirmed):
+        return Problem("not_confirmed", NOT_CONFIRMED[error.code])
     if isinstance(error, UnusableRecord):
         return Problem("bad_record", "本机的订单记录已损坏或属于别的买家，程序没有改动它。")
     if isinstance(error, LockedError):

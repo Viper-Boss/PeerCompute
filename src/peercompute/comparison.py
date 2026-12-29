@@ -105,6 +105,19 @@ def seats(info, now):
             "as_of": data["as_of"], "age_s": max(0, now - data["as_of"])}
 
 
+def streaming(info, now):
+    """What a seller says about its streamed answers of the last day, or {}. Checked for shape only."""
+    data = info.get("streaming")
+    if not isinstance(data, dict):
+        return {}
+    first, pace, count, until = (data.get(k) for k in ("first_ms_p50", "chars_per_s_p50", "samples_at_least", "sampled_until"))
+    if type(count) is not int or not 20 <= count <= 10**6 or type(until) is not int or not now - 90_000 <= until <= now + 5:
+        return {}
+    return {"first_ms_p50": first if type(first) is int and 0 <= first <= 10**7 else None,
+            "chars_per_s_p50": pace if type(pace) in (int, float) and isfinite(pace) and 0 < pace < 10**7 else None,
+            "samples_at_least": count, "sampled_until": until}
+
+
 def schedule(info, now):
     """For somebody about to buy: what is known about the start and the end of an order, and how it is known."""
     raw = info.get("load") if isinstance(info.get("load"), dict) else {}
@@ -332,13 +345,14 @@ def _row(
     }
 
 
-def compare(chain, service=None, *, model="", max_price=None, trust=None, evidence=(), reviewed=()):
+def compare(chain, service=None, *, model="", max_price=None, trust=None, evidence=(), reviewed=(), relay=None):
     """Take one chain snapshot. Default mode never contacts listings or requests a quote.
 
     trust: which verifiers of operators, and which meters, this buyer believes (worldid.Trust).
     evidence: metering.Evidence; only statements of trusted meters that fit the chain are used.
     reviewed: evidence.ReviewedHour that the caller has checked otherwise. What sellers say must never be passed
     here. Without either, capacity remains unknown.
+    relay: relay.Relay, the simulated passing on of listings. It can only turn an available offer into one that is not.
     """
     block = chain.height()
     anchor = chain.w3.eth.get_block(block)
@@ -356,15 +370,22 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, eviden
             probed = list(pool.map(lambda e: _probe(service, e), candidates))
     else:
         probed = [("unchecked", {}, None) for _ in candidates]
+    heard = [None] * len(candidates)
+    if relay is not None and service is not None:
+        heard = relay.look(candidates, [info for _, info, _ in probed], board)
+        # Whoever is on the other side of the cut could not have answered.
+        probed = [p if h["reached"] else ("cut off", {}, None) for p, h in zip(probed, heard, strict=True)]
     clock = int(time.time())
     rows = []
     signals = {}
-    for e, (state, info, observed) in zip(candidates, probed, strict=True):
+    for e, (state, info, observed), passed_on in zip(candidates, probed, heard, strict=True):
         data = workload(info, clock, e.listing.capacity)
         if state == "available" and (
             ("load" in info and not data) or observed is None or not 0 <= clock - observed <= 15
         ):
             state = "stale"
+        if state == "available" and passed_on and not passed_on["may_order"]:
+            state = "unconfirmed"
         if e.expires_at <= now:
             continue
         current = known[e.node][-1] if e.node else None
@@ -391,6 +412,10 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, eviden
             signals[e.seller] = [k for k in ("concentrated", "reciprocal") if signal[k] is True]
         rows[-1].update(expires_at=e.expires_at, observed_at=observed, signals=signals[e.seller],
                         stable=e.stable, scope="node" if e.node else "seller")
+        if passed_on:
+            rows[-1]["relay"] = passed_on
+        if pace := streaming(info, clock):
+            rows[-1]["streaming"] = pace
         if shared := seats(info, clock):
             rows[-1]["fleet"] = shared
         if info and (tariff := _by_use(info, chain.deployment)):

@@ -44,6 +44,7 @@ from .owner import Owner
 from .procs import interrupt_on_termination
 from .protocol import NOT_PROOF, Objection, ProtocolError, new_salt, salted_digest, sign
 from .provider import BodyLimit, ProviderService, admin_app, public_app
+from .relay import Relay
 from .store import NewerFormat, Store
 from .tape import Tape
 
@@ -1444,11 +1445,14 @@ def market_switch(
 @market.command("hall")
 def market_hall(
     port: PagePort = 8811, verifiers: Verifiers = None, evidence: EvidenceFiles = None,
+    simulate_segments: Annotated[bool, typer.Option("--simulate-segments", help=(
+        "SIMULATED: listings are passed on between two network segments inside this program, which the page can cut apart."))] = False,
     rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME,
 ):
     """Open the buyer's trading hall (in Chinese) in a browser on this computer: compare, pay, accept or reject."""
     files, chain = _evidence(evidence, verifiers), _market(rpc, deployment, home, key=True)
-    hall = Hall(chain, home, trust=worldid.Trust.load(verifiers) if verifiers else None, evidence=files,
+    relay = Relay(home, [c for c in (chain.deployment.market, chain.deployment.node_market) if c]) if simulate_segments else None
+    hall = Hall(chain, home, trust=worldid.Trust.load(verifiers) if verifiers else None, evidence=files, relay=relay,
                 client=httpx.Client(timeout=30, follow_redirects=False, trust_env=False))
     try:
         _open_page(hall_app(hall), port, "买家交易大厅（仅本机）")

@@ -15,9 +15,9 @@ from .backends import Backend, BackendError
 from .chain import UNREACHABLE, Chain, ChainError, Order
 from .config import ProviderConfig
 from .fleet import Gateway, NoMajority, SeatProof
-from .load_report import LoadReport
+from .load_report import MIN_SAMPLES, LoadReport
 from .negotiation import Desk
-from .performance import Performance
+from .performance import Performance, summary
 from .pricing import PriceRule
 from .protocol import (
     CHAIN_ID,
@@ -50,6 +50,7 @@ from .protocol import (
     salted_digest,
     sign,
 )
+from .relay import Announcer
 from .store import FINISHED, Store
 from .streaming import StagedStreams, Streams
 from .tape import Tape, View, service_of
@@ -121,6 +122,7 @@ class ProviderService:
         self.by_use, self.by_use_lock = [], threading.Lock()
         self.streams = self._sales(Streams, self.chain.metered)
         self.staged = self._sales(StagedStreams, self.chain.staged)
+        self.announcer = Announcer(self, wall=lambda: time.time())
         self._payments_seen = -1  # last block whose payments are in the journal; starts over with each run
 
     def _sales(self, kind: type[Streams], contract) -> Streams | None:
@@ -288,6 +290,16 @@ class ProviderService:
             accepting=accepting,
         )
 
+    def takes_orders(self) -> bool:
+        return self._mode == "open" and self.store.open_count() < self.config.offer.max_open_orders
+
+    def _speed(self) -> dict | None:
+        """First character and pace of the streamed answers, from the last day, but only in full hours and only if there
+        are enough: single orders must not show."""
+        until = int(time.time()) // 3600 * 3600
+        found = [s for kind in self.by_use for s in kind.speeds(until - 24 * 3600, until)]
+        return summary(found, until) if len(found) >= MIN_SAMPLES else None
+
     def price(self, rule: PriceRule | None = None) -> tuple[int, View | None]:
         """What one request costs now. A new price applies to new quotes only; signed ones stay as they are."""
         rule = rule or self.rule  # read once: the owner may change it at any time
@@ -328,6 +340,10 @@ class ProviderService:
             self.chain.fee_bps or self.config.server.publish_load) else None
         if self.config.server.publish_load:
             extra["load"] = self._load(self._mode == "open" and free)
+            if speed := self._speed():
+                extra["streaming"] = speed
+        if (said := self.announcer.statements()) is not None:
+            extra["announcements"] = [s.model_dump() for s in said]
         can_start = self._mode == "open" and self._slots.can_start()
         if self.fleet is not None:
             extra["fleet"] = seats = self.fleet.view()
@@ -530,11 +546,22 @@ class ProviderService:
             **({"idle": self.guard.view()} if self.guard else {}),
             **({"fleet": self.fleet.view()} if self.fleet else {}),
             **{kind.name: kind.status() for kind in self.by_use},
+            "announced": self.announcer.view(),
+            "speed": self._own_speed(),
             "resumed_after_block": self.store.setting("resumed_after_block"),
             "seller": self.address,
             "balance": str(self.chain.balance(self.address)),
             "orders": orders,
         }
+
+    def _own_speed(self) -> dict:
+        """For the owner: also from a single answer, with the number of them."""
+        now = int(time.time())
+        found = [s for kind in self.by_use for s in kind.speeds(now - 24 * 3600, now + 1)]
+        said = summary(found, now) if found else {"first_ms_p50": None, "chars_per_s_p50": None, "sampled_until": None}
+        said.pop("samples_at_least", None)
+        return said | {"answers": len(found), "simulated": self.config.terms.backend == "simulated",
+                       "published": self.config.server.publish_load and self._speed() is not None}
 
     # -- inference ----------------------------------------------------------------------------------
     def infer(self, sent: SignedInference) -> Delivery:

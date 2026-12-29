@@ -34,7 +34,7 @@ const send = (path, body) => api(path, body || {});
 
 let liveText = "";
 function showLive(s, o) {
-  const text = JSON.stringify([s.paused, s.quotes, s.capacity, s.fleet && {...s.fleet, as_of: Math.floor(s.fleet.as_of / 20)}, s.idle && [s.idle.open, s.idle.reasons], s.price.price, s.metered, s.staged, o.orders.map(x => ({...x, until: null}))]);
+  const text = JSON.stringify([s.paused, s.quotes, s.capacity, s.fleet && {...s.fleet, as_of: Math.floor(s.fleet.as_of / 20)}, s.idle && [s.idle.open, s.idle.reasons], s.price.price, s.speed, s.announced && s.announced.listings.map(x => ({...x, at: Math.floor(x.at / 10), valid_for_s: 0})), s.metered, s.staged, o.orders.map(x => ({...x, until: null}))]);
   if (text === liveText) return;
   liveText = text;
   const root = $("live"), c = s.capacity;
@@ -62,6 +62,18 @@ function showLive(s, o) {
     ["当前售价", s.price.price ? money(s.price.price) : "暂无", "mUSD／次"]]) {
     const t = el("div", "panel tile", null, tiles);
     el("small", "dim", name, t); el("div", "big num", value, t); el("small", "dim", hint, t);
+  }
+  if (s.announced) {
+    const a = s.announced, p = s.speed, made = timed(p.simulated), count = p.answers ? (p.simulated ? "模拟后端，" : "") + "近一天 " + p.answers + " 次的中位数" : null;
+    el("h3", "", "买家看到的挂牌声明", box);
+    if (!a.offered) note(box, a.why === "direct" ? "直连不经过市场，没有挂牌。" : "没有开启 publish_load，所以不公开空位。买家仍可直接询问和下单。");
+    else if (!a.listings.length) note(box, "现在没有有效挂牌。");
+    else table(box, [{name: "挂牌"}, {name: "来源"}, {name: "更新时间"}, {name: "空位", right: true}, {name: "排队估时", right: true}], a.listings.map(x => [x.name,
+      x.withdrawn ? "已撤下，正在告知买家" : "测试链第 " + x.revision + " 版，本机签名", since(x.at), x.withdrawn ? "—" : x.confirmed ? x.free + " / " + x.seats : pill("无法确认", "amber"),
+      x.withdrawn ? "—" : wait(x.free, x.free_within_s) || "未知"]));
+    pairs(box, [["首字延迟", figure(p.first_ms_p50 == null ? null : quick(p.first_ms_p50), made, count)],
+      ["吞吐量", figure(p.chars_per_s_p50 == null ? null : p.chars_per_s_p50 + " 字符/秒", made, count)],
+      ["是否告诉买家", p.published ? "是，按整点汇总" : "否，满 20 次并过整点后才公开"]]);
   }
   if (s.fleet) {
     const f = s.fleet, whole = f.answering === f.machines, bar = el("div", "row spread", null, box);

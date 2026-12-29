@@ -344,6 +344,7 @@ class Owner:
             except (ChainError, market.BuyerError, *UNREACHABLE) as error:
                 log.warning("listing not changed: %s", type(error).__name__)
                 done.append({"name": entry.listing.name, "updated": False})
+        self.service.announcer.look_again()
         return done
 
     def publish(self, wanted: Listed) -> dict:
@@ -351,7 +352,9 @@ class Owner:
             raise Refused(409, "needs_market", "listings need --market")
         with self._lock:
             listing = market.listing_from(self.service.config, wanted.name, self.service.chain)
-            return market.publish(self.service.chain, listing, wanted.lifetime)
+            done = market.publish(self.service.chain, listing, wanted.lifetime)
+        self.service.announcer.look_again()
+        return done
 
     def withdraw(self, wanted: Named) -> dict:
         with self._lock:
@@ -359,4 +362,5 @@ class Owner:
             if entry is None:
                 raise Refused(409, "not_listed", "no active listing of this name")
             self.service.chain.withdraw(entry.service, entry.revision + 1)
+        self.service.announcer.look_again()
         return {"withdrawn": wanted.name}
