@@ -4,7 +4,7 @@
 
 ## 1. 怎么看
 
-在大厅的卡片上点“为什么是这个分数”，或用命令：
+在大厅点开一家的“详情”，再点“为什么是这个分数”，或用命令：
 
 ```bash
 uv run peercompute market review 卖家/挂牌 --verifiers trust.toml --evidence evidence.json
