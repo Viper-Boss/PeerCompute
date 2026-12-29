@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 
 import pytest
-from conftest import PRICE, START, URL
+from conftest import DEPLOYER, PRICE, START, URL
 from test_buyer_status import CLI, PROMPT
 from test_saved_answers import record, tree
 
@@ -67,7 +67,7 @@ def empty_chain(world):
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     process = devchain.start_anvil(port)
-    assert devchain.deploy(f"http://127.0.0.1:{port}") == world.deployment
+    assert devchain.deploy(f"http://127.0.0.1:{port}", deployer=DEPLOYER) == world.deployment
     yield f"http://127.0.0.1:{port}"
     devchain.stop_anvil(process)
 

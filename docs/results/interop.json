@@ -1,0 +1,103 @@
+{
+  "scope": "one computer, loopback only, test tokens, no real model; the other client was written by the same authors",
+  "price": 250000,
+  "fee_percent": 1,
+  "passed": true,
+  "error": null,
+  "scenarios": [
+    {
+      "name": "fixed price in two markets and without one",
+      "passed": true,
+      "checks": {
+        "answer, receipt and contract agree": true,
+        "the client expected this cost and fee": true,
+        "balance changes": true
+      },
+      "balance_changes": {
+        "seller-a": 247500,
+        "seller-b": 247500,
+        "direct": 250000,
+        "client": -750000,
+        "maintenance a": 2500,
+        "maintenance b": 2500
+      },
+      "inferences": 3,
+      "seconds": 1.8
+    },
+    {
+      "name": "rejected",
+      "passed": true,
+      "checks": {
+        "answer, receipt and contract agree": true,
+        "the client expected this cost and fee": true,
+        "balance changes": true
+      },
+      "balance_changes": {
+        "seller-a": 123750,
+        "client": -125000,
+        "maintenance a": 1250
+      },
+      "inferences": 1,
+      "seconds": 0.5
+    },
+    {
+      "name": "paid by use",
+      "passed": true,
+      "checks": {
+        "both sides counted the same": true,
+        "answer, receipt and contract agree": true,
+        "the client expected this cost and fee": true,
+        "balance changes": true
+      },
+      "balance_changes": {
+        "seller-a": 10890,
+        "seller-b": 5445,
+        "direct": 11000,
+        "client": -27500,
+        "maintenance a": 110,
+        "maintenance b": 55
+      },
+      "inferences": 3,
+      "seconds": 1.7
+    },
+    {
+      "name": "nothing of one market in the other",
+      "passed": true,
+      "checks": {
+        "a quote of the other market": true,
+        "a quote by use of the other market": true,
+        "a quote with a fee where there should be none": true,
+        "a receipt fits its own order": true,
+        "and no other market": true,
+        "nor another order": true,
+        "nothing was paid": true,
+        "balance changes": true
+      },
+      "balance_changes": {},
+      "inferences": 0,
+      "seconds": 1.0
+    },
+    {
+      "name": "fees of each market",
+      "passed": true,
+      "checks": {
+        "the books of market a agree": true,
+        "its fee went to its own address (a)": true,
+        "the books of market b agree": true,
+        "its fee went to its own address (b)": true,
+        "no order is in both": true,
+        "each market lists its own seller": true,
+        "balance changes": true
+      },
+      "balance_changes": {},
+      "inferences": 0,
+      "seconds": 3.8
+    }
+  ],
+  "logs_are_clean": true,
+  "cleanup": {
+    "programs_that_had_to_be_killed": 0,
+    "ports_still_open": 0,
+    "temporary_folder_removed": true
+  }
+}

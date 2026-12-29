@@ -78,6 +78,18 @@ Capacity shared by several machines in two simulated network segments, never sol
 uv run python scripts/segments_demo.py
 ```
 
+Moving orders to a new version and back, tried with the real programs of two earlier versions / 带着在途订单升级和回退，用两个真实旧版程序实测: **[升级、回退与兼容矩阵（中文）](docs/upgrade-lab.zh-CN.md)**
+
+```bash
+uv run python scripts/upgrade_nodes.py
+```
+
+The public format, a small separate client, and two markets that never mix. **No foreign implementation exists yet; the client is our own** / 公开格式、独立最小客户端与两个互不混用的市场。**目前没有第三方实现，客户端由本项目自写**: **[市场互通与开放格式（中文）](docs/interop.zh-CN.md)**
+
+```bash
+uv run python scripts/interop_nodes.py
+```
+
 Trial: answers read while they are written, paid by use up to an agreed limit, and one local API for programs / 试验功能：流式响应、按量计费（有最高支出）和本机统一 API: **[流式与按量计费（中文）](docs/streaming.zh-CN.md)**
 
 ```bash

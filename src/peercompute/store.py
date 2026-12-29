@@ -46,6 +46,53 @@ CREATE TABLE IF NOT EXISTS reservations (
 )
 """
 
+# Written as `user_version`. 0 is every version before this number existed; they ignore it, and what was added since.
+FORMAT = 2
+
+
+class NewerFormat(RuntimeError):
+    pass
+
+
+def format_of(db: sqlite3.Connection) -> int:
+    found = db.execute("PRAGMA user_version").fetchone()[0]
+    if found > FORMAT:
+        raise NewerFormat("these order records are of a newer version of this program; nothing was changed")
+    return found
+
+
+def migrate(db: sqlite3.Connection) -> None:
+    """All or nothing, and as often as you like. No order is changed; interrupted work is dealt with elsewhere."""
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        format_of(db)
+        db.execute(SCHEMA)
+        db.execute(RESERVATIONS)
+        db.execute("CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value INTEGER NOT NULL)")
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flags'").fetchone():
+            # A development version (10fac0f) kept its pause here. Taken over once: afterwards a setting exists.
+            db.execute("INSERT OR IGNORE INTO settings SELECT 'paused', EXISTS (SELECT 1 FROM flags WHERE name='paused')")
+        # Holds open orders only, so counting them reads neither their contents nor finished orders.
+        db.execute(f"CREATE INDEX IF NOT EXISTS open_orders ON orders (state) WHERE {OPEN}")
+        columns = {row[1] for row in db.execute("PRAGMA table_info(orders)")}
+        for name in ADDED_LATER:
+            if name not in columns:
+                db.execute(f"ALTER TABLE orders ADD COLUMN {name} INTEGER")
+        # Quotes stored by earlier versions: read each deadline from the signed quote, once.
+        for order_id, offer, forget_after in db.execute(
+                "SELECT id, offer, forget_after FROM orders WHERE state='quoted' AND pay_by IS NULL").fetchall():
+            try:
+                pay_by = int(json.loads(offer)["quote"]["expiresAt"])
+            except (ValueError, KeyError, TypeError):
+                pay_by = forget_after  # later than necessary, never too early
+            db.execute("UPDATE orders SET pay_by=? WHERE id=?", (pay_by, order_id))
+        db.execute(f"PRAGMA user_version={FORMAT}")
+        db.execute("COMMIT")
+    except BaseException:
+        db.execute("ROLLBACK")
+        raise
+
+
 FINISHED = ("closed", "refunded")
 OPEN = "state NOT IN ('closed', 'refunded')"
 
@@ -70,34 +117,14 @@ class Store:
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA secure_delete=ON")
-        self._db.execute(SCHEMA)
-        self._db.execute(RESERVATIONS)
-        self._db.execute("CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value INTEGER NOT NULL)")
-        if self._db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flags'").fetchone():
-            # A development version (10fac0f) kept its pause here. Taken over once: afterwards a setting exists.
-            self._db.execute(
-                "INSERT OR IGNORE INTO settings"
-                " SELECT 'paused', EXISTS (SELECT 1 FROM flags WHERE name='paused')"
-            )
-        # Holds open orders only, so counting them reads neither their contents nor finished orders.
-        self._db.execute(f"CREATE INDEX IF NOT EXISTS open_orders ON orders (state) WHERE {OPEN}")
+        try:
+            migrate(self._db)
+        except BaseException:
+            self._db.close()
+            raise
         self._lock = threading.Lock()
-        columns = {row["name"] for row in self._all("PRAGMA table_info(orders)")}
-        for name in ADDED_LATER:
-            if name not in columns:
-                self._run(f"ALTER TABLE orders ADD COLUMN {name} INTEGER")
-        self._add_payment_deadlines()
         # Work interrupted by a crash is never repeated; the sweeper refunds it.
         self._run("UPDATE orders SET state='failed' WHERE state='running'")
-
-    def _add_payment_deadlines(self) -> None:
-        """Quotes stored by earlier versions: read each deadline from the signed quote, once."""
-        for row in self._all("SELECT id, offer, forget_after FROM orders WHERE state='quoted' AND pay_by IS NULL"):
-            try:
-                pay_by = int(json.loads(row["offer"])["quote"]["expiresAt"])
-            except (ValueError, KeyError, TypeError):
-                pay_by = row["forget_after"]  # later than necessary, never too early
-            self._run("UPDATE orders SET pay_by=? WHERE id=?", pay_by, row["id"])
 
     def close(self) -> None:
         with self._lock:

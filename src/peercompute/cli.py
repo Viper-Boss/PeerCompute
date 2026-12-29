@@ -17,7 +17,7 @@ import uvicorn
 from requests import RequestException
 from web3.exceptions import Web3Exception
 
-from . import comparison, devchain, disputes, failover, idle, metering, negotiation, nodes, sampling, selection, webui, worldid
+from . import comparison, compat, devchain, disputes, failover, idle, metering, negotiation, nodes, sampling, selection, upgrade, webui, worldid
 from . import review as reviewing
 from . import market as trading
 from .advice import advise, as_text, deadline_view, deadlines, moment, passed
@@ -33,7 +33,7 @@ from .buyer import (
     recorded_orders,
     stored_purchase,
 )
-from .chain import UNREACHABLE, Chain, ChainError, Deployment, MarketChain, Order
+from .chain import FORMATS, UNREACHABLE, Chain, ChainError, Deployment, MarketChain, Order
 from .config import ProviderConfig, sha256_file
 from .console import Console, console_app
 from .fees import FeeIndex
@@ -44,7 +44,7 @@ from .owner import Owner
 from .procs import interrupt_on_termination
 from .protocol import NOT_PROOF, Objection, ProtocolError, new_salt, salted_digest, sign
 from .provider import BodyLimit, ProviderService, admin_app, public_app
-from .store import Store
+from .store import NewerFormat, Store
 from .tape import Tape
 
 LIMITS = (
@@ -67,6 +67,9 @@ dispute_cli = typer.Typer(no_args_is_help=True, help="Appeals against rejected o
                           " No money moves and nobody is found at fault. Texts stay on this computer.")
 check_cli = typer.Typer(no_args_is_help=True, help="Spot checks of model behaviour. SIMULATED: no model and no seller is checked.")
 buyer = typer.Typer(no_args_is_help=True, help="Buy inference from a provider.")
+upgrade_cli = typer.Typer(no_args_is_help=True, help="Move the folder of a seller or a buyer to this version, or get it ready for an"
+                          " earlier one. Stop its program first. No order is paid, answered or refunded by this.")
+app.add_typer(upgrade_cli, name="upgrade")
 app.add_typer(dev, name="dev")
 app.add_typer(provider, name="provider")
 app.add_typer(buyer, name="buyer")
@@ -105,6 +108,16 @@ def dev_chain(
         pass
     finally:
         devchain.stop_anvil(process)
+
+
+@dev.command("extend")
+def dev_extend(out: Path, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
+    """Add the contracts that a test chain of an earlier version lacks, and write a new deployment file. The old
+    contracts keep their orders, and the old file still works for programs of the earlier version."""
+    if out.exists():
+        raise ValueError(f"{out} exists already; nothing was changed")
+    devchain.extend(rpc, Deployment.load(deployment)).save(out)
+    typer.echo(f"contract addresses in {out}; {deployment} was left as it is")
 
 
 @dev.command("faucet")
@@ -157,6 +170,11 @@ def provider_run(
     chain = Chain(rpc, Deployment.load(deployment), load_or_create_key(home))
     if through_market:
         chain = chain.node_market() if settings.node else chain.market()
+    if upgrade.needed(home):
+        done = upgrade.run(home, chain, deployment)
+        typer.echo(f"order records of an earlier version: backed up as {done['backup']}, rehearsed on a copy and taken over")
+    elif upgrade.tidy(home, chain):
+        typer.echo("all orders from before the upgrade are finished; their backup was deleted")
     backend, store, machines = settings.build_backend(), Store(home / "orders.sqlite"), None
     if rules := settings.fleet:  # after the store, whose lock keeps a second program away from these files, too
         machines = SimulatedFleet(home / "fleet", chain.account, chain.deployment.escrow, seats=rules.seats,
@@ -480,7 +498,7 @@ def buyer_buy(
     service = _buyer(rpc, deployment, home)
     offer = service.request_offer(url, max_spend, seller, weights)
     info = service.info(url)
-    can_reserve = isinstance(info.get("reservations"), dict)
+    can_reserve = compat.agree(info, "reservation") is not None
     if not can_reserve:
         typer.echo("this seller runs an earlier version and cannot reserve a slot: a paid order may have to wait")
     _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wait, reserve=can_reserve,
@@ -778,6 +796,69 @@ def _describe(view: dict, order: Order, chain_time: int, purchase, mine: str | N
         view[key] = [{"command": f"{command} {view['order']}", "effect": effect} for command, effect in steps]
     view["notes"] += advice.notes
     return None
+
+
+@buyer.command("speaks")
+def buyer_speaks(url: str, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME):
+    """What this seller can do, in which versions, and what both sides know. Asks for no quote and pays nothing."""
+    show(compat.describe(_buyer(rpc, deployment, home, "without").info(url)))
+
+
+# -- versions ---------------------------------------------------------------------------------------
+Folder = Annotated[Path, typer.Argument(help="Private folder of the seller or the buyer, for example .peercompute/provider.")]
+
+
+def _owned(rpc: str, deployment: Path, home: Path) -> Chain:
+    if existing_address(home) is None:
+        raise ValueError(f"no test key in {home}")
+    return Chain(rpc, Deployment.load(deployment), load_or_create_key(home))
+
+
+@upgrade_cli.command("check")
+def upgrade_check(home: Folder, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
+    """Orders and money in this folder as the contracts tell it, and how far an upgrade is. Changes nothing."""
+    said, now = upgrade.journal(home), upgrade.account(home, _owned(rpc, deployment, home))
+    show({"upgrade": said and said["step"], **upgrade.counts(now), "money": now["sums"], "block": now["block"]})
+
+
+@upgrade_cli.command("run")
+def upgrade_run(home: Folder, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
+    """Back up, rehearse on a copy, take over, compare. After an interruption the same command goes on."""
+    show(upgrade.run(home, _owned(rpc, deployment, home), deployment))
+
+
+@upgrade_cli.command("rollback")
+def upgrade_rollback(
+    home: Folder, out: Annotated[Path, typer.Argument(help="Where to write the deployment file for the earlier version.")],
+    format: Annotated[int, typer.Option(help="Format of that file: 3 for 709e59c, 4 for af4d387, see the documentation.")] = 4,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT,
+):
+    """Get the folder ready for an earlier version. Keeps every order; refused while one is open that it cannot finish."""
+    show(upgrade.rollback(home, _owned(rpc, deployment, home), deployment, format, out))
+
+
+@upgrade_cli.command("restore")
+def upgrade_restore(home: Folder, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
+    """Bring back the database of a seller from the backup. Only if it is damaged or gone."""
+    show(upgrade.restore(home, _owned(rpc, deployment, home)))
+
+
+@upgrade_cli.command("forget")
+def upgrade_forget(home: Folder, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT):
+    """Delete the backups, which may hold questions and answers. Only once all orders are finished."""
+    show({"deleted": upgrade.forget(home, _owned(rpc, deployment, home))})
+
+
+@upgrade_cli.command("deployment")
+def upgrade_deployment(
+    out: Path, format: Annotated[int, typer.Option(help="3 for 709e59c, 4 for af4d387, see the documentation.")] = 4,
+    deployment: Deployed = DEPLOYMENT,
+):
+    """Write the contract addresses for a program of an earlier version, which refuses fields it does not know."""
+    if out.exists() or format not in FORMATS:
+        raise ValueError(f"{out} exists already" if out.exists() else f"formats are {min(FORMATS)} to {max(FORMATS)}")
+    Deployment.load(deployment).save(out, format)
+    typer.echo(f"written to {out}, format {format}")
 
 
 # -- market -----------------------------------------------------------------------------------------
@@ -1278,7 +1359,7 @@ def market_buy(
     offer = priced.offer if priced else service.request_offer(entry.listing.url, max_spend, entry.seller)
     trading.check_against_listing(offer, entry, priced)
     info = service.info(entry.listing.url)
-    if not isinstance(info.get("reservations"), dict):
+    if compat.agree(info, "reservation") is None:
         raise BuyerError("this seller runs an earlier version that cannot reserve a slot; nothing was paid")
     typer.echo(FEE_RULE)
     _purchase(service, entry.listing.url, offer, text, max_tokens, temperature, seed, yes, wait,
@@ -1550,6 +1631,6 @@ def main() -> None:
     except (RequestException, Web3Exception) as error:  # the message may quote the RPC url
         typer.echo(f"error: test chain unreachable: {type(error).__name__}", err=True)
         raise SystemExit(1) from None
-    except (BuyerError, ChainError, ProtocolError, LockedError, httpx.HTTPError, ValueError, OSError) as error:
+    except (BuyerError, ChainError, ProtocolError, LockedError, NewerFormat, upgrade.UpgradeError, httpx.HTTPError, ValueError, OSError) as error:
         typer.echo(f"error: {error}", err=True)
         raise SystemExit(1) from None

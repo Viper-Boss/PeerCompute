@@ -11,6 +11,7 @@ from math import isfinite
 
 from . import market, metering, nodes, worldid
 from .buyer import BuyerError
+from .compat import Incompatible
 from .evidence import HOUR, pool_report, trade_signals
 from .insights import (
     Segment,
@@ -243,6 +244,13 @@ def _probe(service, entry):
         return "unreachable", {}, int(time.time())
 
 
+def _by_use(info, escrow):
+    try:
+        return Tariff.agreed(info, escrow)
+    except Incompatible:
+        return None
+
+
 def _label(text):
     return "".join(c if unicodedata.category(c)[0] != "C" else " " for c in text)[:100]
 
@@ -364,7 +372,7 @@ def compare(chain, service=None, *, model="", max_price=None, trust=None, eviden
                         stable=e.stable, scope="node" if e.node else "seller")
         if shared := seats(info, clock):
             rows[-1]["fleet"] = shared
-        if by_use and (tariff := Tariff.of(info, by_use)):
+        if by_use and info and (tariff := _by_use(info, by_use)):
             rows[-1]["metered"] = {k: str(v) if k.endswith("price") else v for k, v in asdict(tariff).items() if k != "escrow"}
         rows[-1]["pricing"] = market.price_view(e)
         rows[-1]["evidence"] = capacity.view(e.node, rows[-1]["raw"])

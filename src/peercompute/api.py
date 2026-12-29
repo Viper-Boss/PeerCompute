@@ -33,6 +33,7 @@ from . import comparison, failover, negotiation, selection
 from . import market as trading
 from .buyer import BuyerError, BuyerService, ProviderRefused, stored_purchase
 from .chain import UNREACHABLE, ChainError, MarketChain
+from .compat import Incompatible
 from .local import LockedError, hold_lock
 from .metered import MeteredBuyer, Stream, Tariff
 from .protocol import FINISH, ProtocolError, digest, units
@@ -75,6 +76,7 @@ class Job:
     over: bool = False
     trouble: Problem | None = None
     stream: Stream | None = None
+    why: str | None = None  # an order with a fixed price was made. Not known any more after a restart
     usage: dict | None = None  # tokens of an order with a fixed price, as the seller reported them
     done: threading.Event = field(default_factory=threading.Event)
 
@@ -246,16 +248,18 @@ class Requests:
             service = BuyerService(self.chain.settling(entry.listing.market), self.home, client=self.client)
             try:
                 info = service.info(entry.listing.url, timeout=3)
-                tariff = Tariff.of(info, self.buyer.escrow) if self.buyer and wish.billing != "fixed" else None
+                tariff = Tariff.agreed(info, self.buyer.escrow) if self.buyer and wish.billing != "fixed" else None
                 if tariff is None and wish.billing == "metered":
                     trouble = trouble or Problem("not_metered", "这个卖家不提供按量计费。没有付款。", 503)
                     continue
                 asked += 1
                 if tariff:
                     return self._metered(job, wish, entry, info, tariff)
+                job.why = "asked for" if wish.billing == "fixed" else (
+                    "the seller does not sell by use" if self.buyer else "this market has no contract for paying by use")
                 return self._fixed(job, wish, service, entry)
-            except (ProviderRefused, ConnectionError, Problem) as error:
-                if job.order or not (isinstance(error, (ConnectionError, Problem)) or error.code in GO_ON):
+            except (ProviderRefused, ConnectionError, Problem, Incompatible) as error:
+                if job.order or not (isinstance(error, (ConnectionError, Problem, Incompatible)) or error.code in GO_ON):
                     raise
                 trouble = error
         raise trouble
@@ -476,6 +480,8 @@ def api_app(requests: Requests, key: str, port: int, most: int) -> FastAPI:
 
     def about(job: Job) -> dict:
         said = {"order": job.order, "billing": job.kind, "usage_counted_by": "both sides, in characters" if job.kind == "metered" else "seller"}
+        if job.kind == "fixed" and job.why:
+            said["fixed_because"] = job.why
         if job.kind == "metered" and job.stream:
             view = requests.view(job.order)
             said |= {k: view[k] for k in ("state", "counted", "reported", "count_differs", "cost", "cap", "fee", "first_ms", "chars_per_s",
