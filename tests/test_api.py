@@ -243,6 +243,16 @@ def test_refund_gives_the_budget_back(desk):
     assert d.requests.used()["held"] == d.requests.used()["spent"] == "0" and d.spent() == 0
 
 
+def test_caller_may_insist_on_confirmed_steps(desk):
+    """Then a seller with the earlier rule gets no order, and a fixed price is not taken instead."""
+    d = desk()
+    said = d.ask(peercompute={"steps_only": True})
+    if d.w.rule == "staged":
+        assert said.status_code == 200 and said.json()["peercompute"]["rule"] == "staged" and d.funded() == 1
+    else:
+        assert (said.status_code, said.json()["error"]["code"]) == (409, "other_rule") and d.funded() == d.spent() == 0
+
+
 @pytest.mark.parametrize("more, status, code", [
     ({"peercompute": {"max_spend": 40_499}}, 402, "over_budget"),
     ({"peercompute": {"max_spend": MOST + 1}}, 402, "over_budget"),
