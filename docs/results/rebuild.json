@@ -1,0 +1,80 @@
+{
+  "seed": 24,
+  "chain": 31337,
+  "simulated": true,
+  "passed": true,
+  "trials": [
+    {
+      "trial": "rebuilt twice",
+      "passed": true,
+      "orders": 27,
+      "entries": 12,
+      "blocks": 199
+    },
+    {
+      "trial": "one event left out, of every contract and kind",
+      "passed": true,
+      "events": 312,
+      "kinds": 52,
+      "tried": 62,
+      "noticed_and_repaired": 62
+    },
+    {
+      "trial": "no list of events at all",
+      "passed": true
+    },
+    {
+      "trial": "left out in the receipts as well: no result",
+      "passed": true,
+      "tried": 12,
+      "refused": 12
+    },
+    {
+      "trial": "three times each, in any order",
+      "passed": true
+    },
+    {
+      "trial": "read in pieces of 1, 7 and 64 blocks",
+      "passed": true
+    },
+    {
+      "trial": "blocks replaced",
+      "passed": true,
+      "rollbacks": 4
+    },
+    {
+      "trial": "a small week is withheld",
+      "passed": true,
+      "weeks": [
+        {
+          "week": 1799020800,
+          "side": "market",
+          "withheld": false,
+          "orders": 20,
+          "volume": "4200000",
+          "fees": "42000",
+          "rejected": 5,
+          "refunded": null,
+          "appeals": null,
+          "corrected": null
+        },
+        {
+          "week": 1799625600,
+          "side": "market",
+          "withheld": true
+        }
+      ]
+    },
+    {
+      "trial": "no made-up text is on the chain",
+      "passed": true,
+      "texts": 180,
+      "transactions": 335
+    },
+    {
+      "trial": "rebuilt twice at the end",
+      "passed": true,
+      "orders": 74
+    }
+  ]
+}
