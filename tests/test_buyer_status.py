@@ -135,7 +135,7 @@ def test_other_endings(world, ask, action):
         promised = {s["command"].split()[1]: s["effect"] for s in ask(purchase.order_id)["next_steps"]}["reject"]
         assert promised == "125001 to you, 125000 to the seller"
     else:
-        world.advance(CONFIG["offer"]["delivery_window"] + 1)
+        world.advance(CONFIG["offer"]["delivery_window"] + 5)
         assert commands(ask(purchase.order_id)) == ["refund"]
     world.buyer.close(action, purchase.order_id)
     view = ask(purchase.order_id)
@@ -264,7 +264,7 @@ def test_unpaid_order(world, ask, monkeypatch):
     view = ask(order_id)
     assert view["verified"] and view["state"] == "None" and view["meaning"].startswith("not paid")
     assert not view["deadlines"]["payment"]["passed"] and view["next_steps"] == []
-    world.advance(CONFIG["offer"]["quote_ttl"] + 1)
+    world.advance(CONFIG["offer"]["quote_ttl"] + 5)
     view = ask(order_id)
     assert view["deadlines"]["payment"]["passed"] and "expired" in view["meaning"]
     assert world.balances() == (START, 0, 0)

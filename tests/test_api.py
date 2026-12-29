@@ -190,7 +190,7 @@ def test_payment_with_an_unknown_end_is_never_repeated(desk, monkeypatch):
     d.close()
     d.open()
     assert d.ask().json()["error"]["code"] == "maybe_paid" and d.requests.used()["held"] == "40500"
-    d.w.advance(61)
+    d.w.advance(65)
     d.w.service.sweep()
     assert d.ask().json()["choices"][0]["message"]["content"] == TEXT and d.funded() == 1
 

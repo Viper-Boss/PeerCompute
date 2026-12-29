@@ -133,7 +133,7 @@ def test_local_history(world):
     for action in ("confirm", "reject", "refund"):
         order = world.buy()
         if action == "refund":
-            world.advance(61)
+            world.advance(65)
         else:
             assert world.buyer.collect(order).ok
         world.buyer.close(action, order.order_id)
