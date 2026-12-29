@@ -44,16 +44,12 @@ jobs:
         run: uv run --locked python scripts/sync_artifacts.py --check
       - name: Python tests
         # Every file, in two halves side by side: one after the other they come close to the limit of the job on Windows.
+        # Not with `&`: programs started that way ignore the interrupt that the acceptance runs end them with.
         shell: bash
         run: |
-          ls tests/test_*.py | awk 'NR % 2' > first-half.txt
-          ls tests/test_*.py | awk 'NR % 2 == 0' > second-half.txt
-          uv run --locked pytest -ra --durations=10 $(cat second-half.txt) > second-half.log 2>&1 &
-          other=$!
           failed=0
-          uv run --locked pytest -ra --durations=10 $(cat first-half.txt) || failed=1
-          wait $other || failed=1
-          cat second-half.log
+          printf '%s\n' 1 0 | xargs -P 2 -I{} sh -c 'uv run --locked pytest -ra --durations=10 $(ls tests/test_*.py | awk "NR % 2 == {}") > half-{}.log 2>&1' || failed=1
+          cat half-1.log half-0.log
           exit $failed
         env:
           TWO_NODES_REPORT: two-nodes-report.json
