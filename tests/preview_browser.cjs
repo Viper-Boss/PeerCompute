@@ -47,6 +47,7 @@ async function main() {
       await page.locator("#s-choice").waitFor({state: "hidden"});
     }
     await live.getByText("已收完").waitFor({timeout: 45000});
+    assert.equal(await live.getByText("回答提前结束，可能不完整").count(), goesOn ? 0 : 1);  // a cut answer does not look whole
     await card.getByText("已交付，待你决定").waitFor();
     assert.equal(await value(card, "结束原因") === "等不到确认，提前结束", !goesOn);
     if (!goesOn) assert.match(await value(card, "本机计数"), /输出 200 字符，0\.0804 模拟 USDC/);
