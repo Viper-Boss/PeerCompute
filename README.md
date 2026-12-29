@@ -62,9 +62,10 @@ The commands work like the first trade: a temporary test chain, disposable accou
 | What it shows | Read and run |
 | --- | --- |
 | **Open marketplace.** Two sellers list themselves, and a buyer compares and buys. The contract keeps 1% of the seller's proceeds for maintenance. Direct trades stay free. | [Market guide](docs/market.zh-CN.md)<br>`uv run python scripts/market_nodes.py` |
+| **Compare before buying.** An offline page with score, speed, load and evidence of capacity. | [Compare and buy](docs/compare.zh-CN.md) · [score](docs/insights.zh-CN.md) · [load](docs/load-report.zh-CN.md) · [capacity](docs/evidence.zh-CN.md)<br>`uv run peercompute market compare --demo --html demo.html` |
 | **Optional World ID.** Sellers whose operator was checked come first among the offers that fit. Local simulation only. No real identity was ever checked, and it proves nothing about hardware or models. | [Nodes and World ID](docs/worldid.zh-CN.md) |
 
-**A listing is only a claim.** Anyone can list anything. There is no reputation yet, and nothing stops one seller from posing as many.
+**A listing is only a claim.** The experimental score uses seller history, and one seller can operate several addresses.
 
 ## Roadmap
 

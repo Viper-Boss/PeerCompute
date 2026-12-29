@@ -1,0 +1,382 @@
+"""Read-only buyer comparisons. Operator history, identity and provider claims stay distinct."""
+
+import json
+import time
+import unicodedata
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from importlib.resources import files
+from math import isfinite
+
+from . import market, worldid
+from .buyer import BuyerError
+from .evidence import pool_report, trade_signals
+from .insights import (
+    Segment,
+    Trade,
+    evaluate,
+    forecast,
+    market_order,
+    snapshot,
+    volume_bucket,
+)
+from .nodes import read_nodes
+
+
+def workload(info, now, capacity):
+    """Whitelist small, fixed, comparable values. No arbitrary strings from the provider."""
+    data = info.get("load")
+    if not isinstance(data, dict):
+        return {}
+    when = data.get("observed_at")
+    slots, used = data.get("slots"), data.get("running")
+    if (
+        type(when) is not int
+        or not -2 <= now - when <= 15
+        or type(slots) is not int
+        or slots != capacity
+        or type(used) is not int
+        or not 0 <= used <= slots
+        or type(data.get("queued")) is not int
+        or data["queued"] != 0
+        or (info.get("can_start") is True and used == slots)
+    ):
+        return {}
+    result = {"slots": slots, "running": used, "queued": 0, "reported_at": when}
+    if "pool" in data:
+        shared = data["pool"] if isinstance(data["pool"], dict) else {}
+        limit, busy = shared.get("slots"), shared.get("running")
+        if (type(limit) is not int or type(busy) is not int or not used <= busy <= limit <= 64
+                or (info.get("can_start") is True and busy == limit)):
+            return {}
+        result["pool"] = {"slots": limit, "running": busy}
+    sample = data.get("sample_state")
+    if sample in ("insufficient", "descriptive", "estimated"):
+        result["sample_state"] = sample
+    reference = data.get("reference_tokens")
+    if type(reference) is int and 0 < reference < 2**53:
+        result["reference_tokens"] = reference
+    if sample == "estimated" and type(data.get("deadline_risk")) is bool:
+        result["deadline_risk"] = data["deadline_risk"]
+        for k, slow_key in (("retry_after_s", "slow_retry_after_s"), ("estimated_finish_s", "slow_finish_s")):
+            a, b = data.get(k), data.get(slow_key)
+            if type(a) is int and type(b) is int and 0 < a <= b <= 604800:
+                result[k] = a
+                result[slow_key] = b
+    if sample not in ("estimated", "descriptive"):
+        return result
+    for key in (
+        "backend_seconds_p50",
+        "backend_seconds_p95",
+        "request_output_tokens_per_s_p50",
+        "completed_output_tokens_per_s",
+    ):
+        v = data.get(key)
+        if type(v) in (int, float) and 0 < v < 1e9 and isfinite(v):
+            result[key] = v
+    return result
+
+
+class History:
+    """Finished orders of one chain at one block, over all market contracts, from the events alone.
+
+    An order for a node counts for that node, and for its seller. One without a node counts for the seller only:
+    which hardware did it is not known, and is not guessed.
+    """
+
+    def __init__(self, chain, block):
+        self.trades, self.events = defaultdict(list), defaultdict(list)
+        self.without_node, self.time = {}, None
+        for contract in chain.markets():
+            trades, events, self.time = snapshot(contract, block)
+            for owner, found in trades.items():
+                self.trades[owner] += found
+            for owner, found in events.items():
+                self.events[owner] += found
+            if not contract.bound:
+                self.without_node = trades
+
+    def of(self, entry):
+        """What a listing is judged by. A seller cannot hide a node's history by listing without the node."""
+        return self.trades[entry.node or entry.seller], self.events[entry.node or entry.seller]
+
+    def countable(self, entry):
+        """Orders whose volume may be shown: those of a node, or those without one. As these never overlap,
+        nobody can subtract one total from another to get at a small number that was withheld."""
+        return self.trades[entry.node] if entry.node else self.without_node.get(entry.seller, [])
+
+    def score(self, entry, certified=False, factor=1.0):
+        return round(evaluate(self.of(entry)[0], (), self.time, verified=certified)["score"] * factor, 1)
+
+    def record(self, owner, *, settled=True):
+        """Bad ends are always counted, good ones only in numbers that give no single customer away."""
+        counts = Counter(t.state for t in self.trades[owner])
+        done = [t for t in self.trades[owner] if t.state == "Settled"]
+        enough = len(done) >= 20 and len({t.buyer for t in done}) >= 10
+        return {"refunded": counts["Refunded"], "rejected": counts["Rejected"],
+                **({"settled": len(done) if enough else None} if settled else {})}
+
+
+def _probe(service, entry):
+    try:
+        info = service.info(entry.listing.url, timeout=3)
+        return market.readiness(entry, info), info, int(time.time())
+    except (BuyerError, ConnectionError):
+        return "unreachable", {}, int(time.time())
+
+
+def _label(text):
+    return "".join(c if unicodedata.category(c)[0] != "C" else " " for c in text)[:100]
+
+
+def _row(
+    node,
+    model,
+    price,
+    revision,
+    trades,
+    events,
+    now,
+    *,
+    verified=False,
+    segments=(),
+    state="unchecked",
+    load=None,
+    countable=None,
+    pool=None,
+):
+    credit = evaluate(trades, segments, now, verified=verified)
+    if pool is not None:  # only independent measurements can lower a score, see evidence.pool_report
+        credit["risk"] = {"hours": None, "peak": None, "status": pool["status"], **pool["risk"]}
+        credit["score"] = round(credit["raw"] * pool["risk"]["factor"], 1)
+    countable = trades if countable is None else countable
+    finished = Counter(t.state for t in countable)
+    counts = Counter(t.state for t in trades)
+    summary = volume_bucket(countable, now - (now - 345600) % 604800 - 604800, now)
+    # Do not export order keys, buyers, internal identifiers, individual usage or free text.
+    return {
+        "node": node,
+        "model": _label(model),
+        "price": price,
+        "revision": revision,
+        "fee": price // 100,
+        "state": state,
+        "load": load or {},
+        "verified": verified,
+        "identity_mode": "mock" if verified else None,
+        "identity_expires_at": None,
+        "signals": [],
+        "score": credit["score"],
+        "raw": credit["raw"],
+        "performance": credit["performance"],
+        "sparse": credit["sparse"],
+        "missing": credit["missing"],
+        "risk": credit["risk"],
+        "parts": [round(100 * p, 1) for p in credit["parts"]],
+        "new": not trades,
+        "issues": len(events),
+        "weekly": summary,
+        "refunds": counts["Refunded"],
+        "rejections": counts["Rejected"],
+        "settled_percent": round(100 * finished["Settled"] / len(countable), 1) if summary else None,
+        "recent_events": [
+            {"block": b, "index": i, "state": s} for b, i, s in sorted(events, reverse=True)[:6]
+        ],
+    }
+
+
+def compare(chain, service=None, *, model="", max_price=None, trust=None, reviewed=()):
+    """Take one chain snapshot. Default mode never contacts listings or requests a quote.
+
+    trust: which verifiers of operators this buyer believes (worldid.Trust).
+    reviewed: evidence.ReviewedHour of an independent meter that the caller trusts. Nothing in this package
+    produces any, and what sellers say must never be passed here; without it, capacity remains unknown.
+    """
+    block = chain.height()
+    anchor = chain.w3.eth.get_block(block)
+    history = History(chain, block)
+    now = history.time
+    bound = chain.node_market() if chain.deployment.node_market else None
+    known = read_nodes(bound, block) if bound else {}
+    checked = worldid.certifications(bound, trust, block) if bound else {}
+    configs = market.pool_configs(bound, block) if bound else []
+    pools = {}
+    board = [e for e in market.read_board(chain, block=block)[0] if e.state == "active"]
+    candidates = market.choose(board, model, max_price)
+    # A listing may assert any URL allowed by the local test network. Never follow it unless requested.
+    if service is not None:
+        with ThreadPoolExecutor(8) as pool:
+            probed = list(pool.map(lambda e: _probe(service, e), candidates))
+    else:
+        probed = [("unchecked", {}, None) for _ in candidates]
+    clock = int(time.time())
+    rows = []
+    signals = {}
+    flagged = defaultdict(set)  # seller -> pools that an independent meter found above what was declared
+    for versions in known.values():
+        for pool in {v.pool for v in versions}:
+            pools.setdefault(pool, pool_report(pool, now, configs=configs, reviewed=reviewed))
+            if pools[pool]["risk"]["factor"] < 1:
+                flagged[versions[0].seller].add(pool)
+    for e, (state, info, observed) in zip(candidates, probed, strict=True):
+        data = workload(info, clock, e.listing.capacity)
+        if state == "available" and (
+            ("load" in info and not data) or observed is None or not 0 <= clock - observed <= 15
+        ):
+            state = "stale"
+        if e.expires_at <= now:
+            continue
+        current = known[e.node][-1] if e.node else None
+        check = checked.get(e.node)
+        trades, events = history.of(e)
+        rows.append(
+            _row(
+                e.ref,
+                e.listing.terms.model,
+                e.listing.price,
+                e.revision,
+                trades,
+                events,
+                now,
+                state=state,
+                load=data,
+                verified=check is not None and check.status == "certified",
+                countable=history.countable(e),
+                pool=pools[current.pool] if current else {"status": "unknown", "risk": {
+                    "factor": 1.0, "warning": False, "band": None}},
+            )
+        )
+        if e.seller not in signals:
+            signal = trade_signals(history.trades, e.seller, now)
+            signals[e.seller] = [k for k in ("concentrated", "reciprocal") if signal[k] is True]
+        rows[-1].update(expires_at=e.expires_at, observed_at=observed, signals=signals[e.seller],
+                        stable=e.stable, scope="node" if e.node else "seller")
+        if flagged[e.seller] - {current.pool if current else None}:
+            # Nobody knows whether the same hardware is at work here, so this lowers no score.
+            rows[-1]["signals"] = [*signals[e.seller], "other_pool"]
+        if check:
+            rows[-1].update(identity_mode="verified" if check.environment == "production" else "mock",
+                            identity_status=check.status, identity_expires_at=check.expires_at)
+        if current:
+            declared, seller = current.hardware, history.record(e.seller, settled=False)
+            rows[-1]["hardware"] = {
+                "node": e.node,
+                "configuration": current.version,
+                "since": current.since,
+                "pool": current.pool,
+                "pool_listings": sum(
+                    c.node is not None and known[c.node][-1].pool == current.pool for c in board),
+                "declared": declared and {k: _label(v) if type(v) is str else v
+                                          for k, v in declared.model_dump(exclude={"version"}).items()},
+                "seller_refunds": seller["refunded"],
+                "seller_rejections": seller["rejected"],
+            }
+    if chain.w3.eth.get_block(block)["hash"] != anchor["hash"]:
+        raise ValueError("market snapshot changed, retry")
+    ranked = market_order(rows)
+    return {
+        "demo": False,
+        "block": block,
+        "timestamp": now,
+        "scope": "node, or seller without one",
+        "rows": sorted(ranked, key=lambda r: r["state"] not in ("available", "unchecked")),
+    }
+
+
+def demo():
+    """All observations below are synthetic. They describe no real GPU or World ID proof."""
+    now = 1741564800  # Monday, UTC
+    rows = []
+    for name, price, n, ok, refund, checked, slow, verified, running, slots, behind, speed, ratio in [
+        ("Aurora", 250000, 218, 213, 3, 210, 9, True, 3, 4, 0, 87, 0.72),
+        ("Boreal", 190000, 96, 90, 3, 88, 19, True, 4, 4, 3, 65, 0.84),
+        ("Cedar", 160000, 73, 69, 3, 68, 18, True, 2, 3, 0, 104, 2.3),
+        ("Delta", 210000, 362, 358, 3, 356, 9, False, 2, 4, 0, 99, 0.91),
+        ("Ember", 140000, 3, 3, 0, 3, 0, False, 2, 2, 0, 50, None),
+        ("Flint", 120000, 65, 43, 14, 48, 25, False, 2, 2, 8, 30, 1.63),
+    ]:
+        trades = []
+        events = []
+        for i in range(n):
+            result = "Settled" if i < ok else "Refunded" if i < ok + refund else "Rejected"
+            if result != "Settled":
+                events.append((42000 + i * 3, 1, result))
+            trades.append(
+                Trade(
+                    str(i),
+                    str(i % 109),
+                    result,
+                    price,
+                    now - 550000 + i * 1000,
+                    i < checked,
+                    1600 if i < slow else 400,
+                )
+            )
+        spans = (
+            []
+            if ratio is None
+            else [
+                Segment(
+                    now - (i + 1) * 3600,
+                    now - i * 3600,
+                    1,
+                    1000,
+                    round(4500000 * (ratio if i < 3 else 0.71)),
+                    True,
+                )
+                for i in range(24)
+            ]
+        )
+        load = {
+            "slots": slots,
+            "running": running,
+            "queued": behind,
+            "request_output_tokens_per_s_p50": speed,
+            "completed_output_tokens_per_s": round(speed * running * 0.92, 1),
+            "backend_seconds_p50": round(512 / speed + 0.6, 2),
+            "backend_seconds_p95": round(512 / speed * 1.5 + 1, 2),
+        }
+        r = _row(
+            name,
+            "Simulated · 8B",
+            price,
+            1,
+            trades,
+            events,
+            now,
+            verified=verified,
+            segments=spans,
+            state="queue" if running == slots else "available",
+            load=load,
+        )
+        r["plans"] = [
+            forecast(
+                [300 + 100 * k for k in range(running)],
+                [(0.6, 512)] * behind,
+                (0.6, tokens),
+                slots=slots,
+                typical=speed,
+                slow=speed * 0.66,
+                deadline=30,
+            )
+            for tokens in (256, 512, 1024, 2048)
+        ]
+        if name == "Flint":
+            r["signals"] = ["concentrated", "reciprocal"]
+        rows.append(r)
+    return {"demo": True, "block": None, "timestamp": now, "scope": "synthetic", "rows": market_order(rows)}
+
+
+def render(report):
+    page = files("peercompute").joinpath("comparison.html").read_text(encoding="utf-8")
+    # The JSON is data, never HTML. Eliminate HTML end tags and retain exact integer amounts.
+    data = {**report, "rows": []}
+    for row in report["rows"]:
+        clean = {**row, "price": str(row["price"]), "fee": str(row["fee"])}
+        if row["weekly"]:
+            clean["weekly"] = {**row["weekly"], "volume": str(row["weekly"]["volume"])}
+        data["rows"].append(clean)
+    payload = json.dumps(data, allow_nan=False, ensure_ascii=True, separators=(",", ":")).replace(
+        "<", "\\u003c"
+    )
+    return page.replace("%%REPORT%%", payload)

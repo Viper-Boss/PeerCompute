@@ -14,9 +14,9 @@
 
 1. 去掉不符合模型、预算、卖家条件的，以及过期、下架、暂停或连不上的
 2. 认证有效的节点排在前面
-3. 组内按买家总价从低到高，同价按卖家地址、节点编号排序
+3. 组内按信用分从高到低，同分按买家总价从低到高，再按节点编号排序
 
-`market list` 每项都会显示 `operator_check`（认证状态）、`listed_first`（优先原因）和 `record`（履约与退款次数）。认证和履约分开显示，不合成一个分数。
+`market list` 每项都会显示 `operator_check`（认证状态）、`listed_first`（优先原因）、`score`（信用分）和 `record`（履约与退款次数）。信用分中认证最多占 5 分，其余只看履约。正常结算不足 20 笔或买家不足 10 个时，笔数显示为空。
 
 买家不指定信任名单时，没有任何节点会被优先。
 
@@ -54,7 +54,7 @@ uv run peercompute market publish config/provider.toml chat
 - 改挂牌名称不影响节点历史。没有节点信息的旧订单只计入卖家，不会猜测节点
 - 共用硬件的容量限制只在同一台电脑、同一个 `pool_folder` 下有效
 
-查看一个节点的配置历史、订单和认证：
+查看一个节点的配置历史、拒收与退款记录和认证：
 
 ```bash
 uv run peercompute market node 节点编号
@@ -122,7 +122,7 @@ uv run peercompute market list --verifiers trust.toml
 uv run peercompute verifier revoke verifier.toml 节点编号
 ```
 
-一键验收，约一分钟：
+一键验收，约一分半钟：
 
 ```bash
 uv run python scripts/certified_nodes.py

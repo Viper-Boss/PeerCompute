@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 import sys
 import threading
 import time
@@ -16,7 +17,7 @@ import uvicorn
 from requests import RequestException
 from web3.exceptions import Web3Exception
 
-from . import devchain, nodes, worldid
+from . import comparison, devchain, nodes, worldid
 from . import market as trading
 from .advice import advise, as_text, deadline_view, deadlines, moment, passed
 from .buyer import (
@@ -227,7 +228,30 @@ def buyer_address(home: Home = BUYER_HOME):
 @buyer.command("info")
 def buyer_info(url: str, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME):
     """What a provider offers."""
-    show(_buyer(rpc, deployment, home).info(url))
+    show(_buyer(rpc, deployment, home, "without").info(url))
+
+
+@buyer.command("history")
+def buyer_history(
+    seller: str,
+    through_market: Annotated[bool, typer.Option("--market", help="Read the market escrow.")] = False,
+    rpc: Rpc = RPC,
+    deployment: Deployed = DEPLOYMENT,
+):
+    """Replay local escrow outcomes for a seller, or for the id of a node, with no buyer key or write access.
+
+    Orders for registered nodes are found under the node, all others under the seller."""
+    from web3 import Web3
+
+    from .insights import seller_summary
+
+    chain = Chain(rpc, Deployment.load(deployment))
+    if re.fullmatch("0x[0-9a-f]{64}", seller):
+        show(seller_summary(chain.node_market(), seller))
+        return
+    if not Web3.is_address(seller):
+        raise typer.BadParameter("expected a seller address or a node id")
+    show(seller_summary(chain.market() if through_market else chain, Web3.to_checksum_address(seller)))
 
 
 DO_NOT_ASSUME = "do not assume that it was paid, delivered or refunded"
@@ -305,13 +329,15 @@ def _options(service: BuyerService, order_id: str, erased: bool = False) -> str:
                 + (f"\n  {saved}" if saved else ""))
 
 
-def _deliver(service: BuyerService, purchase, wait: float) -> None:
+def _deliver(service: BuyerService, purchase, wait: float, *, resume: bool = False) -> None:
+    start = time.monotonic()
     try:
         verdict = service.collect(purchase, wait)
     except (BuyerError, ProtocolError, ConnectionError) as error:
         erased = isinstance(error, ProviderRefused) and error.code == "erased"
         typer.echo(f"error: {error}\n{_options(service, purchase.order_id, erased)}", err=True)
         raise typer.Exit(1) from None
+    elapsed = time.monotonic() - start
     if not verdict.ok:  # what failed the checks is not what was bought, so it is not shown
         typer.echo("consistency checks: FAILED: " + "; ".join(verdict.problems))
         typer.echo("the answer that was just received is not shown. Nothing was confirmed; the decision is yours")
@@ -322,6 +348,11 @@ def _deliver(service: BuyerService, purchase, wait: float) -> None:
     typer.echo(f"usage reported by provider: {receipt.promptTokens} in, {receipt.completionTokens} out")
     typer.echo("consistency checks: passed")
     typer.echo(verdict.note)
+    show({"fetch_seconds" if resume else "collect_seconds": round(elapsed, 6),
+          "effective_reported_output_tokens_per_s": (
+              round(receipt.completionTokens / elapsed, 3) if elapsed > 0 and not resume else None),
+          "ttft_ms": None, "decode_tokens_per_s": None,
+          "measurement": "includes retries and verification, non-streaming" if not resume else "retrieval only"})
 
 
 @buyer.command("buy")
@@ -348,7 +379,7 @@ def buyer_buy(
     _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wait)
 
 
-def _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wait, **costs) -> None:
+def _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wait, *, entry=None, **costs) -> None:
     """From an offer that was checked to the end of the order: show it, ask, pay, receive, ask again."""
     show({"seller": offer.quote.seller, "price": offer.quote.amount, "terms": offer.terms.model_dump(),
           "deliver_within_s": offer.quote.deliveryWindow, "review_within_s": offer.quote.reviewWindow,
@@ -356,7 +387,9 @@ def _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wai
     typer.echo(LIMITS + " The provider can read your prompt.")
     if not yes:
         typer.confirm(f"Lock {offer.quote.amount} base units of test mUSD?", abort=True)
-    purchase = service.fund(url, offer, text, max_tokens, round(temperature * 1000), seed)
+    guard = (lambda: trading.recheck(service, entry, offer)) if entry else None
+    purchase = service.fund(url, offer, text, max_tokens, round(temperature * 1000), seed,
+                            before_payment=guard)
     typer.echo(f"order {purchase.order_id}\nfunded in {purchase.fund_tx}")
     _deliver(service, purchase, wait)
     if yes or typer.confirm("Confirm delivery and pay the seller?"):
@@ -369,7 +402,7 @@ def _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wai
 def buyer_fetch(order_id: str, wait: float = 300, rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME):
     """Resume an order after a disconnect. Never pays or runs it twice."""
     service = _buyer(rpc, deployment, home, "require", order_id)
-    _deliver(service, service.load(order_id), wait)
+    _deliver(service, service.load(order_id), wait, resume=True)
 
 
 def _send(service: BuyerService, action: str, order_id: str) -> str:
@@ -641,7 +674,7 @@ Verifiers = Annotated[Path | None, typer.Option(
     "--verifiers", envvar="PEERCOMPUTE_VERIFIERS", help="File naming the World ID verifiers you trust.")]
 ORDERING = (
     "sellers that do not fit your filters or take no orders are left out; then nodes whose operator is certified by a"
-    " verifier you trust come first; within each group the lowest total price"
+    " verifier you trust come first; within each group the highest score, then the lowest total price"
 )
 
 
@@ -674,16 +707,15 @@ def market_node(node: str, verifiers: Verifiers = None, rpc: Rpc = RPC, deployme
     versions = nodes.read_nodes(chain).get(node)
     if versions is None:
         raise BuyerError("no such node")
-    checked, record = _checked(chain, verifiers).get(node), trading.records(chain)
+    checked, record = _checked(chain, verifiers).get(node), comparison.History(chain, chain.height())
     typer.echo(_plain_json({
         "node": node, "seller": versions[0].seller, "operator_check": checked.view() if checked else NOT_CHECKED,
         "configurations": [
             {"version": v.version, "pool": v.pool, "from": moment(v.since), "until": v.until and moment(v.until),
              "declared_hardware": v.hardware and v.hardware.model_dump(exclude={"version"})} for v in versions],
-        "record": {"this_node": trading.record_view(record.get(node)),
-                   "whole_seller": trading.record_view(record.get(versions[0].seller))},
-        "orders": [{"order": i, "configuration": bound.version}
-                   for i, (bound, _) in nodes.read_bindings(chain).items() if bound.node == node],
+        "record": {"this_node": record.record(node),
+                   "whole_seller": record.record(versions[0].seller, settled=False)},
+        "adverse_events": [{"block": b, "log_index": i, "state": s} for b, i, s in sorted(record.events[node])],
         "notice": "hardware is declared by the seller and not verified; orders without a node count for the seller only",
     }))
 
@@ -821,12 +853,14 @@ def market_list(
 ):
     """Current listings. Needs no key, places no order and takes no place with a seller.
 
-    Nodes certified by a verifier you trust come first, then the lowest price. You choose; nothing is bought."""
+    Nodes certified by a verifier you trust come first, then the best score, then the lowest price. You choose; nothing is bought."""
     chain = _market(rpc, deployment)
     entries, replaced = trading.read_board(chain)
     checked = _checked(chain, verifiers)
-    found = trading.choose(entries, model, max_price, seller, _valid(checked))
-    record = trading.records(chain)
+    valid, record = _valid(checked), comparison.History(chain, chain.height())
+    active = trading.choose(entries)
+    scores = {e.ref: record.score(e, e.node in valid) for e in active}
+    found = trading.choose(entries, model, max_price, seller, valid, scores)
     known = nodes.read_nodes(chain.node_market()) if chain.deployment.node_market else {}
     now = [None] * len(found)
     if available:
@@ -847,7 +881,7 @@ def market_list(
     }))
 
 
-def _trust_view(entry, checked: dict, record: dict, known: dict) -> dict:
+def _trust_view(entry, checked: dict, record: comparison.History, known: dict) -> dict:
     """Identity and performance side by side, never mixed into one."""
     found, node = checked.get(entry.node), None
     if entry.node:
@@ -859,14 +893,53 @@ def _trust_view(entry, checked: dict, record: dict, known: dict) -> dict:
         "node": node,
         "operator_check": found.view() if found else NOT_CHECKED,
         "listed_first": "its operator is certified by a verifier you trust" if first else None,
-        "record": {"this_node": trading.record_view(record.get(entry.node)) if entry.node else None,
-                   "whole_seller": trading.record_view(record.get(entry.seller))},
+        # Of 100, neutral 47.5. Quality and time to the first token are not measured, so they count as neutral.
+        "score": record.score(entry, first) if record.of(entry)[0] else None,
+        "record": {"this_node": record.record(entry.node) if entry.node else None,
+                   "whole_seller": record.record(entry.seller, settled=False)},
     }
 
 
 def _asker(chain: MarketChain, home: Path = BUYER_HOME) -> BuyerService:
     """Listed sellers are on this computer, so no proxy from the environment may see or answer the request."""
     return BuyerService(chain, home, client=httpx.Client(timeout=30, follow_redirects=False, trust_env=False))
+
+
+@market.command("compare")
+def market_compare(
+    model: str = "",
+    max_price: Annotated[int | None, typer.Option(min=0, help="Base units of test mUSD.")] = None,
+    probe: Annotated[bool, typer.Option("--probe", help="Ask listed local providers for current load.")] = False,
+    demo: Annotated[bool, typer.Option("--demo", help="Use only synthetic examples without a chain.")] = False,
+    html: Annotated[Path | None, typer.Option(help="Save a new, offline .html file.")] = None,
+    verifiers: Verifiers = None,
+    rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT,
+):
+    """Compare listings and seller histories. No keys, quotes, reservations or payments."""
+    if html and html.suffix.lower() != ".html":
+        raise typer.BadParameter("the output must be an .html file")
+    if demo:
+        if probe or verifiers:
+            raise typer.BadParameter("the demo cannot be combined with --probe or --verifiers")
+        result = comparison.demo()
+        result["rows"] = [r for r in result["rows"] if model.casefold() in r["model"].casefold()
+                          and (max_price is None or r["price"] <= max_price)]
+    else:
+        chain = _market(rpc, deployment)
+        service = _asker(chain) if probe else None
+        try:
+            result = comparison.compare(chain, service, model=model, max_price=max_price,
+                                        trust=worldid.Trust.load(verifiers) if verifiers else None)
+        finally:
+            if service:
+                service.http.close()
+    if html is None:
+        typer.echo(_plain_json(result))
+    else:
+        page = comparison.render(result)
+        with html.open("x", encoding="utf-8", newline="\n") as file:
+            file.write(page)
+        typer.echo("Offline report saved. No funds were moved.")
 
 
 @market.command("quote")
@@ -880,7 +953,7 @@ def market_quote(listing: str, verifiers: Verifiers = None, rpc: Rpc = RPC, depl
         "listing": entry.ref, "revision": entry.revision, "now": trading.availability(_asker(chain), entry),
         "estimate": trading.costs(chain, entry.listing.price), "terms": entry.listing.terms.model_dump(),
         "deliver_within_s": entry.listing.delivery_window, "review_within_s": entry.listing.review_window,
-        **_trust_view(entry, _checked(chain, verifiers), trading.records(chain), known),
+        **_trust_view(entry, _checked(chain, verifiers), comparison.History(chain, chain.height()), known),
         "notice": FOUND_ONLY,
         "buy_with": f"market buy {entry.ref} --revision {entry.revision} --max-spend {entry.listing.price}",
     }))
@@ -913,7 +986,7 @@ def market_buy(
     trading.check_against_listing(offer, entry)
     typer.echo(FEE_RULE)
     _purchase(service, entry.listing.url, offer, text, max_tokens, temperature, seed, yes, wait,
-              costs=trading.costs(chain, offer.quote.amount))
+              entry=entry, costs=trading.costs(chain, offer.quote.amount))
 
 
 @market.command("ledger")

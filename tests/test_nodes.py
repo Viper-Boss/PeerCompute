@@ -3,7 +3,6 @@
 import json
 import subprocess
 import sys
-from collections import Counter
 
 import pytest
 from conftest import PRICE, START
@@ -11,10 +10,12 @@ from test_market import ALICE, BOB, FEE, NET, fair  # noqa: F401
 from typer.testing import CliRunner
 
 from peercompute import cli, nodes
+from peercompute import comparison
 from peercompute import market as trading
 from peercompute.buyer import BuyerService
 from peercompute.chain import Chain, ChainError
 from peercompute.config import ProviderConfig
+from peercompute.load_report import LoadReport
 from peercompute.protocol import Binding, Offer, ProtocolError, sign
 from peercompute.provider import ProviderService
 from peercompute.store import Store
@@ -70,9 +71,10 @@ def test_history_survives_new_names_and_old_orders_get_no_node(farm):
     config = farm.reconfigure(gpu="Another GPU")
     trading.publish(farm.node.chain, trading.listing_from(config, "a-better-name", farm.node.chain), 3600)
     assert sorted(farm.found()) == sorted(f"{farm.alice.address}/{name}" for name in ("old", "a-better-name"))
-    found = trading.records(farm.chain)
-    assert found[farm.id] == Counter(Settled=1), "the new name and configuration keep the history of the node"
-    assert found[farm.alice.address] == Counter(Settled=2), "the order without a node counts for the seller only"
+    found = comparison.History(farm.chain, farm.chain.height())
+    assert [t.state for t in found.trades[farm.id]] == ["Settled"], "a new name and configuration keep the history"
+    assert len(found.trades[farm.alice.address]) == 2, "the order without a node counts for the seller only"
+    assert [len(found.countable(e)) for e in farm.board()[0] if e.state == "active"] == [1, 1]
 
 
 def test_configurations_have_intervals_that_do_not_overlap(farm):
@@ -189,12 +191,13 @@ def test_more_inferences_than_the_pool_can_do_are_refused(farm):
 
 def test_shared_hardware_is_never_used_twice(tmp_path):
     """Two providers and a third program with one pool of two. A program that dies gives its place back."""
-    one, two = (nodes.PoolSlots(2, tmp_path / "pool", 2) for _ in range(2))
+    one, two = (LoadReport(2, pool=nodes.Pool(tmp_path / "pool", 2)) for _ in range(2))
     assert one.acquire() and two.acquire()
     assert not one.acquire() and not two.acquire() and (one.used, two.used) == (1, 1)
+    assert not one.pool_free() and one.pool.used() == 2
     two.release()
-    code = ("import sys; from pathlib import Path; from peercompute.nodes import PoolSlots\n"
-            "print(PoolSlots(2, Path(sys.argv[1]), 2).acquire(), flush=True); sys.stdin.read()")
+    code = ("import sys; from pathlib import Path; from peercompute.nodes import Pool\n"
+            "print(Pool(Path(sys.argv[1]), 2).acquire() is not None, flush=True); sys.stdin.read()")
     process = subprocess.Popen([sys.executable, "-c", code, str(tmp_path / "pool")], stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, text=True)
     assert process.stdout.readline().strip() == "True" and not two.acquire()
@@ -233,14 +236,17 @@ def test_commands_for_nodes(farm):
         return json.loads(done.stdout) if done.stdout[0] in "[{" else done.stdout
 
     view = run("market", "node", farm.id)
-    assert view["orders"] == [{"order": purchase.order_id, "configuration": 1}]
-    assert view["record"]["this_node"] == {"settled": 0, "refunded": 0, "rejected": 0, "open": 1}
+    assert view["record"]["this_node"] == {"settled": None, "refunded": 0, "rejected": 0}, "small numbers stay hidden"
+    assert view["adverse_events"] == [] and purchase.order_id not in json.dumps(view)
     assert view["configurations"][0]["declared_hardware"]["gpu"] == "Example GPU"
     [listed] = run("market", "list", "--unchecked")["listings"]
     assert listed["node"]["id"] == farm.id and listed["operator_check"]["status"] == "not certified"
     books = run("market", "ledger")
     assert books["books_agree"] and books["whole_market"]["locked"] == PRICE
-    assert books["orders"][0]["contract"] == farm.deployment.node_market
+    [order] = books["orders"]
+    assert (order["contract"], order["node"], order["configuration"]) == (farm.deployment.node_market, farm.id, 1)
+    assert farm.address not in json.dumps(books), "no list of customers"
+    assert run("market", "ledger", "--order", purchase.order_id)["orders"][0]["buyer"] == farm.address
     (farm.home / "orders" / f"{purchase.order_id}.json").unlink()  # found by asking each contract
     assert run("buyer", "status", purchase.order_id, "--home", str(farm.home))["state"] == "Funded"
     assert Chain(farm.rpc, farm.deployment).settling("0x" + "0" * 40) is None and BOB != ALICE

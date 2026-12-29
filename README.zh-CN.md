@@ -60,9 +60,10 @@ uv run python scripts/demo.py config/provider.simulated.toml
 | 功能 | 说明与命令 |
 | --- | --- |
 | **去中心化市场。** 两个卖家自主挂牌，买家比价购买，合约从卖家收入中扣 1% 维护费。直接交易不收费。 | [市场指南](docs/market.zh-CN.md)<br>`uv run python scripts/market_nodes.py` |
+| **购买前先比较。** 离线网页列出评分、速度、负载和产能证据。 | [比较节点并购买](docs/compare.zh-CN.md) · [评分与性能](docs/insights.zh-CN.md) · [负载](docs/load-report.zh-CN.md) · [产能证据](docs/evidence.zh-CN.md)<br>`uv run peercompute market compare --demo --html demo.html` |
 | **自愿 World ID 认证。** 在合格报价中，认证过的卖家优先显示。目前仅为本地模拟，从未验证过真实身份，也不能证明硬件或模型。 | [节点与认证](docs/worldid.zh-CN.md) |
 
-**挂牌信息由卖家声明。** 任何人都能随意挂牌。目前没有信誉评分，也无法阻止一个卖家冒充多个。
+**挂牌信息由卖家声明。** 实验评分只依据卖家历史，同一卖家仍能使用多个地址。
 
 ## 路线图
 
