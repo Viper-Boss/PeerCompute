@@ -263,8 +263,8 @@ class Chain:
         """Cautious clock for "is there still time?": the later of this computer's and the chain's."""
         return max(int(time.time()), self.block_time())
 
-    def order(self, order_id: str) -> Order:
-        raw = self.escrow.functions.getOrder(order_id).call()
+    def order(self, order_id: str, block="latest") -> Order:
+        raw = self.escrow.functions.getOrder(order_id).call(block_identifier=block)
         # web3 may return a tuple or a named structure; positions are the same.
         buyer, seller, amount, deliver_by, window, review_by, state, output = tuple(raw)
         return Order(
@@ -504,8 +504,8 @@ class MeteredChain(Chain):
     def max_amount(self) -> int:
         return self.escrow.functions.maxOrderAmount().call()
 
-    def order(self, order_id: str) -> MeteredOrder:
-        raw = tuple(self.escrow.functions.getOrder(order_id).call())
+    def order(self, order_id: str, block="latest") -> MeteredOrder:
+        raw = tuple(self.escrow.functions.getOrder(order_id).call(block_identifier=block))
         buyer, seller, amount, deliver_by, window, review_by, state, output = raw[:8]
         return self.order_type(buyer, seller, amount, deliver_by, window, review_by, STATES[state], "0x" + bytes(output).hex(),
                                self.fee_bps, *raw[12:])

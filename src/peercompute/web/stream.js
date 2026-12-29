@@ -192,9 +192,9 @@ async function loadStreamList() {
       see.textContent = openTexts.has(v.order) ? "收起内容" : "查看内容";
     });
     if (openTexts.has(v.order)) reveal().catch(e => toast(e.message, true));
-    if (v.state === "Rejected" && v.confirmed) {
+    if (v.state !== "None" && !v.writing) {
       const box = el("div", "", null, card), closed = () => { openCases.delete(v.order); box.className = ""; box.replaceChildren(); };
-      button(row, "争议与更正", "plain", () => openCases.has(v.order) ? closed() : showCase(v, box));
+      button(row, "争议中心", "plain", () => openCases.has(v.order) ? closed() : showCase(v, box));
       if (openCases.has(v.order)) showCase(v, box).catch(e => toast(e.message, true));
     }
     if (v.writing) continue;

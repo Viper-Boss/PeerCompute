@@ -14,12 +14,13 @@ import shutil
 import threading
 import time
 import tomllib
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from . import disputes, idle, market
+from . import casefile, disputes, idle, market
 from .chain import UNREACHABLE, ChainError, StagedOrder
 from .config import ProviderConfig
 from .protocol import Delivery, fee_on
@@ -85,6 +86,16 @@ class AppealWanted(Wanted):
     text: str = Field(min_length=1, max_length=disputes.MAX_TEXT)
     with_answer: bool = False  # keep the delivered answer next to the text, to show both to a reviewer
     agreed: Yes
+
+
+class CaseWanted(Wanted):
+    order: str = Field(pattern=r"^0x[0-9a-f]{64}$")
+    with_answer: bool = False
+
+
+class CaseFiles(Wanted):
+    order: str = Field(pattern=r"^0x[0-9a-f]{64}$")
+    files: list[dict] = Field(min_length=1, max_length=casefile.MAX_FILES)
 
 
 class Named(Wanted):
@@ -153,6 +164,15 @@ def _fixed_part(config: ProviderConfig) -> dict:
     said = config.model_dump(mode="json", exclude={"pricing", "idle"})
     said["offer"].pop("price")
     return said
+
+
+@contextmanager
+def _words():
+    """Refusals about a dispute with the codes that the console has words for."""
+    try:
+        yield
+    except disputes.DisputeError as error:
+        raise Refused(409, "dispute_" + error.code, str(error)) from None
 
 
 class Owner:
@@ -227,7 +247,7 @@ class Owner:
         """Rejected orders of this seller and what stands about them on the chain. No buyer, no text."""
         chain = self.service.chain
         if not chain.deployment.disputes:
-            return {"orders": None, "total": 0}
+            return {"orders": None, "total": 0, "running": self._running()}
         block = chain.height()
         known, orders = disputes.all_cases(chain, block), disputes.rejected(chain, self.service.address, block)
         now, found = chain.w3.eth.get_block(block)["timestamp"], []
@@ -238,7 +258,24 @@ class Owner:
             found.append({"order": order, "amount": str(made.amount), "by_use": {
                 "reported": made.output_units, "confirmed": made.confirmed_output} if by_use else None, "status": case.status(),
                           "entries": [{"entry": e.kind, "at": e.at} for e in case.entries], "review_by": case.review_by})
-        return {"orders": found, "total": len(orders)}
+        return {"orders": found, "total": len(orders), "running": self._running()}
+
+    def _running(self) -> list[dict]:
+        missing = {order for kind in self.service.by_use for order in kind.missing}
+        return casefile.running(self.service.chain, self.service.address, missing)
+
+    def case(self, wanted: CaseWanted) -> dict:
+        """The same view of one order as the buyer has, from this side."""
+        with _words():
+            return casefile.view(self.service.chain, wanted.order, "seller", self.service.address,
+                                 casefile.of_seller(self.service, wanted.order), self.home)
+
+    def case_evidence(self, wanted: CaseWanted) -> dict:
+        return casefile.evidence(self.service.chain, wanted.order, casefile.of_seller(self.service, wanted.order), self.home, wanted.with_answer)
+
+    def case_check(self, wanted: CaseFiles) -> dict:
+        with _words():
+            return casefile.check(self.service.chain, wanted.order, wanted.files)
 
     def appeal(self, wanted: AppealWanted) -> dict:
         output = None
@@ -249,10 +286,8 @@ class Owner:
                 output = made.output, made.output_salt
             elif (output := staged and staged.answer(wanted.order)) is None:
                 raise Refused(409, "erased", "the answer is no longer kept here")
-        try:
+        with _words():
             return disputes.submit(self.service.chain, self.home, wanted.entry, wanted.order, wanted.text, output=output)
-        except disputes.DisputeError as error:
-            raise Refused(409, "dispute_" + error.code, str(error)) from None
 
     # -- changing -----------------------------------------------------------------------------------
     def _change(self, version: str, section: str, changes: dict) -> None:
