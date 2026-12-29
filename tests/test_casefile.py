@@ -163,7 +163,8 @@ def test_both_sides_silent(court, delivered):
 def test_nobody_but_the_two_sides_can_move_money_and_only_by_the_rules(court):
     """No market, fee address or reviewer. Every function of the contracts that changes anything is tried."""
     w = court()
-    known = {"fund", "fundBound", "deliver", "confirm", "claim", "dispute", "reject", "refund"}
+    known = {"fund", "fundBound", "deliver", "confirm", "claim", "dispute", "reject", "refund",
+             "withdraw"}  # pays whoever a failed payment belongs to, never anybody else: contracts/test/Payouts.t.sol
     for contract in [*w.chain.contracts(), *w.chain.by_use()]:
         changing = {f["name"] for f in contract.escrow.abi if f["type"] == "function" and f["stateMutability"] not in ("view", "pure")}
         assert changing <= known, changing - known
