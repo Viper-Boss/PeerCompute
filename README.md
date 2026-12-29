@@ -1,171 +1,81 @@
-# PeerCompute
+![PeerCompute — a buyer, an escrow contract and an inference provider](docs/images/peercompute.png)
 
-**Open-source peer-to-peer AI inference and compute service protocol.**
+<div align="center">
 
-**开放的点对点 AI 推理服务与算力交易协议。**
+<a name="english"></a><a name="简体中文"></a>
 
-[English](#english) · [简体中文](#简体中文) · [License](LICENSE)
+**English** · [简体中文](README.zh-CN.md) · [User guide](docs/guide.en.md) · [Test report](docs/test-report.en.md) · [Roadmap](#roadmap) · [Security](SECURITY.md)
 
-> **Project status / 项目状态:** V0.1 prototype — one complete buyer–provider trade on a **local test chain with worthless tokens**. Everything else below is a plan, not a released feature.
-> V0.1 原型：已能在**本地测试链**上用无价值的测试币跑通一笔完整交易。下文其余内容是设计目标和路线图，尚未上线真实资产交易。
+</div>
 
-## Try it / 快速试用
+# Peer-to-peer AI inference
 
-Tested on Linux x86-64 with Python 3.11 and 3.13, Node.js 22 and [uv](https://docs.astral.sh/uv/). No GPU or model is needed for the simulated trade.
-已在 Linux x86-64、Python 3.11 / 3.13、Node.js 22 上测试。模拟交易不需要显卡和模型。
+Buy one AI inference directly from a provider. The provider keeps control of the machine. Both sides can check the price, the signed receipt and the final balances.
 
-```bash
-git clone https://github.com/Viper-Boss/PeerCompute.git && cd PeerCompute
-```
+> **V0.1 · Local prototype**<br>
+> The demo runs on Anvil (chain `31337`) with valueless **mUSD**. It needs no wallet and does not support real USDC. The contract is unaudited. The provider can read your prompt, so use sample data.
 
-```bash
-npm ci --prefix contracts && uv sync
-```
+## Run your first trade
+
+Start with Git, Node.js 22, Python 3.11+ and [uv](https://docs.astral.sh/uv/). The simulated provider needs no GPU or model download. The [recorded run](docs/test-report.en.md) used Linux x86-64.
 
 ```bash
+git clone https://github.com/Viper-Boss/PeerCompute.git
+cd PeerCompute
+npm ci --prefix contracts
+uv sync
 uv run python scripts/demo.py config/provider.simulated.toml
 ```
 
-Real models, two computers and all commands / 真实模型、两台电脑及全部命令: **[使用指南（中文）](docs/guide.zh-CN.md)** · [测试报告](docs/test-report.zh-CN.md)
+Look for **`"state": "Settled"`** and four `true` values under `checks`. The [demo](scripts/demo.py) starts a temporary chain, creates disposable accounts, makes one purchase and shuts down. The default [offer](config/provider.simulated.toml) costs **0.25 mUSD per request**.
 
-### Known limits / 已知局限
+| What would you like to try next? | Where to start |
+| --- | --- |
+| See the quote before approving payment | [Run the buyer and provider in separate terminals](docs/guide.en.md#manual) |
+| Replace the simulator with a CPU model | [Serve Qwen locally](docs/guide.en.md#model) |
+| Recover an order after a disconnect | [Fetch the original result](docs/guide.en.md#recover) |
+| Check the balance changes | [Inspect a recorded trade](docs/test-report.en.md#receipt) |
 
-- **Not trustless.** If the buyer rejects a delivery, the price is split in half; if the buyer stays silent, the seller is paid. A dishonest buyer can keep the answer and pay half; a dishonest seller can deliver rubbish and keep half. Nobody arbitrates.
-  **并非无信任。** 买家拒收则双方各得一半，买家不操作则付款给卖家。不诚实的买家可以拿到结果只付一半，不诚实的卖家可以交垃圾结果拿走一半，没有仲裁。
-- **No proof of the model.** Checks cover signatures, ids and digests only.
-  **不能证明运行了指定模型。** 只校验签名、订单标识和摘要。
-- **The provider can read your prompt.** Do not send personal or confidential data.
-  **卖家能看到提示词。** 不要发送个人或机密数据。
-- Not audited. The contracts and the program refuse any chain other than the local test chain (id 31337).
-  未经审计。合约和程序只接受本地测试链（ID 31337）。
+## How a trade settles
 
-## English
+![The buyer verifies a quote and locks 0.25 mUSD. The provider posts a digest and sends the answer directly. Confirmation releases payment.](docs/images/trade.en.svg)
 
-### Vision
+The buyer and provider exchange the prompt and answer directly. Only the delivery digest goes to the contract alongside order and payment data. A receipt lets the buyer check consistency. It cannot prove which model ran or whether the answer was useful.
 
-AI compute should be accessible, interoperable, and controlled by the people who own the hardware. PeerCompute aims to connect idle GPUs, personal workstations, and authorized servers through an open protocol, so that anyone can offer an inference service while retaining control of their own machines.
+**Two deadlines matter.** Before delivery, a missed deadline allows a full refund. After the provider posts a digest, the buyer has a review window. In the default configuration those windows last five and ten minutes respectively.
 
-Rather than renting unrestricted access to hardware, providers expose a model API. Buyers purchase defined inference tasks, with transparent prices, usage records, and settlement rules. The same protocol should support direct peer-to-peer transactions and, eventually, multiple compatible marketplaces.
+| Outcome for a 0.25 mUSD order | Buyer gets back | Provider receives |
+| --- | ---: | ---: |
+| Buyer confirms, or someone claims after the review window | 0 | 0.25 |
+| Buyer rejects during review | 0.125 | 0.125 |
+| Provider refunds before delivery, or delivery expires and someone requests a refund | 0.25 | 0 |
 
-### Principles
+A provider can post a digest and withhold the answer. A buyer can read the answer and still reject it. **No one arbitrates a rejection.** Declining the confirmation prompt leaves the order open. Use [the explicit reject command](docs/guide.en.md#recover) before the deadline to request a split.
 
-- **Your hardware, your choice.** Providers choose models, prices, capacity, and when to accept requests. Local workloads take priority.
-- **Open by design.** Protocols, reference implementations, and verification methods should be inspectable and interoperable.
-- **Pay for work, not promises.** Clear quotes, measurable services, receipts, and explicit failure/refund rules.
-- **Privacy and security first.** Keep prompts and generated content off-chain; protect credentials and isolate inference workers from the host system.
-- **Progress through verification.** Build and validate one complete transaction before expanding to a network or marketplace.
+## Roadmap
 
-### Conceptual architecture
+Providers choose their models, price and capacity. The goal is to route jobs across authorized machines while keeping direct trades available. Each job runs on a suitable node. This does not pool GPU memory across machines.
 
-```mermaid
-flowchart TD
-    A[Buyers / Applications] --> B[Centralized marketplace]
-    A --> C[Decentralized marketplace]
-    A -. Direct P2P .-> D[Open compute service protocol]
-    B --> D
-    C --> D
-    D --> E[Home GPUs]
-    D --> F[Personal workstations]
-    D --> G[Authorized servers]
-    H[Settlement adapters] --- D
-```
+| Target | What to validate |
+| --- | --- |
+| **V1 · Direct trades** | Local inference, signed quotes, escrow, one settlement per order and timeout refunds |
+| **V2 · Node network** | Discovery, signed capabilities, private connectivity, retries and resource limits |
+| **V3 · Routing and usage** | Shared API, failover, metering, reproducible checks and usage-based settlement |
+| **V4 · Marketplaces** | Direct and marketplace routes, interoperable offers, transparent fees and independent settlement |
 
-The shared protocol is intended to cover discovery, signed quotes, model identifiers, routing, usage metering, verification, and settlement. Marketplaces may charge a transparent service fee where appropriate. They will be optional layers, not a prerequisite for direct transactions. Aggregation means routing tasks to suitable nodes, not automatically combining the VRAM of unrelated GPUs.
+**Work in review** · [Marketplace and fees](https://github.com/Viper-Boss/PeerCompute/pull/4) · [Pricing and idle capacity](https://github.com/Viper-Boss/PeerCompute/pull/8) · [Metered orders and disputes](https://github.com/Viper-Boss/PeerCompute/pull/15) · [Listing relay](https://github.com/Viper-Boss/PeerCompute/pull/16)
 
-### Initial prototype (V1.0 target)
+The proposed marketplace charges 1% on trades. The direct contract in this demo charges no service fee. [Exchange design notes in Chinese](https://github.com/Viper-Boss/PeerCompute/pull/6) cover the proposed protocols and upgrade path.
 
-1. A provider exposes a permitted local model through an API, with a declared model version, price, capacity, and receiving address.
-2. A buyer requests and verifies a signed, expiring quote, then explicitly approves the transaction.
-3. A local test-chain contract locks simulated payment tokens against a unique order.
-4. The provider checks the order and executes the inference, returning the result, usage, and a signed receipt.
-5. The buyer acknowledges delivery; the contract settles once. Failure or timeout follows predefined refund rules.
+<details>
+<summary>Implementation and research directions</summary>
 
-The first prototype will use test assets only. Model identifiers and signed receipts are useful for auditability, but are not cryptographic proof that the promised model ran. Fair exchange, dispute resolution, and stronger inference verification remain future work.
+The [Python clients](src/peercompute/) use HTTP, a simulated or OpenAI-compatible backend, and a [Solidity escrow](contracts/src/PeerComputeEscrow.sol) on Anvil. The guide covers llama.cpp and includes an untested Ollama configuration. Future options include libp2p discovery and relays, x402-style payments and inference verification research such as [FlashProve](https://www.anthropic.com/research/progress-on-flashprove). Each needs evaluation and license review.
 
-### Development roadmap
+</details>
 
-| Milestone | Scope | Acceptance target |
-| --- | --- | --- |
-| V1.0 | Direct buyer–provider transaction | Local model inference, quote, test-chain escrow, settlement and timeout refund |
-| V2.0 | Distributed node network | Discovery, secure cross-network connectivity, signed capabilities, retry and resource controls |
-| V3.0 | Aggregated inference service | Common API, task routing, failover, metering, reproducible verification and usage-based settlement |
-| V4.0 | Two interoperable marketplaces | Centralized and decentralized marketplaces sharing the protocol; transparent fees, independent settlement paths and compliance review |
+## Contribute
 
-### Proposed technology
+[Discuss the protocol](https://github.com/Viper-Boss/PeerCompute/discussions/2), document a model adapter or [run the tests](docs/guide.en.md#tests). Include your environment, reproduction steps and redacted results in the pull request. Keep keys, private data and unlicensed models out of submissions. [Report security issues privately](SECURITY.md).
 
-- Inference adapters: Ollama and llama.cpp / OpenAI-compatible APIs; no new inference engine initially.
-- Reference implementation: lightweight provider and buyer clients, HTTP API and simple UI/CLI.
-- Settlement research: Solidity, local EVM test chain (Anvil), and an x402-compatible payment adapter in a later phase.
-- Networking research: libp2p for discovery and NAT traversal, with relay fallback where needed.
-- Verification research: independently reproducible checks and emerging provable inference approaches such as [FlashProve](https://www.anthropic.com/research/progress-on-flashprove).
-
-These are candidate technologies, subject to testing and license review.
-
-### Security, responsible use, and contributions
-
-Only hardware authorized by its owner may participate. No remote arbitrary command execution, unrestricted file access, or direct exposure of local model-management endpoints. Limit workload size and resource use; validate signatures, replay protection, spending caps, and refund paths. Independent security review and applicable payment, tax, privacy, and other regulatory requirements must be addressed before any production settlement. PeerCompute does not issue an investment token or promise returns.
-
-Contributions are welcome: protocol proposals, documentation, model adapters, reproducible benchmarks, tests, and improvements to security and usability. Please open an issue or pull request, describe the change and include reproducible evidence where relevant. Do not submit secrets, private data, or unlicensed models.
-
-## 简体中文
-
-### 项目愿景
-
-AI 算力应当开放、互通，并由实际拥有硬件的人自主控制。PeerCompute 希望通过开放协议连接闲置的家用显卡、个人工作站和获得授权的服务器，让普通用户既能为自己提供本地 AI 服务，也能将闲置的推理能力提供给其他人。
-
-我们交易的是明确的 AI 推理服务，而不是将整台电脑的控制权交给别人。算力提供方发布模型 API，买方购买具体推理任务，价格、实际用量与结算规则公开可核对。最终，同一套协议既支持点对点直接成交，也支持接入不同的算力交易市场。
-
-### 核心原则
-
-- **自己的硬件，自己做主。** 自主选择模型、报价、可用算力和接单时段，优先保障本地用户的需求。
-- **开放与互通。** 协议、参考实现和验证方式应当可审查、可互操作。
-- **真实服务，透明结算。** 报价明确、用量可计量、交易有凭证，失败和退款有清晰规则。
-- **隐私与安全优先。** 提示词和生成内容不上链，保护密钥，隔离推理任务与主机系统。
-- **循序渐进。** 先验证一笔完整交易，再扩展到网络和市场。
-
-### 总体架构
-
-上图展示了目标架构：家庭显卡、个人工作站和服务器接入共享的开放算力协议，由协议提供节点发现、签名报价、模型标识、任务路由、用量计量、验证及结算适配能力。
-
-中心化与去中心化市场将作为可选的上层应用，共享底层协议，按公开规则收取技术服务费。用户仍然可以直接点对点交易。算力聚合意味着将任务路由到合适的节点，而非自动叠加不同显卡的显存。
-
-### 初始原型（V1.0 目标）
-
-1. 供应方运行获准部署的本地模型，发布可调用的 API，声明模型版本、报价、容量与收款地址。
-2. 买方获取并核验带签名、有有效期的报价，明确确认交易。
-3. 本地测试链智能合约按唯一订单锁定模拟支付代币。
-4. 供应方核实订单后执行推理，返回结果、用量及签名收据。
-5. 买方确认收货后合约仅结算一次；失败或超时按预定规则退款。
-
-第一版仅使用测试资产。模型标识和签名收据方便审计，但不能证明对方实际运行了指定模型。公平交换、争议处理与更强的推理证明是后续研究课题。
-
-### 版本路线图
-
-| 版本 | 开发目标 | 验收标准 |
-| --- | --- | --- |
-| V1.0 | 点对点单笔交易 | 本地模型推理、签名报价、测试链托管、结算及超时退款 |
-| V2.0 | 分布式节点网络 | 节点发现、安全跨网络互联、签名能力登记、重试及资源控制 |
-| V3.0 | 统一算力服务聚合 | 统一 API、任务路由、故障切换、计量、可复现验证及按量结算 |
-| V4.0 | 双市场互通 | 中心化与去中心化市场共享协议，服务费透明，结算路径独立并接受合规审查 |
-
-### 拟采用的技术
-
-- 推理适配：Ollama、llama.cpp / OpenAI 兼容 API，第一阶段不重写推理引擎。
-- 参考实现：轻量买卖双方客户端、HTTP API、简单图形界面或命令行。
-- 结算研究：Solidity、本地 EVM 测试链（Anvil），后续评估 x402 支付适配。
-- 网络研究：libp2p 节点发现及 NAT 穿透，必要时通过中继。
-- 验证研究：可独立复现的校验方式及 [FlashProve](https://www.anthropic.com/research/progress-on-flashprove) 等推理证明技术。
-
-上述为候选方案，需完成测试与许可证审查后再确定使用范围。
-
-### 安全、负责任使用与贡献
-
-仅允许设备所有者授权的硬件参与。禁止远程执行任意命令、无限制文件访问以及直接暴露本地模型管理接口。限制任务规模、资源消耗与支出，验证签名、防重放及退款路径。正式结算前须完成独立安全审查，并遵守适用的支付、税务、隐私和其他监管要求。本项目不发行投资型代币，也不承诺收益。
-
-欢迎社区贡献协议设计、文档、模型适配器、可复现的性能基准、测试以及安全和易用性改进。可通过 Issue 或 Pull Request 参与，并提供相应说明和可复现证据。请勿提交私钥、个人隐私数据或未经授权的模型。
-
-## License / 开源许可证
-
-[GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE).
-
-Third-party models, libraries, and infrastructure retain their own licenses. / 第三方模型、库和基础设施遵循各自的许可证。
+[AGPL-3.0](LICENSE) · Third-party models, libraries and infrastructure retain their own licenses. PeerCompute issues no investment token and promises no returns.
