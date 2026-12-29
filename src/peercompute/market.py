@@ -226,6 +226,8 @@ def recheck(service: BuyerService, entry: Entry, offer: Offer, priced: PricedOff
     state = readiness(entry, info, reserved=True)
     if state != "available":
         raise BuyerError(f"provider is {state}; no order was funded")
+    if info.get("fleet"):
+        service.check_seat(entry.listing.url, offer)
     current = find(read_board(service.chain)[0], entry.ref)
     if current != entry:
         raise BuyerError("the listing changed before payment; look again with market quote")

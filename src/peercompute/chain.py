@@ -13,7 +13,7 @@ from eth_utils import keccak
 from web3 import HTTPProvider, Web3
 from web3.exceptions import Web3Exception
 
-from .protocol import CHAIN_ID, FEE_BPS, STATES, Offer, Quote
+from .protocol import CHAIN_ID, FEE_BPS, PRICED_UNITS, STATES, UNIT, Offer, Quote
 
 
 class ChainError(RuntimeError):
@@ -35,6 +35,9 @@ class Deployment:
     attestations: str | None = None
     # Index of appeals. Every contract above works without it.
     disputes: str | None = None
+    # Orders paid by use, see streaming.py: without a fee for direct ones, and with it for the market.
+    metered: str | None = None
+    metered_market: str | None = None
 
     @classmethod
     def load(cls, path: Path) -> "Deployment":
@@ -60,6 +63,14 @@ class Order:
     fee_bps: int = 0  # part of the seller's proceeds that goes to maintenance
 
 
+@dataclass(frozen=True)
+class MeteredOrder(Order):
+    """`amount` is what was locked, the most it can cost."""
+
+    input_units: int = 0  # as the seller reported them
+    output_units: int = 0
+
+
 def load_artifact(name: str) -> dict:
     return json.loads((files("peercompute") / "artifacts" / f"{name}.json").read_text(encoding="utf-8"))
 
@@ -67,7 +78,7 @@ def load_artifact(name: str) -> dict:
 def _error_names() -> dict[str, str]:
     names = {}
     for contract in ("PeerComputeEscrow", "MockUSD", "PeerComputeListings", "PeerComputeNodes", "PeerComputeAttestations",
-                     "PeerComputeDisputes"):
+                     "PeerComputeDisputes", "PeerComputeMetered"):
         for item in load_artifact(contract)["abi"]:
             if item["type"] == "error":
                 types = ",".join(i["type"] for i in item["inputs"])
@@ -154,6 +165,17 @@ class Chain:
 
     def contracts(self) -> list["Chain"]:
         return [self.direct(), *self.markets()]
+
+    def metered(self) -> "MeteredChain | None":
+        """The contract for orders paid by use that belongs to this one: with a fee if this one has a fee."""
+        kind = MeteredMarketChain if self.fee_bps else MeteredChain
+        return self._other(kind) if getattr(self.deployment, kind.field) else None
+
+    def metered_by(self, escrow: str) -> "MeteredChain | None":
+        for kind in (MeteredChain, MeteredMarketChain):
+            if escrow == getattr(self.deployment, kind.field):
+                return self._other(kind)
+        return None
 
     def sending(self) -> bool:
         """Whether a transaction of this account is under way, for example because its answer was lost."""
@@ -348,3 +370,47 @@ class NodeMarketChain(MarketChain):
 
     def revoke(self, node: str) -> str:
         return self._send(self.attestations.functions.revoke(node))
+
+
+class MeteredChain(Chain):
+    """The contract for direct orders that are paid by use. No fee."""
+
+    artifact, field = "PeerComputeMetered", "metered"
+
+    def __init__(self, rpc_url: str, deployment: Deployment, account=None):
+        if not (address := getattr(deployment, self.field)):
+            raise ChainError("the deployment file names no contract for orders paid by use")
+        super().__init__(rpc_url, replace(deployment, escrow=address), account)
+        self.base_escrow = deployment.escrow
+        self.maintenance = deployment.maintenance if self.fee_bps else None
+        rules, nobody = self.escrow.functions, "0x" + 40 * "0"
+        try:
+            found = (rules.METERED_VERSION().call(), rules.FEE_BPS().call(), rules.maintenance().call(),
+                     rules.PRICED_UNITS().call(), "0x" + bytes(rules.UNIT().call()).hex())
+        except Web3Exception:
+            raise ChainError("the configured contract is not one for orders paid by use") from None
+        if found != (1, self.fee_bps, self.maintenance or nobody, PRICED_UNITS, UNIT):
+            raise ChainError("the rules of the contract for orders paid by use differ from the ones known here")
+        if account is not None and account.address == self.maintenance:
+            raise ChainError("the maintenance address must not trade")
+
+    def max_amount(self) -> int:
+        return self.escrow.functions.maxOrderAmount().call()
+
+    def order(self, order_id: str) -> MeteredOrder:
+        raw = tuple(self.escrow.functions.getOrder(order_id).call())
+        buyer, seller, amount, deliver_by, window, review_by, state, output = raw[:8]
+        return MeteredOrder(buyer, seller, amount, deliver_by, window, review_by, STATES[state], "0x" + bytes(output).hex(),
+                            self.fee_bps, *raw[12:])
+
+    def deliver_use(self, order_id: str, output_digest: str, input_units: int, output_units: int) -> str:
+        return self._send(self.escrow.functions.deliver(order_id, output_digest, input_units, output_units))
+
+    def dispute(self, order_id: str, input_units: int, output_units: int) -> str:
+        return self._send(self.escrow.functions.dispute(order_id, input_units, output_units))
+
+
+class MeteredMarketChain(MeteredChain):
+    """The same for the market: 1% of what the seller earns goes to maintenance."""
+
+    field, fee_bps = "metered_market", FEE_BPS

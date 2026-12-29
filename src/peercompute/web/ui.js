@@ -135,5 +135,14 @@ function span(s) {
   if (s < 90) return Math.max(0, Math.round(s)) + " 秒";
   return s < 5400 ? Math.round(s / 60) + " 分钟" : (s / 3600).toFixed(1) + " 小时";
 }
+const quick = ms => ms == null ? "—" : ms < 1000 ? ms + " 毫秒" : (ms / 1000).toFixed(1) + " 秒";
+// Seats that several machines of one seller share. Without a majority the number is unknown, never zero.
+function seatLines(f) {
+  if (!f) return [];
+  return [["跨机空位", f.confirmed ? f.free + " / " + f.seats + "，经多数机器确认" : "无法确认，暂不接新单", f.confirmed ? "" : "amber"],
+    ["可联系的机器", f.answering + " / " + f.machines + "，至少需要 " + f.needed + " 台" + (f.simulated ? "（模拟机器）" : "")],
+    ["排队估时", !f.confirmed ? "未知" : f.free ? "无需等待" : f.free_within_s == null ? "未知" : "没有排队，最迟 " + span(f.free_within_s) + "后有空位"],
+    ["数据时间", moment(f.as_of) + (f.age_s == null ? "" : "，" + span(f.age_s) + "前")]];
+}
 const brief = hex => hex.length > 14 ? hex.slice(0, 6) + "…" + hex.slice(-4) : hex;
 const LIMITS = "仅限本机模拟链和测试币。程序只核对签名、订单号、模型配置和结果摘要，不能证明卖家真的运行了该模型。卖家能看到你的问题，请勿填写隐私内容。";

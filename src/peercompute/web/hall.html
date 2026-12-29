@@ -11,6 +11,7 @@
 <nav><div class="in" role="tablist">
   <button type="button" role="tab" id="tab-market" aria-controls="market">找算力</button>
   <button type="button" role="tab" id="tab-orders" aria-controls="orders">我的订单</button>
+  <button type="button" role="tab" id="tab-streams" aria-controls="streams">流式按量</button>
   <button type="button" role="tab" id="tab-fees" aria-controls="fees">维护费</button>
   <button type="button" role="tab" id="tab-checks" aria-controls="checks">模拟抽检</button>
 </div></nav>
@@ -33,6 +34,7 @@
     <div id="excluded"></div>
   </section>
   <section id="orders" role="tabpanel" aria-labelledby="tab-orders" hidden></section>
+  <section id="streams" role="tabpanel" aria-labelledby="tab-streams" hidden><div id="s-form"></div><div id="s-live"></div><div id="s-list"></div></section>
   <section id="fees" role="tabpanel" aria-labelledby="tab-fees" hidden></section>
   <section id="checks" role="tabpanel" aria-labelledby="tab-checks" hidden></section>
 </main>
@@ -40,6 +42,7 @@
 <script src="/static/ui.js"></script>
 <script src="/static/fees.js"></script>
 <script src="/static/checks.js"></script>
+<script src="/static/stream.js"></script>
 <script src="/static/hall.js"></script>
 </body>
 </html>

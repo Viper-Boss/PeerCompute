@@ -6,7 +6,9 @@ const REASONS = {"no fresh signal": "没有新的电脑状态信号", "owner is 
   "outside the hours": "不在允许的时段", "waiting for a steady state": "条件已满足，正在等待稳定", "the shared hardware is in use": "共用的硬件正忙",
   "paused by the owner, or the chain cannot be reached": "你已手动暂停，或测试链连不上", "starting": "正在启动",
   "the owner has not allowed it, or changed the configuration since": "你还没有授权，或授权后改过设置"};
-let version = null, shown = null, timer = null;
+const METERED = {quoted: ["已报价，未付款", ""], running: ["正在回答", "green"], done: ["已写完，待结算", "green"], failed: ["处理失败，退款中", "red"],
+  cancelled: ["已取消", ""], expired: ["已过期，未付款", ""], refunded: ["已全额退款", ""], closed: ["已结清", ""]};
+let version = null, shown = null, timer = null, working = false;
 
 async function refresh(forms) {
   clearTimeout(timer);
@@ -14,6 +16,7 @@ async function refresh(forms) {
     const {status, owner} = await api("state");
     $("who").textContent = "余额 " + usd(status.balance) + " · 卖家地址 " + brief(status.seller);
     showLive(status, owner);
+    working = Boolean(status.metered && status.metered.orders.some(x => x.state === "running"));
     showListings(owner);
     if (forms || shown === null) {
       version = shown = owner.version;
@@ -24,21 +27,22 @@ async function refresh(forms) {
       toast("设置在别处改过。保存前请先刷新页面。", true);
     }
   } finally {
-    timer = setTimeout(() => refresh().catch(e => toast(e.message, true)), 4000);
+    timer = setTimeout(() => refresh().catch(e => toast(e.message, true)), working ? 1200 : 4000);
   }
 }
 const send = (path, body) => api(path, body || {});
 
 let liveText = "";
 function showLive(s, o) {
-  const text = JSON.stringify([s.paused, s.quotes, s.capacity, s.idle && [s.idle.open, s.idle.reasons], s.price.price, o.orders.map(x => ({...x, until: null}))]);
+  const text = JSON.stringify([s.paused, s.quotes, s.capacity, s.fleet && {...s.fleet, as_of: Math.floor(s.fleet.as_of / 20)}, s.idle && [s.idle.open, s.idle.reasons], s.price.price, s.metered, o.orders.map(x => ({...x, until: null}))]);
   if (text === liveText) return;
   liveText = text;
   const root = $("live"), c = s.capacity;
   root.replaceChildren();
   const box = el("div", "panel stack", null, root), top = el("div", "row spread", null, box), left = el("div", "row", null, top);
   el("h2", "", "接单状态", left);
-  left.append(pill(s.quotes.open ? "正在接单" : {paused: "已暂停", resuming: "正在恢复", full: "订单已满"}[s.quotes.reason] || "未接单", s.quotes.open ? "green" : "amber"));
+  const alone = s.quotes.open && s.fleet && !s.fleet.confirmed, open = s.quotes.open && !alone;
+  left.append(pill(open ? "正在接单" : alone ? "断网，暂不接新单" : {paused: "已暂停", resuming: "正在恢复", full: "订单已满"}[s.quotes.reason] || "未接单", open ? "green" : "amber"));
   const buttons = el("div", "row", null, top);
   if (s.quotes.open || s.idle) button(buttons, "暂停接单", "danger", async () => {
     if (!await ask({title: "暂停接单", lines: [["在途订单", o.orders.filter(x => x.state !== "quoted").length + " 单"]], yes: "确认暂停", danger: true,
@@ -54,12 +58,31 @@ function showLive(s, o) {
   for (const [name, value, hint] of [
     ["推理名额", c.inference.used + " / " + c.inference.limit, "运行中 / 上限"],
     ["已预留", String(c.inference.reserved), "为即将付款的买家保留"],
-    ["空闲名额", String(c.inference.free), s.quotes.open ? "现在可以开工" : "暂未接单"],
+    ["空闲名额", String(c.inference.free), open ? "现在可以开工" : "暂未接单"],
     ["当前售价", s.price.price ? money(s.price.price) : "暂无", "mUSD／次"]]) {
     const t = el("div", "panel tile", null, tiles);
     el("small", "dim", name, t); el("div", "big num", value, t); el("small", "dim", hint, t);
   }
-  el("h3", "", "在途订单", box);
+  if (s.fleet) {
+    const f = s.fleet, whole = f.answering === f.machines, bar = el("div", "row spread", null, box);
+    el("h3", "", "跨机容量", bar);
+    button(bar, whole ? "模拟断网" : "恢复网络", whole ? "danger" : "plain", async () => {
+      const said = await send("fleet", {cut: whole});
+      await refresh();
+      toast(!whole ? "网络已恢复，机器之间已重新核对空位。" : said.confirmed ? "已断开部分机器。这一侧仍是多数，继续接单。" : "已断开。这一侧不到半数，停止接新单。", whole && !said.confirmed);
+    });
+    pairs(box, seatLines(f));
+    if (!f.confirmed) note(box, "联系不到超过半数的机器，不能确认空位，所以拒接新单。已占好位的订单照常完成。", "amber");
+  }
+  if (s.metered) {
+    el("h3", "", "按量订单", box);
+    const m = s.metered.offered;
+    note(box, m ? "每千字符 输入 " + money(m.input_price) + "，输出 " + money(m.output_price) + " mUSD。以字符计数，不超过买家锁定的最高支出。" : "已停止按量接单，未结订单继续处理。");
+    if (s.metered.orders.length) table(box, [{name: "订单"}, {name: "状态"}, {name: "买家"}, {name: "输出 / 上限", right: true}, {name: "首字延迟", right: true}, {name: "字符/秒", right: true}, {name: "已用 / 最高", right: true}, {name: "维护费", right: true}],
+      s.metered.orders.map(x => [brief(x.order), pill(...(METERED[x.state] || ["未知", ""])), x.buyer + "…", x.output_units + " / " + x.max_output,
+        quick(x.first_ms), x.chars_per_s ?? "—", money(x.charge) + " / " + money(x.cap), money(x.fee)]));
+  }
+  el("h3", "", s.metered ? "固定价在途订单" : "在途订单", box);
   if (o.orders.length) table(box, [{name: "订单"}, {name: "状态"}, {name: "买家"}, {name: "金额", right: true}, {name: "维护费", right: true}, {name: "预计净得", right: true}, {name: "截止时间"}],
     o.orders.map(x => [brief(x.order), pill(...(ORDER[x.state] || ["未知", ""])), x.buyer + "…", money(x.amount), money(x.fee), money(x.net), x.until ? moment(x.until) : "—"]));
   else note(box, "没有在途订单。");

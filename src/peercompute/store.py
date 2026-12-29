@@ -267,6 +267,12 @@ class Store:
         return self._all(f"SELECT id, state, offer, pay_by, deliver_by FROM orders WHERE {OPEN}"
                          " ORDER BY state='quoted' AND deliver_by IS NULL, COALESCE(deliver_by, pay_by) LIMIT 500")
 
+    def needing_seats(self, now: int) -> set[str]:
+        """Orders that may still need a seat: running, paid, or with a reservation that is not over."""
+        return {row["id"] for row in self._all(
+            "SELECT o.id FROM orders o LEFT JOIN reservations r ON r.order_id=o.id WHERE o.state='running'"
+            " OR (o.state='quoted' AND (o.deliver_by IS NOT NULL OR r.until > ?))", now)}
+
     def open_offers(self) -> list[str]:
         return [row["offer"] for row in self._all(f"SELECT offer FROM orders WHERE {OPEN}")]
 

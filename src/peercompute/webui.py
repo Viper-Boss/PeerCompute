@@ -54,7 +54,8 @@ class Problem(Exception):
 
 # Codes of the seller's program. Only these words are shown, whatever else a seller sends.
 REFUSALS = {
-    "paused": "卖家已暂停接单。", "busy": "卖家现在没有空位。", "full": "卖家的订单已满。",
+    "unconfirmed": "卖家的多台机器暂时联系不上，无法确认空位，所以不接新单。请稍后再试。", "no_seat": "卖家没有为这一单保留跨机名额，没有付款。",
+    "no_fleet": "这个卖家程序没有开启跨机容量。", "paused": "卖家已暂停接单。", "busy": "卖家现在没有空位。", "full": "卖家的订单已满。",
     "expired": "报价已过期，请重新获取报价。", "reservation_over": "这份报价的预留已结束，请重新获取报价。",
     "too_many_reservations": "你最近有未付款的预留，卖家要求稍后再试。",
     "insufficient_balance": "你的测试币余额不足。", "no_price": "成交数据不够，卖家暂时无法自动报价。",
@@ -69,6 +70,8 @@ REFUSALS = {
     "edit_by_hand": "配置文件的写法较特殊，无法安全地自动修改。请手动修改后重启。",
     "other_mode": "固定价与浮动价之间的切换，需要修改配置文件并重启。",
     "idle_off": "闲时出售没有开启。", "still_paused": "暂时无法核对测试链上的订单，仍保持暂停。请稍后再试。",
+    "not_metered": "这个卖家不提供按量计费。", "cancelled": "这一单已经取消。如果付过款，会全额退回。", "bad_request": "超过卖家允许的长度或金额，没有付款。",
+    "stale": "两台电脑的时间相差太大，请校准时间后再试。", "bad_prompt": "问题与签名不符，或超过约定的长度。", "too_late": "剩余时间不够，卖家正在全额退款。", "unknown_order": "卖家不认识这一单。",
     "needs_market": "这项功能需要用 --market 启动卖家程序。", "not_listed": "没有这个名称的有效挂牌。",
 }
 # About appeals, see disputes.py. None of these touches the money.
@@ -83,6 +86,10 @@ DISPUTES = {
 REFUSALS |= {"dispute_" + code: words for code, words in DISPUTES.items()}
 # Words of this program itself, looked for in this order.
 PHRASES = (
+    ("promise of a seat", "no_seat", "卖家的跨机占位证明没有通过核对，没有付款。"),
+    ("machines promised", "no_seat", "卖家的跨机占位证明没有通过核对，没有付款。"),
+    ("more than was agreed", "too_much", "卖家发来的内容超过约定，已停止接收。"),
+    ("has other limits", "bad_quote", "卖家的报价与请求不一致，没有付款。"),
     ("is above the limit", "over_budget", "价格超过你的预算，没有付款。"),
     ("the limit", "over_budget", "价格超过你的预算，没有付款。"),
     ("token approval succeeded", "approved_only", "最后一次检查没有通过，没有付款。测试币授权可能仍然保留。"),
@@ -98,6 +105,7 @@ PHRASES = (
     ("different request", "other_request", "这份报价已用于另一个问题，请重新获取报价。"),
     ("price", "bad_price", "卖家的报价没有通过价格核对，没有付款。"),
     ("WrongState", "state_changed", "订单状态已变化，请刷新后再看。"),
+    ("NotLess", "same_count", "双方计数相同，不需要按本机计数结算。"),
     ("TooLate", "too_late", "已超过期限，不能再这样操作。"), ("TooEarly", "too_early", "还没到允许操作的时间。"),
     ("InsufficientBalance", "insufficient_balance", "测试币余额不足。"),
     ("insufficient funds", "no_gas", "测试 ETH 不足，无法支付手续费。请先用 dev faucet 领取。"),

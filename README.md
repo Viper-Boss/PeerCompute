@@ -68,6 +68,8 @@ The commands work like the first trade: a temporary test chain, disposable accou
 | **In the browser.** A trading hall for buyers, a console for sellers and an account of the maintenance fee, in Chinese and on this computer only. | [Trading hall](docs/hall.zh-CN.md)<br>`uv run python scripts/hall_demo.py` |
 | **Reasons.** Why an offer was chosen or left out, how to change sellers after an order ended, and where a score comes from and how it is corrected. | [Choosing and changing](docs/picking.zh-CN.md) · [scores](docs/review.zh-CN.md) |
 | **Spot checks and appeals.** Simulated checks with their error rates, which prove no model, and appeals that move no money. | [Spot checks](docs/sampling.zh-CN.md) · [disputes](docs/disputes.zh-CN.md)<br>`uv run python scripts/dispute_nodes.py` |
+| **Capacity across machines.** Two simulated network segments that never sell a place twice, also while cut apart. | [Discovery and capacity](docs/discovery.zh-CN.md)<br>`uv run python scripts/segments_demo.py` |
+| **Streaming, paid by use.** Answers read while they are written, paid up to an agreed limit, and one local API for programs. A trial. | [Streaming](docs/streaming.zh-CN.md)<br>`uv run python scripts/streaming_nodes.py` |
 
 **A listing is only a claim.** The experimental score uses seller history, and one seller can operate several addresses. **Market prices can be manipulated** by invented accounts that trade among themselves, so set a floor, a cap and a spending limit.
 

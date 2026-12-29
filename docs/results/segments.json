@@ -1,0 +1,57 @@
+{
+  "scope": "one program, simulated machines and network, no money",
+  "machines": 5,
+  "steps": [
+    {
+      "step": "concurrent requests for the same seats",
+      "passed": true,
+      "rounds": 20,
+      "callers": 12,
+      "seats": 3,
+      "most_sold_at_once": 3,
+      "refused": 180
+    },
+    {
+      "step": "both segments hear of it",
+      "passed": true,
+      "age_s": 0,
+      "free": 3
+    },
+    {
+      "step": "cut apart: only the side with the majority sells",
+      "passed": true,
+      "left": 1,
+      "right": null,
+      "right_confirmed": false
+    },
+    {
+      "step": "without news the number counts as old",
+      "passed": true,
+      "age_s": 20
+    },
+    {
+      "step": "no majority anywhere: nothing is sold",
+      "passed": true
+    },
+    {
+      "step": "together again: seats sold meanwhile are not sold twice",
+      "passed": true,
+      "still_kept": 2,
+      "sold_after": 1
+    },
+    {
+      "step": "the newer number wins on both sides",
+      "passed": true,
+      "free": 1
+    },
+    {
+      "step": "a recorded listing is refused",
+      "passed": true,
+      "answers": [
+        "older than known",
+        "expired"
+      ]
+    }
+  ],
+  "passed": true
+}

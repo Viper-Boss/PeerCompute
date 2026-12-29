@@ -8,12 +8,13 @@ import time
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import nodes
 from .backends import Backend, BackendError
 from .chain import UNREACHABLE, Chain, ChainError, Order
 from .config import ProviderConfig
+from .fleet import Gateway, NoMajority, SeatProof
 from .load_report import LoadReport
 from .negotiation import Desk
 from .performance import Performance
@@ -25,6 +26,7 @@ from .protocol import (
     PROTOCOL,
     Address,
     Delivery,
+    MeteredOffer,
     Offer,
     PricedOffer,
     PriceTag,
@@ -36,8 +38,12 @@ from .protocol import (
     SignedBid,
     SignedFetch,
     SignedInference,
+    SignedQuoteRequest,
+    SignedRead,
     SignedReservation,
     SignedSlotRequest,
+    SignedStop,
+    SignedStream,
     digest,
     new_salt,
     require_signer,
@@ -45,6 +51,7 @@ from .protocol import (
     sign,
 )
 from .store import FINISHED, Store
+from .streaming import Streams
 from .tape import Tape, View, service_of
 
 log = logging.getLogger("peercompute.provider")
@@ -76,7 +83,12 @@ def _why(error: Exception) -> str:
 
 
 class ProviderService:
-    def __init__(self, config: ProviderConfig, chain: Chain, backend: Backend, store: Store):
+    def __init__(self, config: ProviderConfig, chain: Chain, backend: Backend, store: Store,
+                 fleet: Gateway | None = None):
+        if config.fleet and fleet is None:
+            store.close()
+            raise ChainError("[fleet] is set, but no machines were given; nothing can be sold safely")
+        self.fleet = fleet  # the seats that this computer shares with other machines
         self.config, self.chain, self.backend, self.store = config, chain, backend, store
         self.address = chain.account.address
         self.escrow = chain.deployment.escrow
@@ -105,7 +117,21 @@ class ProviderService:
         self._asked: dict[str, float] = {}
         self._inference: dict[str, float] = {}
         self._times: dict[str, dict] = {}
+        self.streams = self._streams()
         self._payments_seen = -1  # last block whose payments are in the journal; starts over with each run
+
+    def _streams(self) -> Streams | None:
+        """Orders paid by use: if they are offered, or if earlier ones are not finished."""
+        if not (Streams.prepare(self.store) or self.config.metered):
+            return None
+        try:
+            if (chain := self.chain.metered()) is None:
+                raise ChainError("[metered] needs a contract that the deployment file does not name;"
+                                 " `dev chain` of this version creates one")
+            return Streams(self, chain, self.config.metered)
+        except BaseException:
+            self.store.close()
+            raise
 
     def _require_own_contract(self) -> None:
         """This run could neither deliver nor settle orders of the other of the two contracts."""
@@ -154,6 +180,7 @@ class ProviderService:
         with self._reserving:
             for order_id in self.store.end_all_reservations(int(time.time())):
                 self._slots.cancel(order_id)
+                self._leave_seat(order_id)
 
     def open_for_guard(self) -> bool:
         """False if the owner has paused it, or if the end of the pause cannot be settled with the chain."""
@@ -203,6 +230,40 @@ class ProviderService:
             log.info("taking orders again, for payments after block %s", block)
             for order_id in refunds:
                 self._try_refund(order_id)
+
+    # -- seats shared with other machines -------------------------------------------------------------
+    def _take_seat(self, order_id: str, quote: Quote) -> None:
+        """For the whole life this order can have. Without a clear yes of most machines there is no seat."""
+        if self.fleet is None:
+            return
+        try:
+            seat = self.fleet.take(order_id, quote.expiresAt + quote.deliveryWindow)
+        except NoMajority:
+            raise self._unconfirmed() from None
+        if seat is None:
+            raise Refused(503, "busy", "all seats of the machines are taken", self.fleet.view()["free_within_s"])
+
+    def _leave_seat(self, order_id: str) -> None:
+        if self.fleet is not None:
+            self.fleet.give_back(order_id)
+
+    @staticmethod
+    def _unconfirmed() -> Refused:
+        return Refused(503, "unconfirmed", "cannot confirm with the other machines that a seat is free", 5)
+
+    def _tidy_seats(self) -> None:
+        if self.fleet is not None:
+            with self._reserving:  # so that no reservation is between its seat and its record
+                needed = self.store.needing_seats(int(time.time()))
+                self.fleet.keep_only(needed | (self.streams.needing_seats() if self.streams else set()))
+
+    def seat(self, sent: SignedFetch) -> SeatProof:
+        """The promises of the other machines, for the buyer of the order."""
+        self._require_fetch(sent)
+        proof = self.fleet and self.fleet.proof(sent.fetch.orderId)
+        if not proof:
+            raise Refused(404, "no_seat", "no seat is kept for this order")
+        return proof
 
     # -- quoting ------------------------------------------------------------------------------------
     def _load(self, accepting: bool) -> dict:
@@ -255,6 +316,13 @@ class ProviderService:
             self.chain.fee_bps or self.config.server.publish_load) else None
         if self.config.server.publish_load:
             extra["load"] = self._load(self._mode == "open" and free)
+        can_start = self._mode == "open" and self._slots.can_start()
+        if self.fleet is not None:
+            extra["fleet"] = seats = self.fleet.view()
+            if can_start:
+                can_start = bool(seats["free"]) if seats["confirmed"] else None  # None: nobody can say
+        if self.streams and (metered := self.streams.announce()):
+            extra["metered"] = metered
         return {
             **extra,
             "protocol": PROTOCOL,
@@ -273,7 +341,7 @@ class ProviderService:
             **({"node": self.binding.model_dump()} if self.binding else {}),
             # Space for another quote is different from a slot to run it.
             **({"has_free_place": free,
-                "can_start": self._mode == "open" and self._slots.can_start()}
+                "can_start": can_start}
                if self.chain.fee_bps else {}),
         }
 
@@ -302,6 +370,8 @@ class ProviderService:
             raise Refused(503, "busy", "provider is just resuming; retry")
         if buyer == self.address:
             raise Refused(400, "bad_buyer", "buyer and seller must differ")
+        if self.fleet is not None and not self.fleet.ready():
+            raise self._unconfirmed()
         cfg, full = self.config.offer, Refused(503, "busy", "too many open orders; try again later")
         if self.store.open_count() >= cfg.max_open_orders:  # spares the signature; `add_quote` decides
             raise full
@@ -380,9 +450,11 @@ class ProviderService:
             if not self._slots.reserve(order_id, until):
                 raise self._busy("no free slot; nothing was reserved")
             try:
+                self._take_seat(order_id, quote)
                 self.store.add_reservation(order_id, quote.buyer, now, until, signed.model_dump_json())
             except BaseException:
                 self._slots.cancel(order_id)
+                self._leave_seat(order_id)
                 raise
         log.info("reserved order=%s for %s s", order_id, until - now)
         return signed
@@ -394,6 +466,9 @@ class ProviderService:
                 self.store.add_reservation(order_id, buyer, now, now, None)
             self.store.end_reservation(order_id, now)
             self._slots.cancel(order_id)
+            row = self.store.get(order_id)
+            if row["state"] == "quoted" and row["deliver_by"] is None:  # a paid order keeps its seat
+                self._leave_seat(order_id)
 
     def _limit_unpaid(self, buyer: str, now: int) -> None:
         """One unpaid reservation at a time for each buyer, and few that come to nothing."""
@@ -439,6 +514,8 @@ class ProviderService:
                 },
             },
             **({"idle": self.guard.view()} if self.guard else {}),
+            **({"fleet": self.fleet.view()} if self.fleet else {}),
+            **({"metered": self.streams.status()} if self.streams else {}),
             "resumed_after_block": self.store.setting("resumed_after_block"),
             "seller": self.address,
             "balance": str(self.chain.balance(self.address)),
@@ -474,8 +551,16 @@ class ProviderService:
         if ticket is None:
             raise self._busy("all slots are in use; retry before the delivery deadline")
         try:
+            try:
+                with self._reserving:
+                    self._take_seat(order_id, offer.quote)  # the one from the reservation, if it is still there
+            except Refused as error:  # paid already: the buyer may try again until the deadline, then it is refunded
+                raise Refused(503, "busy", error.message, error.retry_after) from None
             if self.store.start(order_id, request_digest):
-                delivery = self._run(order_id, offer, sent, request_digest, ticket)
+                try:
+                    delivery = self._run(order_id, offer, sent, request_digest, ticket)
+                finally:
+                    self._leave_seat(order_id)
                 self._answered(order_id, waited, time.monotonic() - asked)
                 return delivery
         finally:
@@ -617,6 +702,8 @@ class ProviderService:
         # Only refund what is still in the state we decided on; another request may have started it.
         if self.store.move(order_id, state, "failed"):
             self._slots.cancel(order_id)
+            if state == "quoted":  # under a run, `infer` gives it back once the machine is free
+                self._leave_seat(order_id)
             self._try_refund(order_id)
 
     def _try_refund(self, order_id: str) -> None:
@@ -676,6 +763,9 @@ class ProviderService:
                         self.store.close_order(order_id, self._erase_after(row, order))
             except Exception as error:  # whatever it is, the other orders must not wait for this one
                 log.warning("sweep will retry order=%s error=%s", order_id, _why(error))
+        if self.streams:
+            self.streams.sweep(now)
+        self._tidy_seats()
         self.store.erase_outputs(now, self.config.offer.result_ttl)
         self.store.forget_reservations(int(time.time()) - 86400)
 
@@ -841,6 +931,33 @@ def public_app(service: ProviderService) -> FastAPI:
     def timing(sent: SignedFetch) -> dict:
         return service.timing(sent)
 
+    if (streams := service.streams) is not None:
+        @app.post("/v0/metered/quotes", dependencies=[limit])
+        def metered_quote(sent: SignedQuoteRequest) -> MeteredOffer:
+            return streams.quote(sent)
+
+        @app.post("/v0/metered/start", dependencies=[limit])
+        def metered_start(sent: SignedStream) -> dict:
+            return streams.start(sent)
+
+        @app.post("/v0/metered/read", dependencies=[limit])
+        def metered_read(sent: SignedRead):
+            return StreamingResponse(streams.read(sent), media_type="application/x-ndjson")
+
+        @app.post("/v0/metered/stop", dependencies=[limit])
+        def metered_stop(sent: SignedStop) -> dict:
+            return streams.stop(sent)
+
+        if service.fleet is not None:
+            @app.post("/v0/metered/seat", dependencies=[limit])
+            def metered_seat(sent: SignedFetch) -> SeatProof:
+                return streams.seat(sent)
+
+    if service.fleet is not None:
+        @app.post("/v0/seat", dependencies=[limit])
+        def seat(sent: SignedFetch) -> SeatProof:
+            return service.seat(sent)
+
     return app
 
 
@@ -868,7 +985,7 @@ def admin_app(service: ProviderService, token: str, owner=None) -> FastAPI:
         return {"paused": service.paused}
 
     if owner is not None:
-        from .owner import Agreed, AppealWanted, IdleWanted, Listed, Named, PriceWanted
+        from .owner import Agreed, AppealWanted, Cut, IdleWanted, Listed, Named, PriceWanted
 
         guarded = {"dependencies": [Depends(authorize)]}
         app.add_api_route("/owner", owner.view, methods=["GET"], **guarded)
@@ -893,6 +1010,10 @@ def admin_app(service: ProviderService, token: str, owner=None) -> FastAPI:
         @app.post("/owner/idle/revoke", **guarded)
         def idle_revoke():
             return owner.revoke_idle()
+
+        @app.post("/owner/fleet", **guarded)
+        def fleet(wanted: Cut):
+            return owner.cut_fleet(wanted)
 
         @app.post("/owner/publish", **guarded)
         def publish(wanted: Listed):

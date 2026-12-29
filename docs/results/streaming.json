@@ -1,0 +1,311 @@
+{
+  "scope": "one computer, loopback only, test tokens, no real model; other networks were not tested",
+  "price": 250001,
+  "fee_percent": 1,
+  "passed": true,
+  "error": null,
+  "books": {
+    "same_for_everybody": true,
+    "add_up": true,
+    "orders": 6,
+    "fees_booked": 2841,
+    "fees_match_the_balance": true,
+    "nothing_left_locked": true
+  },
+  "scenarios": [
+    {
+      "name": "answer paid by use",
+      "passed": true,
+      "state": "Settled",
+      "maintenance_fee": 110,
+      "checks": {
+        "the whole answer": true,
+        "both sides counted the same": true,
+        "the limit is known": true,
+        "the first character and the speed were measured": true,
+        "the seller sees the same": true,
+        "paid by use": true,
+        "an order was made only if expected": true,
+        "final state": true,
+        "balance changes": true,
+        "nothing lost or made": true,
+        "inferences = 1": true,
+        "payments = 1": true,
+        "buyer_transactions = 3": true
+      },
+      "balance_changes": {
+        "alice": 10890,
+        "bob": 0,
+        "direct": 0,
+        "buyer": -11000,
+        "maintenance": 110,
+        "market contract": 0,
+        "contract without fee": 0,
+        "contract by use": 0,
+        "contract by use without fee": 0
+      },
+      "inferences": 1,
+      "payments": 1,
+      "buyer_transactions": 3,
+      "seconds": 12.3
+    },
+    {
+      "name": "same request again",
+      "passed": true,
+      "state": null,
+      "maintenance_fee": 0,
+      "checks": {
+        "the same key, the same order": true,
+        "deciding twice changes nothing": true,
+        "an order was made only if expected": true,
+        "balance changes": true,
+        "nothing lost or made": true,
+        "inferences = 0": true,
+        "payments = 0": true,
+        "buyer_transactions = 0": true
+      },
+      "balance_changes": {
+        "alice": 0,
+        "bob": 0,
+        "direct": 0,
+        "buyer": 0,
+        "maintenance": 0,
+        "market contract": 0,
+        "contract without fee": 0,
+        "contract by use": 0,
+        "contract by use without fee": 0
+      },
+      "inferences": 0,
+      "payments": 0,
+      "buyer_transactions": 0,
+      "seconds": 5.6
+    },
+    {
+      "name": "caller gone and program killed in the middle",
+      "passed": true,
+      "state": "Settled",
+      "maintenance_fee": 110,
+      "checks": {
+        "the first half came before the end": true,
+        "the rest without a gap": true,
+        "an order was made only if expected": true,
+        "final state": true,
+        "balance changes": true,
+        "nothing lost or made": true,
+        "inferences = 1": true,
+        "payments = 1": true,
+        "buyer_transactions = 2": true
+      },
+      "balance_changes": {
+        "alice": 10890,
+        "bob": 0,
+        "direct": 0,
+        "buyer": -11000,
+        "maintenance": 110,
+        "market contract": 0,
+        "contract without fee": 0,
+        "contract by use": 0,
+        "contract by use without fee": 0
+      },
+      "inferences": 1,
+      "payments": 1,
+      "buyer_transactions": 2,
+      "seconds": 25.1
+    },
+    {
+      "name": "seller killed in the middle",
+      "passed": true,
+      "state": "Refunded",
+      "maintenance_fee": 0,
+      "checks": {
+        "an order was made only if expected": true,
+        "final state": true,
+        "balance changes": true,
+        "nothing lost or made": true,
+        "inferences = 1": true,
+        "payments = 1": true,
+        "buyer_transactions = 2": true
+      },
+      "balance_changes": {
+        "alice": 0,
+        "bob": 0,
+        "direct": 0,
+        "buyer": 0,
+        "maintenance": 0,
+        "market contract": 0,
+        "contract without fee": 0,
+        "contract by use": 0,
+        "contract by use without fee": 0
+      },
+      "inferences": 1,
+      "payments": 1,
+      "buyer_transactions": 2,
+      "seconds": 16.3
+    },
+    {
+      "name": "stopped in the middle",
+      "passed": true,
+      "state": "Settled",
+      "maintenance_fee": 66,
+      "checks": {
+        "only what had been written": true,
+        "an order was made only if expected": true,
+        "final state": true,
+        "balance changes": true,
+        "nothing lost or made": true,
+        "inferences = 1": true,
+        "payments = 1": true,
+        "buyer_transactions = 3": true
+      },
+      "balance_changes": {
+        "alice": 6534,
+        "bob": 0,
+        "direct": 0,
+        "buyer": -6600,
+        "maintenance": 66,
+        "market contract": 0,
+        "contract without fee": 0,
+        "contract by use": 0,
+        "contract by use without fee": 0
+      },
+      "inferences": 1,
+      "payments": 1,
+      "buyer_transactions": 3,
+      "seconds": 14.9
+    },
+    {
+      "name": "rejected",
+      "passed": true,
+      "state": "Rejected",
+      "maintenance_fee": 55,
+      "checks": {
+        "half of what it cost": true,
+        "nothing more afterwards": true,
+        "an order was made only if expected": true,
+        "final state": true,
+        "balance changes": true,
+        "nothing lost or made": true,
+        "inferences = 1": true,
+        "payments = 1": true,
+        "buyer_transactions = 3": true
+      },
+      "balance_changes": {
+        "alice": 5445,
+        "bob": 0,
+        "direct": 0,
+        "buyer": -5500,
+        "maintenance": 55,
+        "market contract": 0,
+        "contract without fee": 0,
+        "contract by use": 0,
+        "contract by use without fee": 0
+      },
+      "inferences": 1,
+      "payments": 1,
+      "buyer_transactions": 3,
+      "seconds": 11.2
+    },
+    {
+      "name": "above a limit",
+      "passed": true,
+      "state": null,
+      "maintenance_fee": 0,
+      "checks": {
+        "above the limit of the request": true,
+        "above the limit of the start": true,
+        "an order was made only if expected": true,
+        "balance changes": true,
+        "nothing lost or made": true,
+        "inferences = 0": true,
+        "payments = 0": true,
+        "buyer_transactions = 0": true
+      },
+      "balance_changes": {
+        "alice": 0,
+        "bob": 0,
+        "direct": 0,
+        "buyer": 0,
+        "maintenance": 0,
+        "market contract": 0,
+        "contract without fee": 0,
+        "contract by use": 0,
+        "contract by use without fee": 0
+      },
+      "inferences": 0,
+      "payments": 0,
+      "buyer_transactions": 0,
+      "seconds": 5.5
+    },
+    {
+      "name": "two segments",
+      "passed": true,
+      "state": null,
+      "maintenance_fee": 0,
+      "checks": {
+        "the free seat is confirmed": true,
+        "cut off from the majority": true,
+        "no order without a sure seat": true,
+        "back together": true,
+        "an order was made only if expected": true,
+        "balance changes": true,
+        "nothing lost or made": true,
+        "inferences = 0": true,
+        "payments = 0": true,
+        "buyer_transactions = 0": true
+      },
+      "balance_changes": {
+        "alice": 0,
+        "bob": 0,
+        "direct": 0,
+        "buyer": 0,
+        "maintenance": 0,
+        "market contract": 0,
+        "contract without fee": 0,
+        "contract by use": 0,
+        "contract by use without fee": 0
+      },
+      "inferences": 0,
+      "payments": 0,
+      "buyer_transactions": 0,
+      "seconds": 5.5
+    },
+    {
+      "name": "fixed price next to it",
+      "passed": true,
+      "state": "Settled",
+      "maintenance_fee": 2500,
+      "checks": {
+        "one price, tokens as the seller says": true,
+        "an order was made only if expected": true,
+        "final state": true,
+        "balance changes": true,
+        "nothing lost or made": true,
+        "inferences = 1": true,
+        "payments = 1": true,
+        "buyer_transactions = 3": true
+      },
+      "balance_changes": {
+        "alice": 247501,
+        "bob": 0,
+        "direct": 0,
+        "buyer": -250001,
+        "maintenance": 2500,
+        "market contract": 0,
+        "contract without fee": 0,
+        "contract by use": 0,
+        "contract by use without fee": 0
+      },
+      "inferences": 1,
+      "payments": 1,
+      "buyer_transactions": 3,
+      "seconds": 12.7
+    }
+  ],
+  "logs_are_clean": true,
+  "listings_are_clean": true,
+  "cleanup": {
+    "programs_that_had_to_be_killed": 0,
+    "ports_still_open": 0,
+    "temporary_folder_removed": true
+  }
+}
