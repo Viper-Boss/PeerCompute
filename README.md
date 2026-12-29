@@ -6,6 +6,8 @@
 
 [English](#english) · [简体中文](#简体中文) · [License](LICENSE)
 
+**[交易所图解与开发计划](docs/exchange.zh-CN.md)** · [协议实操](docs/protocol.zh-CN.md) · [动态定价与闲时出售提案](docs/pricing.zh-CN.md) · [协议升级与回退](docs/upgrades.zh-CN.md)
+
 > **Project status / 项目状态:** V0.1 prototype — one complete buyer–provider trade on a **local test chain with worthless tokens**. Everything else below is a plan, not a released feature.
 > V0.1 原型：已能在**本地测试链**上用无价值的测试币跑通一笔完整交易。下文其余内容是设计目标和路线图，尚未上线真实资产交易。
 
