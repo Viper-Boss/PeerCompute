@@ -86,8 +86,13 @@ class StreamWanted(Body):
     prompt: str = Field(min_length=1)
     max_chars: int = Field(ge=1, lt=2**32)
     max_spend: Amount
+    stop_at: Amount | None = None
     step: int = Field(ge=0, lt=2**32)  # of the rule the page showed: 0 for the earlier one, without confirmations
     agreed: Yes
+
+
+class LowerWanted(Body):
+    stop_at: Amount
 
 
 class StreamAction(Body):
@@ -269,7 +274,8 @@ class Hall:
     def stream(self, wanted: StreamWanted) -> dict:
         """One question, paid by use, with the limits the page showed. The same key again finds the same order."""
         self.streams.begin(wanted.key, Wish(wanted.prompt, max_spend=int(wanted.max_spend), max_chars=wanted.max_chars,
-                                            listing=wanted.listing, billing="metered", step=wanted.step))
+                                            listing=wanted.listing, billing="metered", step=wanted.step,
+                                            stop_at=wanted.stop_at and int(wanted.stop_at)))
         return self.streams.progress(wanted.key)
 
     def check(self, seed: int) -> dict:
@@ -682,6 +688,10 @@ def hall_app(hall: Hall) -> FastAPI:
     @app.get("/api/streams/{order}/text")
     def words(order: OrderId):
         return hall.streams.text(order)
+
+    @app.post("/api/streams/{order}/budget")
+    def lower(order: OrderId, wanted: LowerWanted):
+        return hall.streams.lower(order, int(wanted.stop_at))
 
     @app.post("/api/streams/{order}/{action}")
     def decide(order: OrderId, action: Literal["stop", "fetch", "confirm", "dispute", "reject", "refund"], wanted: StreamAction):

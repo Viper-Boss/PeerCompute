@@ -31,11 +31,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import comparison, failover, negotiation, selection
 from . import market as trading
+from .budget import GAS
 from .buyer import BuyerError, BuyerService, ProviderRefused, stored_purchase
 from .chain import UNREACHABLE, ChainError, MarketChain
 from .compat import Incompatible
 from .local import LockedError, hold_lock
-from .metered import MeteredBuyer, StagedBuyer, Stream, Tariff
+from .metered import MeteredBuyer, StagedBuyer, Stream, Tariff, TooLow, whole
 from .protocol import FINISH, ProtocolError, digest, units
 from .tape import Tape
 from .webui import Problem, explain, label
@@ -63,10 +64,11 @@ class Wish:
     billing: Literal["auto", "metered", "fixed"] = "auto"
     # Characters of a step that were agreed to: 0 for the earlier rule, ANY_STEP, or None if the seller may choose the rule.
     step: int | None = None
+    stop_at: int | None = None  # stop the answer before it costs more; only where the buyer confirms in steps
 
     def digest(self) -> str:
         """Without the limit, so that a request may be repeated with another one. An order that exists keeps its own."""
-        said = [v for k, v in self.__dict__.items() if k not in ("max_spend", "named", "step")]
+        said = [v for k, v in self.__dict__.items() if k not in ("max_spend", "named", "step", "stop_at")]
         return hashlib.sha256(json.dumps(said, ensure_ascii=True).encode()).hexdigest()
 
 
@@ -163,6 +165,8 @@ class Requests:
 
     def begin(self, key: str, wish: Wish) -> Job:
         """The job of this key: the one that is running or done, one that is taken up again, or a new one."""
+        if not whole(wish.prompt):
+            raise Problem("bad_text", "问题里有不完整的字符，请检查后重新输入。没有付款。", 400)
         named, body = self._named(key), wish.digest()
         steps = "steps:" + body  # an earlier program must not take the key of such an order for unused
         with self._lock:
@@ -282,6 +286,8 @@ class Requests:
         if wish.max_tokens is not None:
             raise Problem("unit", "按量计费以字符为单位，请用 peercompute.max_output_chars 代替 max_tokens。没有付款。", 400)
         most_in = units(wish.prompt)
+        if wish.stop_at and not tariff.step:
+            raise Problem("no_steps", "这个卖家用旧规则，中途停止的花费没有保证，不能设“花到多少就停”。没有付款。", 409)
         if wish.step not in (None, tariff.step or 0) and not (wish.step == ANY_STEP and tariff.step):
             raise Problem("other_rule", "卖家的分段确认规则与你同意的不同。没有付款，请重新核对。", 409)
         most = wish.max_chars or affordable(tariff, most_in, wish.max_spend)
@@ -289,6 +295,8 @@ class Requests:
             raise Problem("too_long", "问题或回答长度超过卖家允许的上限。没有付款。", 400)
         if most < 1 or tariff.cost(most_in, most) > wish.max_spend:
             raise Problem("over_budget", "最高支出不够这次请求。没有付款。", 402)
+        if wish.stop_at and wish.stop_at < tariff.cost(most_in, min(tariff.step, most)):  # the signed quote is looked at again
+            raise Problem("budget_too_small", "“花到多少就停”低于问题加第一段的价格，无法保证不超支。没有付款。", 402)
         buyer = self.buyers["staged" if tariff.step else "metered"]
         offer = buyer.quote(entry.listing.url, entry.seller, most_in, most, wish.max_spend)
         if (offer.terms, offer.binding) != (entry.listing.terms, entry.listing.binding):
@@ -311,7 +319,7 @@ class Requests:
 
         try:
             return buyer.buy(entry.listing.url, offer, wish.prompt, wish.temperature_milli, wish.seed, key=job.key, listing=entry.ref,
-                                  seats=entry.listing.market if info.get("fleet") else None, before_payment=unchanged)
+                                  seats=entry.listing.market if info.get("fleet") else None, before_payment=unchanged, budget=wish.stop_at)
         finally:
             if buyer.record(job.order) is None:  # certainly unpaid: another seller may be asked
                 job.order = job.kind = None
@@ -384,7 +392,16 @@ class Requests:
                 found.append(self.view(order_id))
             except (BuyerError, ChainError, *UNREACHABLE) as error:
                 found.append({"order": order_id, "state": "unknown", "actions": [], "trouble": explain(error).message})
-        return {"offered": bool(self.buyers), "orders": found, "used": self.used() if self.buyers else None}
+        return {"offered": bool(self.buyers), "orders": found, "used": self.used() if self.buyers else None,
+                "gas": self._gas() if self.buyers else None}
+
+    def _gas(self) -> dict | None:
+        """Test ETH for one more order, estimated from the usual size of the transactions, and what there is. In wei."""
+        try:
+            eth = self.chain.w3.eth
+            return {"expected": str(sum(GAS.values()) * eth.gas_price), "balance": str(eth.get_balance(self.chain.account.address))}
+        except UNREACHABLE:
+            return None
 
     def resume(self, order_id: str) -> dict:
         """Read on after a restart of this program. Starts and pays nothing that was not started or paid."""
@@ -436,6 +453,25 @@ class Requests:
                 buyer.chain.close(action, order_id)
         return self.view(order_id) | {"already": False}
 
+    def lower(self, order_id: str, budget: int) -> dict:
+        """Another budget for an answer that is still arriving."""
+        buyer, stream = self._stream(order_id)
+        if buyer.name != "staged":
+            raise Problem("no_steps", "这一单用旧规则，不能中途改上限。你可以立即停止。", 409)
+        if "stop" not in buyer.view(stream)["actions"]:
+            raise Problem("not_now", "这一单已经写完或结束，不能再改上限。", 409)
+        try:
+            buyer.lower(stream, budget)
+        except TooLow as error:
+            raise Problem("too_low", f"已确认的部分加下一段最多要花 {plain(error.least)} mUSD，上限不能更低。你可以立即停止。", 409) from None
+        return self.view(order_id)
+
+
+def plain(units_of_coin: int) -> str:
+    """1700 -> 0.0017"""
+    whole, rest = divmod(units_of_coin, 1_000_000)
+    return f"{whole}.{rest:06}".rstrip("0").rstrip(".")
+
 
 def affordable(tariff: Tariff, input_units: int, spend: int) -> int:
     """The longest answer that costs no more than this, question included."""
@@ -463,6 +499,7 @@ class Ours(BaseModel):
     max_output_chars: int | None = Field(None, ge=1)
     listing: str | None = Field(None, max_length=200)
     billing: Literal["auto", "metered", "fixed"] = "auto"
+    stop_at: int | None = Field(None, ge=1, description="stop the answer before it costs more base units than this")
     steps_only: bool = Field(False, description="paid by use only if it is confirmed in steps, never by the earlier rule")
 
 
@@ -519,7 +556,7 @@ def api_app(requests: Requests, key: str, port: int, most: int) -> FastAPI:
         if by_use and job.stream:
             view = requests.view(job.order)
             said |= {k: view[k] for k in ("state", "counted", "reported", "count_differs", "cost", "cap", "fee", "first_ms", "chars_per_s",
-                                          "reconnects", "finish", "simulated", "rule", "step", "confirmed", "at_risk") if k in view}
+                                          "reconnects", "finish", "simulated", "rule", "step", "confirmed", "at_risk", "budget", "if_ended_now", "gas") if k in view}
         return said
 
     def finish(job: Job) -> str:
@@ -534,7 +571,8 @@ def api_app(requests: Requests, key: str, port: int, most: int) -> FastAPI:
         if (ours.max_spend or most) > most:
             raise Problem("over_budget", "超过启动时设定的单次上限。没有付款。", 402)
         wish = Wish(wanted.prompt(), wanted.model, ours.max_spend or most, ours.max_spend is not None, ours.max_output_chars, wanted.max_tokens,
-                    round(wanted.temperature * 1000), wanted.seed, ours.listing, ours.billing, ANY_STEP if ours.steps_only else None)
+                    round(wanted.temperature * 1000), wanted.seed, ours.listing, ours.billing, ANY_STEP if ours.steps_only else None,
+                    ours.stop_at)
         if not wish.prompt:
             raise Problem("invalid", "问题是空的。", 400)
         job = await asyncio.to_thread(requests.begin, idempotency_key, wish)

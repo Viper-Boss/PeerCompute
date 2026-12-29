@@ -71,6 +71,7 @@ The commands work like the first trade: a temporary test chain, disposable accou
 | **Capacity across machines.** Two simulated network segments that never sell a place twice, also while cut apart. | [Discovery and capacity](docs/discovery.zh-CN.md)<br>`uv run python scripts/segments_demo.py` |
 | **Listings passed on** between two simulated segments inside the hall, with source, age and unknowns marked. | [Relayed listings](docs/relay.zh-CN.md) |
 | **Streaming, paid by use.** Answers read while they are written, paid up to an agreed limit, and one local API for programs. A trial. | [Streaming](docs/streaming.zh-CN.md) · [confirmed in steps, disputes](docs/metered-disputes.zh-CN.md)<br>`uv run python scripts/streaming_nodes.py` |
+| **Spending limit for answers paid by use.** They stop before they cost more, whatever the seller does. | [Buyer's budget](docs/budget.zh-CN.md) |
 | **Upgrade and go back** with open orders, tried with the real programs of two earlier versions. | [Upgrades](docs/upgrade-lab.zh-CN.md)<br>`uv run python scripts/upgrade_nodes.py` |
 | **Open format.** A small separate client, and two markets that never mix. We wrote the client ourselves. No third-party implementation exists yet. | [Interoperability](docs/interop.zh-CN.md)<br>`uv run python scripts/interop_nodes.py` |
 

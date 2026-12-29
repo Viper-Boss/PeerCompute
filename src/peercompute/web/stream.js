@@ -1,12 +1,12 @@
 "use strict";
 // Answers that are read while they are written, and paid by use. Both sides count characters.
-let streamTimer = null, streamSeller = null, streamKey = null, watching = null, openTexts = new Set();
+let streamTimer = null, streamSeller = null, streamKey = null, watching = null, gasNow = null, openTexts = new Set();
 const FINISHED = {complete: "已写完", limit: "达到长度上限", stopped: "由你停止", unconfirmed: "等不到确认，提前结束"};
 const unitPrice = m => "每千字符 输入 " + money(m.input_price) + "，输出 " + money(m.output_price) + " mUSD";
 const highest = (m, asked, most) => (BigInt(m.input_price) * BigInt(asked) + BigInt(m.output_price) * BigInt(most)) / 1000n;
 const letters = text => Array.from(text).length;  // as the contract counts: characters, not halves of them
-const COUNTED = "以字符计数，标点、空格和换行都算。最高支出先锁进合约，只按实际用量付款，其余退回。";
-const ruleOf = m => COUNTED + (m.step ? "本机每收到一段就自动确认字数。已确认的部分必须付款，拒收也不退；没确认的最多 " + m.step + " 字符，有分歧时差额各担一半。确认只表示收到，不代表认可质量。" + m.patience + " 秒等不到确认，回答就此结束。"
+const COUNTED = "按字符计费，不是按 token：一个汉字、字母、标点、空格或换行各算一个字符，组合表情可能算几个。最高支出先锁进合约，只按实际用量付款，其余退回。";
+const ruleOf = m => COUNTED + (m.step ? "本机每收到一段就自动确认字数。已确认的部分必须付款，拒收也不退；没确认的最多 " + m.step + " 字符，有分歧时差额各担一半。确认只表示收到，不代表认可质量，也不是验收。" + m.patience + " 秒等不到确认，回答就此结束。"
   : "这个卖家用的是旧规则，不能分段确认：双方计数不同时，先付双方都认可的部分，差额各担一半。");
 const least = (a, b) => a < b ? a : b;
 // The most either side can lose by what the other one says, as the contract splits it.
@@ -16,7 +16,17 @@ function stakes(m, asked, cap) {
   return [["确认前争议，各方最多损失", usd((first + 1n) / 2n)], ["确认后争议，各方最多损失", usd((later + 1n) / 2n)], ["不按时提出异议，最多多付", usd(first)]];
 }
 
+// What an order that is still open has cost and can still cost, whatever the seller says.
+function purse(parent, v) {
+  const now = v.if_ended_now, open = Boolean(now);
+  pairs(parent, [["已锁定", usd(v.cap)], ["已确认收到，必须付", v.confirmed ? usd(v.confirmed.cost) : null],
+    ["下一段最多再花", open ? usd(now.next) : null], ["现在结束，最多花", open ? usd(now.most) : null, "big"], ["现在结束，至少退回", open ? usd(now.back_at_least) : null],
+    ["花到多少就停", v.budget ? usd(v.budget) : null], ["维护费", v.fee_percent === "0" ? "直连免收" : "从卖家收入中扣 " + v.fee_percent + "%，你不多付"],
+    ["Gas（另付）", ether(v.gas)]]);
+}
+
 async function loadStreams() {
+  gasNow = (await api("streams")).gas;
   const sellers = rows.some(r => r.metered) ? rows : (await api("pick", {fresh: false})).rows;
   showStreamForm(sellers.filter(r => r.metered));
   await loadStreamList();
@@ -35,31 +45,37 @@ function showStreamForm(sellers) {
   streamSeller = null;
   const most = el("input", "", null, el("label", "", "回答最多（字符）", grid));
   most.inputMode = "numeric"; most.value = "500"; most.id = "s-most";
+  const halt = el("input", "", null, el("label", "", "花到多少就停（mUSD，可不填）", grid));
+  halt.inputMode = "decimal"; halt.id = "s-halt"; halt.placeholder = "不填则到最高支出为止";
   const text = el("textarea", "", null, el("label", "", "你的问题（卖家能看到，请勿填写隐私内容）", box));
   text.id = "s-text"; text.value = kept;
   const sum = el("div", "", null, box), rule = el("p", "note", null, box), chosen = () => sellers.find(r => r.node === pick.value);
   const count = () => {
     const m = chosen().metered, n = /^[1-9]\d{0,8}$/.test(most.value.trim()) ? Number(most.value) : 0, asked = letters(text.value);
-    const bad = !n || n > m.max_output ? "回答长度须为 1 到 " + m.max_output + " 字符。" : !asked ? "请先写问题。" : asked > m.max_input ? "问题最多 " + m.max_input + " 字符。" : null;
-    return {m, n, asked, bad, cap: n ? highest(m, asked, n) : null};
+    const cap = n ? highest(m, asked, n) : null, wanted = halt.value.trim(), stop = wanted ? units(wanted) : null, early = stop != null && cap != null && BigInt(stop) < cap;
+    const least = m.step ? highest(m, asked, Math.min(m.step, n)) : null;
+    const bad = wanted && !stop ? "“花到多少就停”请填大于 0 的金额，最多 6 位小数。" : early && !m.step ? "这个卖家用旧规则，中途停止的花费没有保证，请不要填“花到多少就停”。"
+      : early && n && BigInt(stop) < least ? "“花到多少就停”不能低于问题加第一段的价格 " + usd(least) + "。" : !n || n > m.max_output ? "回答长度须为 1 到 " + m.max_output + " 字符。" : !asked ? "请先写问题。" : asked > m.max_input ? "问题最多 " + m.max_input + " 字符。" : null;
+    return {m, n, asked, bad, cap, stop: early ? stop : null};
   };
   const show = () => {
     const c = count();
     sum.replaceChildren();
-    pairs(sum, [["单价", unitPrice(c.m)], ["问题", c.asked + " 字符"], ["最高支出", c.cap == null ? "—" : usd(c.cap), "big"], ...(c.cap == null || !c.asked ? [] : stakes(c.m, c.asked, c.cap) || [])]);
+    pairs(sum, [["单价", unitPrice(c.m)], ["问题", c.asked + " 字符"], ["最高支出（会锁定）", c.cap == null ? "—" : usd(c.cap), "big"], ["花到多少就停", c.stop && usd(c.stop)], ...(c.cap == null || !c.asked ? [] : stakes(c.m, c.asked, c.cap) || [])]);
     rule.textContent = ruleOf(c.m);
   };
-  for (const node of [pick, most, text]) node.addEventListener("input", () => { streamKey = null; show(); });
+  for (const node of [pick, most, halt, text]) node.addEventListener("input", () => { streamKey = null; show(); });
   show();
   button(box, "核对并开始", "do", async () => {
     const c = count(), r = chosen();
     if (c.bad) throw new Error(c.bad);
     if (c.cap < 1n) throw new Error("金额太小，无法下单。");
     if (!await ask({title: "锁定最高支出并开始", yes: "付款并开始", agree: "我同意这个计量单位、最高支出和争议规则。", warn: ruleOf(c.m) + "验收期内不操作，视为接受卖家的计数。",
-      lines: [["卖家", r.name + " · " + brief(r.seller)], ["单价", unitPrice(c.m)], ["问题", c.asked + " 字符"], ["回答最多", c.n + " 字符"], ["最高支出", usd(c.cap)], ...(stakes(c.m, c.asked, c.cap) || []), ["维护费", "从卖家收入中扣 1%，你不多付"]]})) return;
+      lines: [["卖家", r.name + " · " + brief(r.seller)], ["单价", unitPrice(c.m)], ["问题", c.asked + " 字符"], ["回答最多", c.n + " 字符"], ["锁定金额，也是最高支出", usd(c.cap)], ["花到多少就停", c.stop && usd(c.stop)], ...(stakes(c.m, c.asked, c.cap) || []), ["没用到的部分", "结算时退回"], ["维护费", "从卖家收入中扣 1%，你不多付"],
+        ["Gas（另付，估计）", gasNow && "最多约 " + ether(gasNow.expected) + "，现有 " + ether(gasNow.balance)]]})) return;
     streamKey ||= crypto.randomUUID();  // kept until it worked: a second try finds the same order
     const key = streamKey;
-    await api("streams", {key, listing: r.node, prompt: text.value, max_chars: c.n, max_spend: String(c.cap), step: c.m.step || 0, agreed: true});
+    await api("streams", {key, listing: r.node, prompt: text.value, max_chars: c.n, max_spend: String(c.cap), step: c.m.step || 0, ...(c.stop ? {stop_at: c.stop} : {}), agreed: true});
     streamKey = null; watching = key;
     $("toast").hidden = true;
     $("s-live").replaceChildren();
@@ -70,7 +86,7 @@ function meters(parent, v) {
   const tiles = el("div", "tiles", null, parent);
   for (const [name, value, hint] of [
     ["首字延迟", quick(v.first_ms), "从开始读取到第一个字"],
-    ["速度", v.chars_per_s ?? "—", "字符/秒，本机实测"],
+    ["速度", v.chars_per_s ?? "—", "字符/秒，" + (v.simulated ? "模拟后端" : "本机实测")],
     ["已用额度", money(v.cost), "mUSD，最高 " + money(v.cap)],
     ["回答长度", v.counted.output, "字符，上限 " + v.max_output]]) {
     const t = el("div", "panel tile", null, tiles);
@@ -84,16 +100,25 @@ async function watch(key) {
   if (!root.childElementCount) {  // the button stays the same one, so that it can be clicked while words arrive
     const panel = el("div", "panel stack", null, root);
     el("div", "stack", null, panel);
+    const limit = el("div", "row", null, panel), amount = el("input", "", null, el("label", "", "改为花到多少就停（mUSD）", limit));
+    limit.hidden = true; amount.inputMode = "decimal"; amount.id = "s-lower";
+    button(limit, "改上限", "plain", async () => {
+      const wanted = units(amount.value);
+      if (!wanted) throw new Error("请填大于 0 的金额，最多 6 位小数。");
+      root.view = await api("streams/" + root.view.order + "/budget", {stop_at: wanted});
+      toast("已改为花到 " + usd(root.view.budget) + " 就停。");
+    });
     button(panel, "停止，只付已写出的部分", "danger", async () => { if (root.view) await decide(root.view, "stop"); }).hidden = true;
   }
-  const [box, halt] = root.firstElementChild.children;
+  const [box, limit, halt] = root.firstElementChild.children;
   root.view = said.view;
   halt.hidden = said.over || !said.view || !said.view.actions.includes("stop");
+  limit.hidden = halt.hidden || !said.view.if_ended_now;
   box.replaceChildren();
   const top = el("div", "row spread", null, box);
   el("h2", "", "这次回答", top);
   top.append(pill(said.trouble ? "没有完成" : said.over ? "已收完" : said.order ? "正在接收" : "正在付款", said.trouble ? "red" : said.over ? "green" : "amber"));
-  if (said.view) meters(box, said.view);
+  if (said.view) { meters(box, said.view); purse(box, said.view); }
   if (said.text) el("pre", "", said.text, box);
   if (said.trouble) note(box, said.trouble, "amber");
   if (said.over) { watching = null; await Promise.all([loadStreamList(), loadState()]); return; }
@@ -131,9 +156,10 @@ async function loadStreamList() {
     top.append(pill(...(v.writing ? ["正在接收", "amber"] : DONE[v.state] || DONE.unknown)));
     if (!v.counted) { note(card, v.trouble, "red"); continue; }
     meters(card, v);
+    if (v.if_ended_now) purse(card, v);
     const both = c => c ? "输入 " + c.input + " + 输出 " + c.output + " 字符，" + usd(c.cost) : "还没有";
     pairs(card, [["本机计数", both(v.counted)], ["卖家计数", both(v.reported)], ["已确认收到", v.confirmed ? both(v.confirmed) : "旧规则，不分段确认"], ["争议时最多损失", v.at_risk && v.actions.length ? usd(v.at_risk[v.confirmed.output ? "after_a_confirmation" : "before_first_confirmation"].seller) : null], ["结束原因", FINISHED[v.finish]], ["断线重连", v.reconnects ? v.reconnects + " 次" : null],
-      ["验收期还剩", v.state === "Delivered" ? span(v.review_in) : null], ["退给你", v.actions.length ? null : usd(v.back)], ["其中维护费", v.actions.length ? null : usd(v.fee)]]);
+      ["验收期还剩", v.state === "Delivered" ? span(v.review_in) : null], ["退给你", v.actions.length ? null : usd(v.back)], ["其中维护费", v.actions.length ? null : usd(v.fee)], ["Gas（另付）", v.if_ended_now ? null : ether(v.gas)]]);
     if (v.count_differs) note(card, "双方计数不同。你可以按本机计数结算，差额各担一半。", "amber");
     if (v.answer === "bad") note(card, "收到的内容没有通过校验，请谨慎使用。", "red");
     if (v.trouble) note(card, v.trouble, "amber");

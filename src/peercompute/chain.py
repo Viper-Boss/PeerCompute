@@ -305,6 +305,19 @@ class Chain:
         """Orders of this seller paid in or before `block`, all judged by the same moment."""
         return set(self.payments(0, block))
 
+    def require_gas(self, gas: int) -> None:
+        """So that nobody locks money and then cannot pay for the decision about it."""
+        if self.w3.eth.get_balance(self.account.address) < gas * self.w3.eth.gas_price:
+            raise ChainError("insufficient funds for gas")
+
+    def gas_for(self, order_id: str, *sent: str | None) -> int:
+        """Wei that this account's own transactions about an order have cost: the one that paid it, and the one that closed it."""
+        found = {s for s in sent if s}
+        for event in (self.escrow.events.Funded, self.escrow.events.Closed):
+            found |= {"0x" + bytes(e["transactionHash"]).hex() for e in event.get_logs(argument_filters={"orderId": order_id}, from_block=0)}
+        used = [self.w3.eth.get_transaction_receipt(tx) for tx in found]
+        return sum(r["gasUsed"] * r["effectiveGasPrice"] for r in used if r["from"] == self.account.address)
+
     def find_fund_tx(self, order_id: str) -> str | None:
         """The payment of an order, in case this buyer stopped before writing it down."""
         logs = self.escrow.events.Funded.get_logs(argument_filters={"orderId": order_id}, from_block=0)
