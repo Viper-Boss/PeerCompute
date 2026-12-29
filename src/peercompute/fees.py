@@ -117,12 +117,15 @@ class FeeIndex:
         """What `look` finds at the newest block, with nothing happening in between."""
         incomplete = 0
         for _ in range(10):
+            head = None
             try:
                 head = self._sync()
                 found = look(head)
                 if self.chain.height() == head and self._hash(head) == self._marks[-1][1]:
                     return found
-            except Incomplete:  # perhaps only because the chain moved on in between
+            except Incomplete:  # perhaps only because the chain moved on in between, which is then no fault of the node
+                if head is not None and self.chain.height() != head:
+                    continue
                 if (incomplete := incomplete + 1) == 3:
                     raise
             except (ChainError, Web3Exception):

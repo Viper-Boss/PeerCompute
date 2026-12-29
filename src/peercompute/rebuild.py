@@ -30,7 +30,7 @@ from .protocol import CHAIN_ID, STATES
 SPAN = 1000  # blocks that are asked for at once
 WEEK, MONDAY = 604_800, 345_600  # the first Monday after 1970-01-01
 MIN_ORDERS, MIN_BUYERS, MIN_SELLERS = 20, 10, 5  # below that a week is withheld
-MIN_COUNT, MIN_PARTIES = 5, 3  # below that a single number is
+MIN_COUNT, MIN_PARTIES = 5, 3  # below that a single number is. Counts are rounded down to a multiple of the first
 DIGITS = 2  # amounts are rounded to so many leading digits
 FEE_KINDS = ("Funded", "Delivered", "Closed", "FeePaid", "Transfer")
 AFTER = {"Funded": (None,), "Delivered": ("Funded",), "Settled": ("Delivered",), "Rejected": ("Delivered",), "Refunded": ("Funded",)}
@@ -39,7 +39,8 @@ VISIBLE = {
     "amounts": "price, refund, proceeds and fee of every order, and all balances and transfers",
     "times": "of payment, delivery and end",
     "use": "characters of question and answer of orders paid by use, and how many were confirmed",
-    "services": "listings with model, price and local address; which terms and node an order was for",
+    "services": "listings with model, price and network address (here only 127.0.0.1); which terms and node an order was for",
+    "nodes": "what a seller declares about its hardware, and that a node was certified, never by which person",
     "disputes": "that there was an appeal, answer, review or correction, by which address and when",
     "digests": "salted, so that a text cannot be guessed from them as long as the salt stays private",
 }
@@ -200,8 +201,14 @@ class Rebuild(FeeIndex):
             if order.state == "Rejected" and order.contract in self._judged:
                 self._compare_case(number, self._judged[order.contract], cases.get(number))
         token, sums = self.chain.token, dict.fromkeys(self._chains, 0)
+        paid = {(e.block_hash, e.tx, e.contract, e.args["amount"]) for e in self._events.values() if e.kind == "Funded"}
         for e in self._events.values():
             if e.kind == "Transfer":
+                into = e.args["to"]
+                if into in sums and (e.block_hash, e.tx, into, e.args["value"]) not in paid and e.key not in self._agreed:
+                    if self.chain.w3.eth.get_transaction(e.tx)["to"] == into:  # otherwise somebody just sent tokens there
+                        raise Incomplete(f"there is a payment to the contract {into} without an order")
+                    self._agreed.add(e.key)
                 for role, sign in (("to", 1), ("from", -1)):
                     if e.args[role] in sums:
                         sums[e.args[role]] += sign * e.args["value"]
@@ -211,7 +218,7 @@ class Rebuild(FeeIndex):
 
     def _compare_case(self, number: str, register, case: disputes.Case | None) -> None:
         entries = case.entries if case else []
-        done = (number, tuple((e.block, e.index, e.digest) for e in entries))
+        done = (number, case and case.review_by, tuple((e.block, e.at, e.index, e.digest) for e in entries))
         if done in self._agreed:
             return
         kinds, positions = {e.kind for e in entries}, {}
@@ -307,7 +314,8 @@ def weeks(orders: dict[str, Order], cases: dict[str, disputes.Case], now: int) -
     """Complete weeks from Monday, UTC, that never change afterwards: an entry counts in the week in which it was made.
 
     The market and direct orders apart, no total over weeks, and a withheld week is named, so that nobody can work out
-    a small group from the difference. Rounded, as somebody may know all but one of the orders."""
+    a small group from the difference. Rounded, the counts as well: "8 rejected, 7 appeals" would tell of one that had
+    none, and somebody may know all but one of the orders."""
     monday = lambda at: at - (at - MONDAY) % WEEK  # noqa: E731
     found = defaultdict(lambda: {"paid": [], "rejected": [], "refunded": [], "appeals": [], "corrected": []})
     side = lambda o: "direct" if "direct" in o.way else "market"  # noqa: E731
@@ -328,7 +336,7 @@ def weeks(orders: dict[str, Order], cases: dict[str, disputes.Case], now: int) -
             box = found.get((week, name))
             out.append({"week": week, "side": name, **(_figures(box) if box and _enough(box["paid"]) else {"withheld": True})})
     return {"from": "Monday 00:00 UTC", "rows": out, "needed": {"orders": MIN_ORDERS, "buyers": MIN_BUYERS, "sellers": MIN_SELLERS},
-            "amounts": f"rounded to {DIGITS} digits, in base units"}
+            "amounts": f"rounded to {DIGITS} digits, in base units", "counts": f"at least so many, in steps of {MIN_COUNT}"}
 
 
 def _enough(paid: list[Order]) -> bool:
@@ -347,9 +355,12 @@ def _enough(paid: list[Order]) -> bool:
 
 def _figures(box: dict[str, list[Order]]) -> dict:
     few = lambda n: min(len({getattr(o, r) for o in n}) for r in ("buyer", "seller")) < MIN_PARTIES or len(n) < MIN_COUNT  # noqa: E731
-    return {"withheld": False, "orders": len(box["paid"]), "volume": str(rounded(sum(o.gross for o in box["paid"]))),
-            "fees": str(rounded(sum(o.fee for o in box["paid"]))),
-            **{k: None if few(box[k]) else len(box[k]) for k in ("rejected", "refunded", "appeals", "corrected")}}
+    least = lambda n: len(n) // MIN_COUNT * MIN_COUNT  # noqa: E731
+    counts = {k: None if few(box[k]) else least(box[k]) for k in ("rejected", "refunded", "appeals", "corrected")}
+    if few([o for o in box["paid"] if o.state != "Rejected"]):  # if nearly all were rejected, that says it of everybody
+        counts["rejected"] = None
+    return {"withheld": False, "orders": least(box["paid"]), "volume": str(rounded(sum(o.gross for o in box["paid"]))),
+            "fees": str(rounded(sum(o.fee for o in box["paid"]))), **counts}
 
 
 def rounded(amount: int) -> int:

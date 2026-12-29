@@ -12,13 +12,12 @@ import json
 import random
 import socket
 import sys
-import tempfile
 from pathlib import Path
 
 from eth_account import Account
 from eth_utils import keccak
 
-from peercompute import devchain
+from peercompute import devchain, rebuild
 from peercompute.chain import Chain
 from peercompute.config import ProviderConfig
 from peercompute.disputes import Statement
@@ -237,6 +236,12 @@ def trials(street: Street) -> list[dict]:
     report("three times each, in any order", Rebuild(street.chain).result()["digest"] == fresh["digest"])
     del eth.get_logs
 
+    usual, same = rebuild.SPAN, 0
+    for rebuild.SPAN in (1, 7, 64):
+        same += Rebuild(street.chain).result()["digest"] == fresh["digest"]
+    rebuild.SPAN = usual
+    report("read in pieces of 1, 7 and 64 blocks", same == 3)
+
     again = 0
     for _ in range(4):
         mark = street.rpc("evm_snapshot")
@@ -273,12 +278,11 @@ def main() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    with tempfile.TemporaryDirectory():
-        process = devchain.start_anvil(port)
-        try:
-            found = trials(Street(f"http://127.0.0.1:{port}", seed=options.seed))
-        finally:
-            devchain.stop_anvil(process)
+    process = devchain.start_anvil(port)
+    try:
+        found = trials(Street(f"http://127.0.0.1:{port}", seed=options.seed))
+    finally:
+        devchain.stop_anvil(process)
     report = {"seed": options.seed, "chain": CHAIN_ID, "simulated": True, "passed": all(t["passed"] for t in found), "trials": found}
     text = json.dumps(report, indent=2, ensure_ascii=False)
     print(text)

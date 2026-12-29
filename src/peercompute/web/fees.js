@@ -6,11 +6,11 @@ function showWeeks(root, r) {
   el("h2", "", "每周汇总（可公开）", top);
   if (!r.complete) { note(box, "测试链节点给出的事件不完整或前后矛盾，不生成汇总。上面的数字也可能不全。", "red"); return; }
   top.append(pill("逐块核对完整", "green"));
-  const w = r.weeks, few = n => n == null ? "少于 5 或过于集中" : n;
-  el("p", "dim small", "只统计已结束的整周（UTC 周一起）。每周少于 " + w.needed.orders + " 单、" + w.needed.buyers + " 个买家或 " + w.needed.sellers + " 个卖家，或某一方占一半以上时不公布。金额只保留两位有效数字。", box);
+  const w = r.weeks, least = n => n == null ? "样本不足" : "≥ " + n;
+  el("p", "dim small", "只统计已结束的整周（UTC 周一起）。每周少于 " + w.needed.orders + " 单、" + w.needed.buyers + " 个买家或 " + w.needed.sellers + " 个卖家，或某一方占一半以上时不公布。单数按 5 向下取整，金额只保留两位有效数字。", box);
   if (w.rows.length) table(box, [{name: "周"}, {name: "方式"}, {name: "成交单数", right: true}, {name: "成交量 mUSD", right: true}, {name: "维护费 mUSD", right: true}, {name: "拒收", right: true}, {name: "退款", right: true}, {name: "申诉", right: true}, {name: "更正", right: true}],
     w.rows.slice(-16).reverse().map(x => [new Date(x.week * 1000).toISOString().slice(0, 10), x.side === "market" ? "市场" : "直连",
-      ...(x.withheld ? ["样本不足，不公布", "—", "—", "—", "—", "—", "—"] : [x.orders, money(x.volume), money(x.fees), few(x.rejected), few(x.refunded), few(x.appeals), few(x.corrected)])]));
+      ...(x.withheld ? ["样本不足，不公布", "—", "—", "—", "—", "—", "—"] : [least(x.orders), money(x.volume), money(x.fees), least(x.rejected), least(x.refunded), least(x.appeals), least(x.corrected)])]));
   else note(box, "还没有已结束的整周。");
   pairs(box, [["重建摘要", brief(r.digest)], ["补读的区块", r.blocks_read_again + " 个"]]);
   el("p", "dim small", "这里的门槛只管这张汇总。链上的地址、金额和时间本来就人人可查。", box);

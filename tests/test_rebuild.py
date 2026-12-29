@@ -110,6 +110,13 @@ def test_what_a_list_leaves_out_is_found_in_the_receipts(street, lost):
     assert index.result()["digest"] == expected["digest"]
 
 
+def test_a_gift_to_a_contract_is_no_lost_order(street):
+    street.trade()
+    street.send(street.buyers[0], street.chain.token.functions.transfer(street.deployment.market, 5))
+    found = Rebuild(street.chain).result()
+    assert len(found["orders"]) == 1 and found["blocks_read_again"] == 0
+
+
 def test_events_missed_while_away_are_caught_up(street):
     index = Rebuild(street.chain)
     index.result()
@@ -142,16 +149,12 @@ def test_two_alike_transfers_in_one_block(street):
     assert found["blocks_read_again"] == 1 and found["digest"] == expected["digest"]
 
 
-@pytest.mark.parametrize("lost, words", [("Closed", "knows more about order"), ("Delivered", "do not follow"), ("Funded", "do not follow"),
-                                         ("Answered", "register knows more"), ("Reviewed", "register knows more"),
+@pytest.mark.parametrize("lost, words", [("Closed", "knows more about order"), ("Delivered", "do not follow"), ("Funded", "without an order"),
+                                         ("Answered", "register knows more"), ("ReviewCorrected", "register knows more"),
                                          ("RejectionWithdrawn", "register knows more"), ("Transfer", "transfers from or to")])
 def test_the_contracts_are_asked_as_well(street, monkeypatch, lost, words):
     """Even if the events seem to fit their block."""
     street.one_of_each()
-    if lost == "Reviewed":
-        order = street.trade("reject")
-        street.say("seller", "appeal", order)
-        street.say("reviewer", "review", order, 2)
 
     def trusting(self, block, found):
         if self._from_receipts:
@@ -165,6 +168,30 @@ def test_the_contracts_are_asked_as_well(street, monkeypatch, lost, words):
     lose = is_([log for log in logs(street) if bytes(log["topics"][0]) in events and log["address"] in contracts][-1])
     with Forgetful(street, lose, also_receipts=True), pytest.raises(Incomplete, match=words):
         Rebuild(street.chain).result()
+
+
+@pytest.mark.parametrize("span", [1, 7])
+def test_read_in_pieces(street, monkeypatch, span):
+    street.one_of_each()
+    expected = Rebuild(street.chain).result()
+    monkeypatch.setattr(rebuild, "SPAN", span)
+    assert Rebuild(street.chain).result() == expected
+
+
+def test_a_chain_that_moves_on_is_not_taken_for_a_gap(street, monkeypatch):
+    """What the contracts say is newer than the events then. That is busy, not incomplete."""
+    street.trade()
+    index, compare, left = Rebuild(street.chain), Rebuild._compare, [4]
+
+    def late(self, orders, cases):
+        if left[0]:
+            left[0] -= 1
+            street.paid()
+        compare(self, orders, cases)
+
+    monkeypatch.setattr(Rebuild, "_compare", late)
+    found = index.result()
+    assert found["blocks_read_again"] == 0 and len(found["orders"]) == 5 and left == [0]
 
 
 def test_blocks_that_were_replaced(street):
@@ -234,10 +261,23 @@ def test_enough_orders_and_parties_are_needed():
     assert not figures([*good, order(0, gross=1_000_000)])[0]["withheld"]
 
 
+def test_no_small_group_shows_in_the_difference_of_two_numbers():
+    good, eight = [order(n) for n in range(20)], [order(n, state="Rejected") for n in range(8)]
+    orders = [*good, *eight]  # numbered as `figures` does
+    cases = {str(n): disputes.Case(str(n), 0, [disputes.Entry(kind, "0x", "0x", 0, 1, 1, orders[n].closed_at) for kind in kinds])
+             for n, kinds in ((n, ("appeal", "rejection-withdrawal")[:1 if n == 20 else 2]) for n in range(20, 27))}
+    row = figures(orders, cases)[0]
+    assert [row[k] for k in ("orders", "rejected", "appeals", "corrected")] == [25, 5, 5, 5], "really 28, 8, 7 and 6"
+    assert figures([*good, *(order(n, state="Rejected") for n in range(3))])[0]["orders"] == 20
+    nearly_all = [order(n, state="Rejected" if n else "Settled") for n in range(20)]
+    assert figures(nearly_all)[0]["rejected"] is None
+    assert figures([*good, order(20, gross=30_000)])[0] == figures(good)[0], "one order more is not to be seen"
+
+
 def test_market_and_direct_orders_are_never_added_up():
     rows = figures([order(n) for n in range(20)] + [order(n, way="direct staged") for n in range(19)])
     assert [(r["side"], r["withheld"]) for r in rows[:2]] == [("market", False), ("direct", True)]
-    assert set(weeks({}, {}, NOW)) == {"from", "rows", "needed", "amounts"}, "no total from which a withheld week could be worked out"
+    assert set(weeks({}, {}, NOW)) == {"from", "rows", "needed", "amounts", "counts"}, "no total from which a withheld week could be worked out"
 
 
 def test_an_unfinished_week_is_not_shown_and_a_finished_one_stays():
@@ -353,7 +393,7 @@ def test_page_of_the_fees(fair, monkeypatch):  # noqa: F811
     fair.alice.publish()
     fair.buyer.close("confirm", fair_order(fair))
     hall = Hall(fair.chain, fair.home, client=fair.router)
-    page = TestClient(webui.protect(hall_app(hall), 80, "the key")[0], base_url="http://127.0.0.1:80", headers={webui.KEY_HEADER: "the key"})
+    page = TestClient(webui.protect(hall_app(hall), 8811, "the key")[0], base_url="http://127.0.0.1:8811", headers={webui.KEY_HEADER: "the key"})
     answer = page.get("/api/fees")
     assert answer.status_code == 200, answer.text
     said = answer.json()
