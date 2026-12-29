@@ -418,6 +418,7 @@ def rollback(home: Path, chain: Chain, deployment: Path, format: int, out: Path)
             db = sqlite3.connect(home / DATABASE, isolation_level=None)
             try:
                 db.execute("PRAGMA user_version=0")
+                _safe_for_earlier(db, home / DATABASE)
             finally:
                 db.close()
         known.save(out, format)
@@ -425,6 +426,19 @@ def rollback(home: Path, chain: Chain, deployment: Path, format: int, out: Path)
             write_private(home / JOURNAL, json.dumps({**said, "step": "taken back", "at": int(time.time())}, indent=2))
         now = account(home, chain)
         return {"deployment": str(out), "now": now["sums"], **counts(now)}
+
+
+def _safe_for_earlier(db: sqlite3.Connection, path: Path) -> None:
+    """Earlier versions open the database as a text file first. Under Windows that cuts a last byte 0x1A off, and an order
+    would have another deadline or a damaged answer. So the file ends with unused pages instead."""
+    with path.open("rb") as file:
+        file.seek(-1, os.SEEK_END)
+        if file.read(1) != b"\x1a":
+            return
+    unused, size = (db.execute(f"PRAGMA {name}").fetchone()[0] for name in ("freelist_count", "page_size"))
+    db.execute("CREATE TABLE padding (zeros BLOB)")
+    db.execute("INSERT INTO padding VALUES (zeroblob(?))", ((unused + 2) * size,))  # more than fits into what is free
+    db.execute("DROP TABLE padding")
 
 
 def stuck(home: Path, chain: Chain, contracts: set[str]) -> list[str]:

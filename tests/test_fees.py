@@ -56,7 +56,7 @@ def ended(fair):
     offer = fair.buyer.request_offer(entry.listing.url, PRICE, entry.seller)
     fair.chain.approve(PRICE)
     fair.chain.fund_offer(offer)
-    fair.advance(61)
+    fair.advance(65)
     fair.buyer.close("refund", fair.alice.service.chain.payments(0, fair.chain.height()).popitem()[0])
     fair.open = bought(fair)
     return fair
