@@ -10,6 +10,7 @@ import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Literal
@@ -17,13 +18,13 @@ from typing import Annotated, Literal
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import adaptive, comparison, disputes, failover, negotiation, sampling, selection
+from . import adaptive, comparison, disputes, failover, negotiation, sampling, selection, wallet
 from . import review as reviewing
 from . import market as trading
 from .advice import advise
 from .api import Requests, Wish
 from .buyer import BuyerError, BuyerService, Purchase, SavedAnswer, UnusableRecord, stored_purchase
-from .chain import UNREACHABLE, ChainError, MarketChain
+from .chain import UNREACHABLE, ChainError, MarketChain, NotSigned
 from .fees import FeeIndex
 from .market import Entry
 from .performance import summary
@@ -116,6 +117,16 @@ class ActionWanted(Body):
     without_answer: bool = False
 
 
+class WalletAnswer(Body):
+    """What the person in front of the simulated wallet does. The wallet checks it, not the hall."""
+
+    id: str = Field(default="", max_length=64)
+    mark: str = Field(default="", max_length=64)
+    agreed: bool = False
+    account: int | None = Field(default=None, ge=0, le=1)
+    chain: int | None = Field(default=None, ge=1)
+
+
 @dataclass
 class Draft:
     """A signed quote that was not paid yet. Kept in memory: after a restart a new quote is asked for."""
@@ -152,6 +163,7 @@ class Hall:
                  relay: Relay | None = None):
         self.chain, self.home, self.client, self.trust, self.evidence = chain, home, client, trust, evidence
         self.address = chain.account.address
+        self.wallet = chain.account if isinstance(chain.account, wallet.WalletAccount) else None
         self.fees = FeeIndex(chain)
         self.jobs: dict[str, Job] = {}
         self._drafts: dict[str, Draft] = {}
@@ -424,7 +436,14 @@ class Hall:
             trading.recheck(service, draft.entry, draft.offer, draft.priced)
             self._confirmed(service, draft.entry)
 
+        lock = self.home / "orders" / ".lock"
         try:
+            try:
+                wallet.agree(service.chain, draft.offer, lock, draft.held_until - time.time())
+            except NotSigned:
+                with suppress(BuyerError, ChainError, *UNREACHABLE):
+                    service.release(draft.entry.listing.url, order_id)
+                raise
             purchase = service.fund(
                 draft.entry.listing.url, draft.offer, wanted.prompt, wanted.max_tokens, wanted.temperature_milli,
                 wanted.seed, reserve=True,
@@ -432,6 +451,7 @@ class Hall:
                 guard=lambda new: self._guard(draft, wanted.prompt, new),
                 instead_of=draft.instead_of and draft.instead_of.order)
         except BaseException as error:
+            wallet.take_back(service.chain, lock, order_id)
             draft.trouble = explain(error)
             # `fund` removes the record if it is certain that nothing was paid. Otherwise the order list has it.
             draft.paid_out = (self.home / "orders" / f"{order_id}.json").exists()
@@ -599,11 +619,27 @@ class Hall:
 
 def hall_app(hall: Hall) -> FastAPI:
     app = new_app({"/": "hall.html", "/static/ui.css": "ui.css", "/static/ui.js": "ui.js", "/static/hall.js": "hall.js",
-                   "/static/fees.js": "fees.js", "/static/checks.js": "checks.js", "/static/stream.js": "stream.js"})
+                   "/static/fees.js": "fees.js", "/static/checks.js": "checks.js", "/static/stream.js": "stream.js", "/static/wallet.js": "wallet.js"})
 
     @app.get("/api/state")
     def state():
         return hall.state()
+
+    @app.get("/api/wallet")
+    def wallet_():
+        return {"wallet": hall.wallet and hall.wallet.view()}
+
+    @app.post("/api/wallet/{what}")
+    def answer_wallet(what: Literal["decide", "switch", "again"], said: WalletAnswer):
+        if (held := hall.wallet) is None:
+            raise Problem("no_wallet", "这个大厅没有连接模拟钱包。")
+        if what == "decide":
+            held.decide(said.id, said.mark, said.agreed)
+        elif what == "again":
+            held.again(said.id)
+        else:
+            held.switch(said.account, said.chain)
+        return {"wallet": held.view()}
 
     @app.get("/api/market")
     def market():

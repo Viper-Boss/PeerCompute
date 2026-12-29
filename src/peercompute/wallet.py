@@ -3,16 +3,28 @@
 `build` writes every field of a transaction and asks the chain what it costs. `read` goes the other way: from the raw
 fields alone it says what a transaction does, and refuses whatever is not one of the few things this market needs. Who
 signs should show what `read` says, not what the builder claims.
+
+`WalletAccount` stands in for a key in a program that has none: it asks the simulated wallet, see simwallet.py.
 """
 
+import json
+import subprocess
+import sys
+import threading
+import time
+from contextlib import suppress
 from dataclasses import asdict, dataclass
+from pathlib import Path
+from types import SimpleNamespace
 
 from eth_utils import keccak, to_checksum_address
 from web3 import Web3
 from web3.exceptions import Web3Exception
 
 from . import usdc
-from .chain import UNREACHABLE, Chain, ChainError, Deployment, explain, load_artifact
+from .chain import UNREACHABLE, Chain, ChainError, Deployment, NotSigned, Undecided, explain, load_artifact
+from .local import LockedError, file_lock
+from .procs import spawn, stop
 from .protocol import (
     CHAIN_ID, FEE_BPS, PRICED_UNITS, UNIT, MeteredQuote, Quote, StagedQuote, digest, fee_on,
 )
@@ -27,9 +39,11 @@ CONTRACTS = {
     "staged_market": ("PeerComputeStaged", StagedQuote, FEE_BPS),
 }
 ENDS = ("confirm", "reject", "claim", "refund", "dispute")
+# Entries in the registers of appeals. They hold digests only and move no money.
+NOTES = ("appeal", "answer", "review", "correctReview", "withdrawAppeal", "withdrawRejection")
 
 
-class WalletError(RuntimeError):
+class WalletError(NotSigned):
     """Nothing was signed."""
 
 
@@ -37,7 +51,7 @@ class WalletError(RuntimeError):
 class Meaning:
     """What a transaction does, from its own fields. Amounts in base units, gas in wei of the test coin."""
 
-    action: str  # approve, fund, confirm, reject, claim, refund or dispute
+    action: str  # approve, fund, confirm, reject, claim, refund, dispute or note
     contract: str  # field of the deployment file: the one that gets the call, or may take the money of an approval
     escrow: str
     sender: str
@@ -50,6 +64,8 @@ class Meaning:
     fee_bps: int = 0  # comes out of what the seller earns, never on top
     most_fee: int | None = None
     counted: tuple[int, int] | None = None  # by the buyer, for a dispute
+    note: str | None = None  # which entry in the register of appeals
+    digest: str | None = None  # and what it names
     most_gas: int = 0
 
     def view(self) -> dict:
@@ -119,6 +135,11 @@ def read(tx: dict, deployment: Deployment) -> Meaning:
         if (field := pinned.get(values["spender"])) is None:
             raise WalletError("the transaction lets an unknown address take coins")
         return Meaning("approve", field, values["spender"], coin=to, amount=values["value"], **common)
+    if register := {deployment.disputes: "disputes", deployment.staged_disputes: "staged_disputes"}.get(to):
+        function, values = _decoded("PeerComputeDisputes", to, data)
+        if function not in NOTES or values.get("escrow", to) not in (to, *pinned):
+            raise WalletError("the transaction calls something this wallet does not know")
+        return Meaning("note", register, to, order_id="0x" + values["orderId"].hex(), note=function, digest="0x" + values["digest"].hex(), **common)
     if (field := pinned.get(to)) is None:
         raise WalletError("the transaction goes to an address that is neither the configured coin nor one of its contracts")
     artifact, kind, fee_bps = CONTRACTS[field]
@@ -148,3 +169,105 @@ def most_charge(quote: MeteredQuote | StagedQuote) -> int:
 def fingerprint(tx: dict) -> str:
     """Names one exact transaction, so that what was shown and what is signed can be compared."""
     return "0x" + keccak(repr(sorted((k, tx[k]) for k in FIELDS)).encode()).hex()
+
+
+# -- the wallet as a program of its own ---------------------------------------------------------------
+class WalletAccount:
+    """What a program that has no key uses in place of one. Everything is asked of the wallet, see simwallet.py."""
+
+    def __init__(self, process: subprocess.Popen, rpc: str):
+        self._process = process
+        self._lock = threading.Lock()
+        self.address = self._ask("hello", rpc=rpc)["address"]
+
+    @classmethod
+    def open(cls, home: Path, rpc: str, deployment: Path, patience: float | None = None) -> "WalletAccount":
+        # The pipe is the only way in: no port, and nobody but this program holds its other end.
+        process = spawn([sys.executable, "-m", "peercompute.simwallet", "--home", str(home), "--deployment", str(deployment),
+                         *(["--patience", str(patience)] if patience else [])],
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
+        try:
+            return cls(process, rpc)
+        except BaseException:
+            process.stdin.close()
+            stop(process)
+            raise
+
+    def close(self) -> None:
+        with suppress(OSError):
+            self._process.stdin.close()  # it ends with its input
+        try:
+            self._process.wait(5)
+        except subprocess.TimeoutExpired:
+            stop(self._process)
+        self._process.stdout.close()
+
+    def _ask(self, do: str, **more) -> dict:
+        with self._lock:
+            try:
+                self._process.stdin.write(json.dumps({"do": do, **more}) + "\n")
+                self._process.stdin.flush()
+                answer = json.loads(self._process.stdout.readline())
+            except (OSError, ValueError):
+                raise WalletError("the wallet is gone; nothing was signed") from None
+        if "error" in answer:
+            raise WalletError(answer["error"])
+        return answer["ok"]
+
+    def _decision(self, plan: str) -> None:
+        """Waits for the person in front of the wallet. No answer is a no: the wallet forgets the question after a while."""
+        while (state := self._ask("status", id=plan)["state"]) in ("waiting", "changed"):
+            time.sleep(0.15)
+        if state != "agreed":
+            raise WalletError("refused in the wallet" if state == "refused" else "nobody answered in the wallet in time")
+
+    # -- in place of a key --------------------------------------------------------------------------
+    def agree(self, offer, patience: float | None = None) -> None:
+        """Have the payment of this order agreed to, before anything is prepared for it."""
+        self._decision(self._ask("pay", offer=offer.model_dump(), patience=patience)["plan"])
+
+    def drop(self, order: str) -> None:
+        self._ask("drop", order=order)
+
+    def sign_transaction(self, tx: dict) -> SimpleNamespace:
+        said = self._ask("sign_transaction", tx=dict(tx))
+        if "plan" in said:
+            raise Undecided(lambda: self._decision(said["plan"]))
+        return SimpleNamespace(raw_transaction=bytes.fromhex(said["raw"][2:]))
+
+    def sign_typed(self, message, escrow: str) -> str:
+        return self._ask("sign_message", name=type(message).__name__, fields=message.model_dump(), escrow=escrow)["signature"]
+
+    # -- for the page -------------------------------------------------------------------------------
+    def view(self) -> dict:
+        return self._ask("view")
+
+    def decide(self, id: str, mark: str, agreed: bool) -> None:
+        self._ask("decide", id=id, mark=mark, agreed=agreed)
+
+    def switch(self, account: int | None = None, chain: int | None = None) -> None:
+        self._ask("switch", account=account, chain=chain)
+
+    def again(self, id: str) -> None:
+        self._ask("again", id=id)
+
+
+def agree(chain: Chain, offer, lock: Path, patience: float | None = None) -> None:
+    """Before an order is prepared: with a wallet, somebody agrees to it there. A plain key needs no question.
+
+    It waits outside every lock, because people take their time. An allowance left by an order that failed goes first."""
+    if isinstance(chain.account, WalletAccount):
+        take_back(chain, lock)
+        chain.account.agree(offer, patience)
+
+
+def take_back(chain: Chain, lock: Path, order: str | None = None) -> None:
+    """After an order that was not paid. If the wallet will not sign now, the next order does it."""
+    if not isinstance(chain.account, WalletAccount):
+        return
+    with suppress(ChainError, LockedError, *UNREACHABLE):
+        if order:
+            chain.account.drop(order)
+        with file_lock(lock, wait=60):
+            if chain.allowance() and not chain.sending():
+                chain.approve(0)
