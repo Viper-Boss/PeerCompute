@@ -94,6 +94,8 @@ The public format, a small separate client, and two markets that never mix. **No
 uv run python scripts/interop_nodes.py
 ```
 
+Separate Node programs that buy and sell by use, confirm in steps, go on after a crash and never take a weaker rule without a word. **Written by us, simulated answers only** / 独立 Node 程序双向按量买卖、分段确认、重启后续做、不静默降级。**由本项目自写，只有模拟回答**: **[双向按量成交（中文）](docs/interop-by-use.zh-CN.md)**
+
 Trial: answers read while they are written, paid by use up to an agreed limit, and one local API for programs / 试验功能：流式响应、按量计费（有最高支出）和本机统一 API: **[流式与按量计费（中文）](docs/streaming.zh-CN.md)** · **[分段确认、争议与更正（中文）](docs/metered-disputes.zh-CN.md)**
 
 A budget for answers paid by use: they stop before they cost more, whatever the seller does / 按量订单的预算保护，到额就停: **[买方预算保护（中文）](docs/budget.zh-CN.md)**

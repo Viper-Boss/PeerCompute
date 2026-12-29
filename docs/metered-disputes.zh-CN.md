@@ -156,10 +156,10 @@ confirm_wait = 30    # 等待确认的秒数
 earlier_rule = true  # 是否继续卖给只懂旧规则的程序
 ```
 
-- API 用户可加 `"steps_only": true`，卖家不支持分段确认时就不付款。
-- 旧测试链没有新合约时，继续用旧规则。用 `dev extend` 补上后才能用新规则。
+- 卖家不支持分段确认时，API 默认不付款。要接受旧规则，请写 `"earlier_rule": true`。
+- 旧测试链没有新合约时，只能用旧规则，API 需要写明接受。用 `dev extend` 补上后才能用新规则。
 - 回退到 `ca8bd23` 用 `--format 5`。还有未结的分段订单时会拒绝回退。回退前请从配置里删掉上面三个新设置，见[升级与回退](upgrade-lab.zh-CN.md)。
-- 其他程序可按[公开格式](../interop/format.json)实现，签名示例已加入[测试向量](../interop/vectors.json)。随附的 Node 客户端还不能用新规则下单。
+- 其他程序可按[公开格式](../interop/format.json)实现，签名示例已加入[测试向量](../interop/vectors.json)。随附的 Node 程序能用新规则买和卖，见[双向按量成交](interop-by-use.zh-CN.md)。
 
 ## 8. 限制
 
