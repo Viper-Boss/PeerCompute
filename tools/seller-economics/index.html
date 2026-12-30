@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PeerCompute · Seller Economics Simulator</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="page">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-row">
+          <span class="brand-mark" aria-hidden="true">PC</span>
+          <h1 id="pageTitle">PeerCompute Seller Economics</h1>
+        </div>
+        <p id="pageSubtitle" class="subtitle">
+          Standalone offline simulator for mock USDC revenue, 1% marketplace fee vs free direct route, busy/idle power cost, net profit, and break-even price.
+        </p>
+      </div>
+      <div class="topbar-actions">
+        <span id="simBadge" class="sim-pill">Offline Local Simulation · Fictional Data Only</span>
+        <div class="lang-switch" role="group" aria-label="Language switch">
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+          <button type="button" class="lang-btn" data-lang="zh">简体中文</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="panel controls-panel" aria-labelledby="controlsHeading">
+        <div class="panel-header">
+          <h2 id="controlsHeading">Scenario Inputs</h2>
+          <button type="button" id="resetBtn" class="ghost-btn">Reset</button>
+        </div>
+
+        <div class="control-group">
+          <span id="presetLabel" class="group-label">Fictional Presets</span>
+          <div id="presetGroup" class="preset-grid" role="group" aria-labelledby="presetLabel">
+            <button type="button" class="preset-btn" data-preset="balanced">Balanced</button>
+            <button type="button" class="preset-btn" data-preset="zero_load">Zero Load</button>
+            <button type="button" class="preset-btn" data-preset="micro_order">Micro Order</button>
+            <button type="button" class="preset-btn" data-preset="high_power_loss">Loss Case</button>
+            <button type="button" class="preset-btn" data-preset="direct_free">Direct Free</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <span id="channelLabel" class="group-label">Settlement Route</span>
+          <div class="segmented" role="radiogroup" aria-labelledby="channelLabel">
+            <button type="button" class="seg-btn" data-channel="marketplace" role="radio" aria-checked="true">
+              Marketplace (1%/trade)
+            </button>
+            <button type="button" class="seg-btn" data-channel="direct" role="radio" aria-checked="false">
+              Direct (0% fee)
+            </button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <span id="feeRoundingLabel" class="group-label">Per-Trade 1% Fee Rounding</span>
+          <div class="segmented" role="radiogroup" aria-labelledby="feeRoundingLabel">
+            <button type="button" class="seg-btn" data-rounding="ceil" role="radio" aria-checked="true">
+              Round Up (ceil)
+            </button>
+            <button type="button" class="seg-btn" data-rounding="floor" role="radio" aria-checked="false">
+              Round Down (floor)
+            </button>
+          </div>
+          <p id="feeRoundingHint" class="field-hint">
+            Conservative default: charges ceil(price / 100) µUSDC on each marketplace trade.
+          </p>
+        </div>
+
+        <div class="section-divider">
+          <h3 id="pricingSectionTitle">Pricing &amp; Volume</h3>
+        </div>
+
+        <div class="field-grid">
+          <div class="field">
+            <label for="priceUsdc" id="lblPriceUsdc">Price per request (mock USDC)</label>
+            <input id="priceUsdc" name="priceUsdc" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value="0.250000">
+            <p class="field-error" data-error-for="priceUsdc" aria-live="polite"></p>
+          </div>
+          <div class="field">
+            <label for="requestsPerDay" id="lblRequestsPerDay">Requests per day</label>
+            <input id="requestsPerDay" name="requestsPerDay" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" value="120">
+            <p class="field-error" data-error-for="requestsPerDay" aria-live="polite"></p>
+          </div>
+          <div class="field">
+            <label for="days" id="lblDays">Period length (days)</label>
+            <input id="days" name="days" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" value="30">
+            <p class="field-error" data-error-for="days" aria-live="polite"></p>
+          </div>
+        </div>
+
+        <div class="section-divider">
+          <h3 id="powerSectionTitle">Power &amp; Electricity</h3>
+        </div>
+
+        <div class="field-grid">
+          <div class="field">
+            <label for="onlineHoursPerDay" id="lblOnlineHours">Online hours / day</label>
+            <input id="onlineHoursPerDay" name="onlineHoursPerDay" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value="24.00">
+            <p class="field-error" data-error-for="onlineHoursPerDay" aria-live="polite"></p>
+          </div>
+          <div class="field">
+            <label for="busyHoursPerDay" id="lblBusyHours">Busy hours / day</label>
+            <input id="busyHoursPerDay" name="busyHoursPerDay" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value="6.00">
+            <p class="field-error" data-error-for="busyHoursPerDay" aria-live="polite"></p>
+          </div>
+          <div class="field field-readonly">
+            <span id="lblIdleHoursDerived" class="readonly-label">Derived idle hours / day</span>
+            <div id="idleHoursDerived" class="readonly-value tabular">18.00 h</div>
+          </div>
+          <div class="field">
+            <label for="busyWatts" id="lblBusyWatts">Busy power (W)</label>
+            <input id="busyWatts" name="busyWatts" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" value="320">
+            <p class="field-error" data-error-for="busyWatts" aria-live="polite"></p>
+          </div>
+          <div class="field">
+            <label for="idleWatts" id="lblIdleWatts">Idle power (W)</label>
+            <input id="idleWatts" name="idleWatts" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" value="45">
+            <p class="field-error" data-error-for="idleWatts" aria-live="polite"></p>
+          </div>
+          <div class="field">
+            <label for="electricityUsdPerKwh" id="lblElectricityRate">Electricity rate (USD / kWh)</label>
+            <input id="electricityUsdPerKwh" name="electricityUsdPerKwh" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value="0.1500">
+            <p class="field-error" data-error-for="electricityUsdPerKwh" aria-live="polite"></p>
+          </div>
+        </div>
+      </section>
+
+      <section class="results-col" aria-label="Simulation results">
+        <div id="errorBanner" class="banner banner-error hidden" role="alert" aria-live="polite"></div>
+        <div id="warningBanner" class="banner banner-warning hidden" role="status" aria-live="polite"></div>
+
+        <div class="kpi-grid">
+          <article class="kpi-card kpi-primary">
+            <div class="kpi-head">
+              <span id="kpiProfitLabel" class="kpi-label">Net Profit / Loss</span>
+              <span id="statusBadge" class="status-badge status-profit">Profit</span>
+            </div>
+            <div id="kpiNetProfit" class="kpi-value tabular">—</div>
+            <div id="kpiNetProfitSub" class="kpi-sub tabular">—</div>
+          </article>
+
+          <article class="kpi-card">
+            <div class="kpi-head">
+              <span id="kpiGrossLabel" class="kpi-label">Simulated Gross Revenue</span>
+            </div>
+            <div id="kpiGross" class="kpi-value tabular">—</div>
+            <div id="kpiGrossSub" class="kpi-sub tabular">—</div>
+          </article>
+
+          <article class="kpi-card">
+            <div class="kpi-head">
+              <span id="kpiFeeLabel" class="kpi-label">Maintenance Fee Cost</span>
+            </div>
+            <div id="kpiFee" class="kpi-value tabular">—</div>
+            <div id="kpiFeeSub" class="kpi-sub tabular">—</div>
+          </article>
+
+          <article class="kpi-card">
+            <div class="kpi-head">
+              <span id="kpiBreakEvenLabel" class="kpi-label">Break-Even Price / Req</span>
+            </div>
+            <div id="kpiBreakEven" class="kpi-value tabular">—</div>
+            <div id="kpiBreakEvenSub" class="kpi-sub tabular">—</div>
+          </article>
+        </div>
+
+        <article class="panel breakdown-panel">
+          <div class="panel-header">
+            <h2 id="breakdownHeading">Revenue &amp; Cost Breakdown</h2>
+            <span id="breakdownBasis" class="meta-tag">Selected Route</span>
+          </div>
+          <div id="breakdownBar" class="bar-track" aria-label="Proportional breakdown bar">
+            <div id="segFee" class="bar-seg seg-fee" style="width: 0%"></div>
+            <div id="segBusyElec" class="bar-seg seg-busy" style="width: 0%"></div>
+            <div id="segIdleElec" class="bar-seg seg-idle" style="width: 0%"></div>
+            <div id="segProfit" class="bar-seg seg-profit" style="width: 0%"></div>
+            <div id="segLoss" class="bar-seg seg-loss" style="width: 0%"></div>
+          </div>
+          <div id="breakdownLegend" class="legend-grid">
+            <div class="legend-item"><span class="dot dot-fee"></span><span id="legFeeLabel">Fee</span><strong id="legFeeVal" class="tabular">—</strong></div>
+            <div class="legend-item"><span class="dot dot-busy"></span><span id="legBusyLabel">Busy Power</span><strong id="legBusyVal" class="tabular">—</strong></div>
+            <div class="legend-item"><span class="dot dot-idle"></span><span id="legIdleLabel">Idle Power</span><strong id="legIdleVal" class="tabular">—</strong></div>
+            <div class="legend-item"><span id="legNetDot" class="dot dot-profit"></span><span id="legNetLabel">Net Profit</span><strong id="legNetVal" class="tabular">—</strong></div>
+          </div>
+        </article>
+
+        <article class="panel power-panel">
+          <div class="panel-header">
+            <h2 id="powerHeading">Busy &amp; Idle Power / Electricity</h2>
+            <span id="powerPeriodTag" class="meta-tag tabular">30 days</span>
+          </div>
+          <div class="stat-grid">
+            <div class="stat-box">
+              <span id="statBusyEnergyLabel" class="stat-label">Busy Energy</span>
+              <strong id="statBusyEnergy" class="stat-value tabular">—</strong>
+              <span id="statBusyCost" class="stat-sub tabular">—</span>
+            </div>
+            <div class="stat-box">
+              <span id="statIdleEnergyLabel" class="stat-label">Idle Energy</span>
+              <strong id="statIdleEnergy" class="stat-value tabular">—</strong>
+              <span id="statIdleCost" class="stat-sub tabular">—</span>
+            </div>
+            <div class="stat-box">
+              <span id="statTotalEnergyLabel" class="stat-label">Total Energy</span>
+              <strong id="statTotalEnergy" class="stat-value tabular">—</strong>
+              <span id="statTotalCost" class="stat-sub tabular">—</span>
+            </div>
+            <div class="stat-box">
+              <span id="statElecPerReqLabel" class="stat-label">Electricity / Request</span>
+              <strong id="statElecPerReq" class="stat-value tabular">—</strong>
+              <span id="statTotalReqs" class="stat-sub tabular">—</span>
+            </div>
+          </div>
+        </article>
+
+        <article class="panel compare-panel">
+          <div class="panel-header">
+            <h2 id="compareHeading">Marketplace vs Direct Comparison</h2>
+          </div>
+          <div class="table-wrap">
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th id="thMetric">Metric</th>
+                  <th id="thMarketplace" class="num">Marketplace (1%)</th>
+                  <th id="thDirect" class="num">Direct (0%)</th>
+                  <th id="thDelta" class="num">Direct Advantage</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td id="rowGross">Gross Revenue</td>
+                  <td id="cmpGrossMkt" class="num tabular">—</td>
+                  <td id="cmpGrossDir" class="num tabular">—</td>
+                  <td id="cmpGrossDel" class="num tabular">—</td>
+                </tr>
+                <tr>
+                  <td id="rowFeePerTrade">Fee / Trade</td>
+                  <td id="cmpFeeTradeMkt" class="num tabular">—</td>
+                  <td id="cmpFeeTradeDir" class="num tabular">—</td>
+                  <td id="cmpFeeTradeDel" class="num tabular">—</td>
+                </tr>
+                <tr>
+                  <td id="rowTotalFee">Total Fee</td>
+                  <td id="cmpTotalFeeMkt" class="num tabular">—</td>
+                  <td id="cmpTotalFeeDir" class="num tabular">—</td>
+                  <td id="cmpTotalFeeDel" class="num tabular">—</td>
+                </tr>
+                <tr>
+                  <td id="rowEffectiveFee">Effective Fee %</td>
+                  <td id="cmpEffFeeMkt" class="num tabular">—</td>
+                  <td id="cmpEffFeeDir" class="num tabular">—</td>
+                  <td id="cmpEffFeeDel" class="num tabular">—</td>
+                </tr>
+                <tr>
+                  <td id="rowElectricity">Total Electricity</td>
+                  <td id="cmpElecMkt" class="num tabular">—</td>
+                  <td id="cmpElecDir" class="num tabular">—</td>
+                  <td id="cmpElecDel" class="num tabular">—</td>
+                </tr>
+                <tr class="row-highlight">
+                  <td id="rowNetProfit">Net Profit / Loss</td>
+                  <td id="cmpNetMkt" class="num tabular">—</td>
+                  <td id="cmpNetDir" class="num tabular">—</td>
+                  <td id="cmpNetDel" class="num tabular">—</td>
+                </tr>
+                <tr>
+                  <td id="rowBreakEven">Break-Even Price / Req</td>
+                  <td id="cmpBeMkt" class="num tabular">—</td>
+                  <td id="cmpBeDir" class="num tabular">—</td>
+                  <td id="cmpBeDel" class="num tabular">—</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="panel boundaries-panel">
+          <div class="panel-header">
+            <h2 id="boundsHeading">Units, Assumptions, Rounding &amp; Estimation Boundaries</h2>
+          </div>
+          <div class="bounds-grid">
+            <div class="bounds-item">
+              <h3 id="bUnitsTitle">Units</h3>
+              <p id="bUnitsBody"></p>
+            </div>
+            <div class="bounds-item">
+              <h3 id="bAssumptionsTitle">Key Assumptions</h3>
+              <p id="bAssumptionsBody"></p>
+            </div>
+            <div class="bounds-item">
+              <h3 id="bRoundingTitle">Integer Rounding Rules</h3>
+              <p id="bRoundingBody"></p>
+            </div>
+            <div class="bounds-item">
+              <h3 id="bExcludedTitle">Not Modeled (Boundaries)</h3>
+              <p id="bExcludedBody"></p>
+            </div>
+          </div>
+        </article>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <p id="footerText">
+        PeerCompute local simulation tool · Fictional data only · No wallet, no real assets, no yield guarantee.
+      </p>
+    </footer>
+  </div>
+
+  <script src="./economics.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
