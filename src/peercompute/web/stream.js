@@ -17,9 +17,10 @@ function paidFor({payment, over, trouble}) {
   return (trouble || "").includes("没有付款") ? trouble : "没有付款。" + (trouble || "") + (payment.state === "authorised_unpaid" ? "授权还在，但授权不是付款，不会自己扣钱。" : "") + "可以重新下单。";
 }
 async function lookUp(id) {
-  if (!id.startsWith("0x")) return api("streams/request/" + id).catch(e => { if (e.code !== "no_record") throw e; return {over: true, payment: {state: "not_authorised"}}; });
+  const never = e => { if (e.code !== "no_record") throw e; return {over: true, payment: {state: "not_authorised"}}; };  // written down before anything is paid
+  if (!id.startsWith("0x")) return api("streams/request/" + id).catch(never);
   const found = (await api("streams")).orders.find(v => v.order === id);
-  return found ? {...found, over: !found.writing} : {over: true};
+  return found ? {...found, over: !found.writing} : api("orders/" + id).then(o => ({...o, over: true}), never);
 }
 async function settled() {
   const id = unsettled, now = id ? paidFor(await lookUp(id)) : null;
@@ -43,7 +44,7 @@ async function recall() {
   }
   if (watching) await watch(watching);
 }
-addEventListener("load", () => recall().catch(e => toast(e.message, true)));
+if (typeof addEventListener === "function") addEventListener("load", () => recall().catch(e => toast(e.message, true)));
 const FINISHED = {complete: "已写完", limit: "达到长度上限", stopped: "由你停止", unconfirmed: "等不到确认，提前结束"};
 const unitPrice = m => "每千字符 输入 " + money(m.input_price) + "，输出 " + money(m.output_price) + " " + COIN ;
 const highest = (m, asked, most) => (BigInt(m.input_price) * BigInt(asked) + BigInt(m.output_price) * BigInt(most)) / 1000n;
@@ -188,6 +189,7 @@ async function watch(key) {
     remember(null);
     if (doubts.has("streams")) doubts.get("streams").over();
   }
+  if (said.over && said.code === "maybe_paid" && said.blocked_by && !unsettled) remember(said.blocked_by);  // that one first
   if (fresh) {  // the button stays the same one, so that it can be clicked while words arrive
     const panel = el("div", "panel stack", null, root);
     el("div", "stack", null, panel);
@@ -220,7 +222,7 @@ async function watch(key) {
   limit.hidden = halt.hidden || !choice.hidden || !said.view.if_ended_now;
   box.replaceChildren();
   paymentCard(card, said.payment);
-  const unsure = said.payment && said.payment.state === "unknown", unread = said.over && paid === true && said.view && said.view.answer == null && said.view.actions.includes("fetch");
+  const unsure = said.payment && said.payment.state === "unknown", unread = said.over && paid === true && said.payment.next === "read";
   if (paid === true && said.code === "unsure") said.trouble = null;  // it was not known then, and is now
   const top = el("div", "row spread", null, box), cut = said.over && said.view && said.view.finish === "unconfirmed";
   el("h2", "", "这次回答", top);
@@ -234,7 +236,7 @@ async function watch(key) {
     if ($("s-form").again) $("s-form").again();  // the limit may be another one by now
   } else if (said.trouble) note(box, said.trouble, "amber");
   if (unread) note(box, "付款已经确认，没有重复付款。回答还没有读完：请在下面的订单点“接着读取”，不再付款。", "amber");
-  if (said.over && unsettled === key) doubtful();
+  if (said.over && unsettled) doubtful();
   if (said.over) { watching = null; await Promise.all([loadStreamList(), loadState()]); return; }
   again(400);
 }
