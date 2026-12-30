@@ -15,9 +15,10 @@ from typer.testing import CliRunner
 from peercompute import cli, idle, nodes
 from peercompute import market as trading
 from peercompute.backends import SimulatedBackend
-from peercompute.buyer import ProviderRefused
+from peercompute.buyer import BuyerError, ProviderRefused
 from peercompute.chain import ChainError
 from peercompute.config import IdleConfig, ProviderConfig
+from peercompute.protocol import fee_on
 from peercompute.provider import ProviderService, public_app
 from peercompute.store import Store
 
@@ -85,7 +86,7 @@ def test_configuration():
 def home(fair):  # noqa: F811
     """Alice's node sells while she is away. Two clocks that tests move, and a chain that is real."""
     h = fair
-    h.clock, h.file = 0.0, h.tmp / "signals.json"
+    h.clock, h.wall, h.file = 0.0, time.time(), h.tmp / "signals.json"
     h.config = ProviderConfig.model_validate({
         **CONFIG, "node": {**CARD, "pool_folder": str(h.tmp / "card")}, "idle": {**RULES, "signals_file": str(h.file)},
         "server": {"public_port": 9051, "requests_per_minute": 10000}})
@@ -99,11 +100,11 @@ def home(fair):  # noqa: F811
         if allow:
             idle.allow(h.folder, h.config, h.key.address)
         h.guard = idle.IdleGuard(h.service, h.config, h.folder, clock=lambda: h.clock, minute=lambda: 0,
-                                 wall=lambda: time.time() + h.clock)
+                                 wall=lambda: h.wall + h.clock)
         h.router.apps[9051] = TestClient(public_app(h.service), base_url="http://127.0.0.1")
 
     def signal(**changes):
-        idle.write_signals(h.file, at=time.time() + h.clock, **{**CALM, **changes})
+        idle.write_signals(h.file, at=h.wall + h.clock, **{**CALM, **changes})
 
     def after(seconds, **changes):
         h.clock += seconds
@@ -218,28 +219,67 @@ def test_paid_but_not_started_is_refunded(home):
     assert home.backend is home.service.backend
 
 
+def test_expired_signal_before_last_check_refuses_funding(home, monkeypatch):
+    """After token approval, an actually expired signal must still close the provider and block funding."""
+    home.opened()
+    offer = home.offer()
+    real_approve = home.market.approve
+    approved = False
+
+    def approve_then_expire(*args, **kwargs):
+        nonlocal approved
+        result = real_approve(*args, **kwargs)
+        approved = True
+        home.clock += 6
+        return result
+
+    monkeypatch.setattr(home.market, "approve", approve_then_expire)
+    with pytest.raises(BuyerError, match="token approval succeeded, but the last check failed: paused"):
+        home.nodes_buyer.fund(home.url, offer, "hello", 16, reserve=True)
+    assert approved
+    assert home.guard.reasons == ["no fresh signal"]
+    assert home.market.balance(home.address) == START
+    assert home.market.escrow.events.Funded.get_logs(from_block=0) == []
+
+
 def test_running_answer_is_finished_and_paid(home, monkeypatch):
     entered, go = threading.Event(), threading.Event()
     real = home.backend.generate
+    calls = 0
 
     def slow(*args):
+        nonlocal calls
+        calls += 1
         entered.set()
         go.wait(20)
         return real(*args)
 
     monkeypatch.setattr(home.backend, "generate", slow)
     home.opened()
+    parties = (home.address, home.key.address, home.market.maintenance, home.market.deployment.escrow)
+    before = tuple(home.market.balance(a) for a in parties)
     purchase = home.nodes_buyer.fund(home.url, home.offer(), "hello", 16, reserve=True)
     result = []
-    worker = threading.Thread(target=lambda: result.append(home.nodes_buyer.collect(purchase, wait=15)))
+    worker = threading.Thread(target=lambda: result.append(home.nodes_buyer.collect(purchase, wait=15)), daemon=True)
     worker.start()
-    assert entered.wait(10)
-    assert not home.after(1, owner_active=True)
-    refused(home, home.offer)
-    go.set()
-    worker.join()
-    assert result[0].ok and home.market.order(purchase.order_id).state == "Delivered"
+    try:
+        assert entered.wait(10)
+        assert not home.after(1, owner_active=True)
+        refused(home, home.offer)
+    finally:
+        go.set()
+        worker.join(timeout=15)
+    assert not worker.is_alive()
+    assert result and result[0].ok and home.market.order(purchase.order_id).state == "Delivered"
     home.nodes_buyer.close("confirm", purchase.order_id)
+    assert home.market.order(purchase.order_id).state == "Settled"
+    assert calls == 1
+    assert len(home.market.escrow.events.Funded.get_logs(argument_filters={"orderId": purchase.order_id}, from_block=0)) == 1
+    after = tuple(home.market.balance(a) for a in parties)
+    deltas = tuple(now - old for old, now in zip(before, after, strict=True))
+    fee = fee_on(PRICE, home.market.fee_bps)
+    assert deltas == (-PRICE, PRICE - fee, fee, 0)
+    assert sum(deltas) == 0
 
 
 def test_restart_starts_closed_and_owner_pause_is_respected(home):
