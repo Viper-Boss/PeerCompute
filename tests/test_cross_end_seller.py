@@ -7,6 +7,7 @@ import json
 import shutil
 import subprocess
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from http.client import HTTPConnection
@@ -230,6 +231,22 @@ def test_the_line_breaks_right_after_it_was_sent(shop):
         assert done(), (what, "found on the chain, by a program that remembers nothing of it")
         shop.press(path, body)
         assert count(shop.fair.chain, shop.who) == before + 1 and done(), what
+
+
+def test_the_answer_is_lost_a_moment_before_the_block(shop):
+    """The chain has the transaction and writes it a little later. That is waited for, and nothing is called unknown."""
+    (path, body), done = shop.prepare("withdraw")
+    before = count(shop.fair.chain, shop.who)
+    shop.line.lose = "once"
+    with no_blocks(shop.fair.chain), ThreadPoolExecutor(1) as pool:
+        pressed = pool.submit(shop.press, path, body)
+        until(lambda: count(shop.fair.chain, shop.who, "pending") == before + 1)
+        time.sleep(0.5)
+        assert not pressed.done(), pressed.result()
+        shop.fair.chain.w3.provider.make_request("evm_mine", [])
+        status, said = pressed.result(20)
+    assert status == 200 and done(), said
+    assert count(shop.fair.chain, shop.who) == before + 1
 
 
 def test_only_the_answer_is_lost(shop):
