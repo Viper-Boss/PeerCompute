@@ -68,7 +68,8 @@ class Way:
         self.url = f"http://127.0.0.1:{self.server.server_port}"
 
     def at(self, what: str, before=None, after=None, cut: bool = False) -> None:
-        """At the next transaction of this kind, approve or other. cut: it gets through, and nothing is heard of it or of anything later."""
+        """At the next transaction of this kind, approve or other, or before the program hears that one is in a block: mined.
+        cut: it gets through, and nothing is heard of it or of anything later."""
         self.plans.append(SimpleNamespace(what=what, before=before, after=after, cut=cut))
 
     def mend(self) -> None:
@@ -123,6 +124,8 @@ class Way:
                     return
                 finally:
                     near.close()
+                if asked["method"] == "eth_getTransactionReceipt" and json.loads(answer).get("result") and (plan := way._take("mined")):
+                    plan.before()
                 if entry:
                     entry["refused"] = (json.loads(answer).get("error") or {}).get("message")
                 if plan and plan.after:
@@ -512,7 +515,7 @@ class OneFolder(WalletRun):
 
 
 class Apart(WalletRun):
-    title, scenarios, apart = "two folders that cannot take turns", 4, True
+    title, scenarios, apart = "two folders that cannot take turns", 5, True
 
     def run_all(self) -> None:
         self.set_up()
@@ -520,7 +523,8 @@ class Apart(WalletRun):
         self.part("the same number, the second one is turned away", self.turned_away)
         self.part("both send the very same allowance", self.identical)
         self.part("the payment is displaced by a dearer transaction", self.displaced)
-        self.part("the allowance is given by one and used by the other", self.allowance)
+        self.part("the allowance of one is enough for the other", lambda *a: self.allowance(*a, "fixed", (4, 5)))
+        self.part("the allowance of one is replaced by the other", lambda *a: self.allowance(*a, "use", (4, 5)))
 
     def once_more(self, check, result, order: Order, transactions: int = 3) -> None:
         """Somebody orders again by hand. That is a new order, and the only one that is paid."""
@@ -589,36 +593,38 @@ class Apart(WalletRun):
         check("one payment, four transactions", (len(after["payments"] - before["payments"]), after["transactions"] - before["transactions"]) == (1, 4))
         self.once_more(check, result, first, transactions=2)  # the allowance is still there
 
-    def allowance(self, check, result):
-        """An allowance replaces the one before. Between that of the first program and its payment comes that of the second."""
+    def allowance(self, check, result, kind: str, numbers: tuple[int, int]):
+        """The first program has its allowance in a block and has not paid. Then comes the second one, up to its payment."""
         ben, bea = self.halls["ben"], self.halls["bea"]
         ben.way.sent.clear()
         bea.way.sent.clear()
-        before, ready, go, paid = self.seen(), threading.Event(), threading.Event(), threading.Event()
+        before, ready, go = self.seen(), threading.Event(), threading.Event()
 
         def meanwhile():
             go.set()
-            stop = time.monotonic() + 15
-            while time.monotonic() < stop and self.plain.w3.eth.get_transaction_count(self.parties["ben"]) < before["transactions"] + 2:
+            stop = time.monotonic() + CERTAIN
+            while time.monotonic() < stop and not bea.way.sent:
                 time.sleep(0.05)
+            time.sleep(1.1)  # until it is in a block, too
 
-        # The second one has asked its seller for the last time before its allowance, and hears the answer only when the first has its own.
-        self.lines["ann"].at("/v0/reservations", lambda: (ready.set(), go.wait(20)), skip=1)
-        bea.way.at("other", before=lambda: paid.wait(8))
-        second = bea.order("fixed", 5)
+        # The second one hears its seller for the last time before its allowance when the first one has its own.
+        self.lines["ann"].at("/v0/reservations" if kind == "fixed" else "/v0/staged/quotes", lambda: (ready.set(), go.wait(20)), skip=kind == "fixed")
+        second = bea.order(kind, numbers[1])
         ready.wait(20)
-        ben.way.at("other", after=paid.set)
-        self.lines["sue"].at("/v0/reservations", meanwhile, skip=2)  # the last look before the payment
-        first = ben.order("fixed", 4)
-        one, two = first.certain(8), second.certain(8)
-        self.tell(result, [first, second], [one, two], before)
-        check("one is paid", one["state"] == "confirmed")
-        self.certainly_not(check, "the other one", second, two, ("number_taken", "wallet_busy", "chain_refused"))
-        check("two allowances and one payment", Counter(t["what"] for h in (ben, bea) for t in h.way.sent if not t["refused"]) == {"approve": 2, "other": 1})
-        bea.way.mend()
-        self.until(lambda: not self.places("ann"), "place given back")
-        self.complete(check, result, "the first one", [first], before, 4)
-        self.once_more(check, result, second)
+        ben.way.at("mined", before=meanwhile)
+        first = ben.order(kind, numbers[0])
+        orders, ends = [first, second], [first.certain(8), second.certain(8)]
+        self.tell(result, orders, ends, before)
+        paid = [e["state"] == "confirmed" for e in ends]
+        check("one of them is paid", sorted(paid) == [False, True])
+        yes, no = paid.index(True), paid.index(False)
+        left = sum(self.seen()["allowances"].values())  # what was allowed beyond what the paid one took
+        self.certainly_not(check, "the other one", orders[no], ends[no], ("number_taken", "wallet_busy", "chain_refused"), left)
+        self.until(lambda: not self.places(orders[no].hall.seller), "place given back")
+        orders[yes].finish()
+        self.finished(check, result, "ben", orders[yes].hall.seller, "the paid one", self.contract_of(orders[yes].id), orders[yes].id, orders[yes].cost, "Settled")
+        check("one payment", len(self.seen()["payments"] - before["payments"]) == 1)
+        self.once_more(check, result, orders[no])
 
 
 class OwnOf(retry_nodes.Own):
