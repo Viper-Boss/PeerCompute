@@ -3,7 +3,7 @@
 const PHASES = {paying: "正在提交付款，请勿重复下单。", working: "正在等卖家返回结果。可以关闭页面，稍后再取回。"};
 const ENDED = ["Settled", "Rejected", "Refunded", "unpaid"];
 const unclear = o => Boolean(o.payment) && o.payment.state === "unknown";  // nobody can say yet whether it was paid
-const ended = o => ENDED.includes(o.state) && !unclear(o);
+const ended = o => (ENDED.includes(o.state) || Boolean(o.payment) && o.payment.final) && !unclear(o);
 const GROUPS = {all: ["全部", () => true], decide: ["等你决定", o => o.state === "Delivered"],
   running: ["进行中", o => !ended(o) && o.state !== "Delivered"], ended: ["已结束", ended]};
 let orderTimer = null, lastOrders = "", group = "all", unfolded = new Set(), folded = new Set();
