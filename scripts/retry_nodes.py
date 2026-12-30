@@ -31,6 +31,7 @@ from demo import CLI, free_port
 from gated_model import GatedModel
 from hall_nodes import Page
 from limit_nodes import (
+    HOLD,
     HOME,
     MOST,
     PRICE,
@@ -133,6 +134,7 @@ class RetryRun(LimitRun):
     markets: ClassVar = {"sue": True}
     secret_count = 5  # two keys, the admin token, the question and the answer
     title = ""
+    patience = 90  # seconds that a quote holds and a place is kept, long enough to start a program on a slow computer
     all_of_them: ClassVar = []
 
     def __init__(self, folder: Path, timeout: float):
@@ -172,6 +174,12 @@ class RetryRun(LimitRun):
             self.processes.append(process)
             self.log_of[process.pid] = path
             return process
+
+    def configure(self, name: str) -> None:
+        super().configure(name)
+        for path in (self.nodes[name] / file for file in ("provider.toml", "listed.toml")):
+            text = path.read_text(encoding="utf-8")
+            path.write_text(text.replace(f"_ttl = {HOLD}\n", f"_ttl = {self.patience}\n"), encoding="utf-8")
 
     # -- the chain ----------------------------------------------------------------------------------------------
     def ask_chain(self, method: str, *values) -> None:
@@ -271,14 +279,15 @@ class HallRun(RetryRun):
         return said.get("error") or said.get("code"), said.get("order") or said.get("blocked_by")
 
     def same_question(self, check, order: str, use_too: bool = True) -> None:
-        """No second order of the other kind, nor of the same. A fixed price takes a place before that is known, which must come back."""
-        before = self.seen()
-        said = self.hall_pay(self.hall_quote("sue", raw=True))
+        """No second order of the other kind, nor of the same."""
+        before, draft = self.seen(), self.hall_quote("sue")
+        said = self.hall_pay(draft)
         check("the same question for a fixed price is refused", (said.get("error"), said.get("order")) == ("same_question", order))
         if use_too:
             check("and by use", self.refusal("the-same-question") == ("same_question", order))
+        self.hall(f"quotes/{draft['id']}/cancel", {})  # a fixed price takes a place before the question is known
         self.until(lambda: self.places("sue") <= before["places"], "end of the other place")
-        check("nothing was sent, paid, allowed or run for it", {**self.seen(), "places": 0} == {**before, "places": 0} and self.sent() == before["transactions"])
+        check("nothing was sent, paid, allowed or run for it", self.seen() == before and self.sent() == before["transactions"])
 
     def ends(self, order: str, action: str = "confirm", cost: int = COST) -> None:
         self.hall(f"streams/{order}/{action}", {"agreed": True, "cost": str(cost)} if action == "confirm" else {"agreed": True})
@@ -290,13 +299,9 @@ class HallRun(RetryRun):
         check(f"{what}: it says how the payment stands", isinstance(payment, dict))
         check(f"{what}: {', '.join(f'{k} {v}' for k, v in wanted.items() if k != 'order')}", all(payment[k] == v for k, v in wanted.items()))
         if payment["state"] == "unknown":
-            check(f"{what}: what is unknown is not given as a number", payment["charged"] is None and not payment["final"])
+            taken = "0" if payment["about"] == "authorisation" else None  # the payment was certainly not sent, or nobody knows
+            check(f"{what}: no more is said than is known", payment["charged"] == taken and not payment["final"])
         return payment
-
-    def says_nothing_certain(self, check, what: str, said: dict) -> None:
-        """While the chain is silent: that it cannot be asked, or that the payment is unknown."""
-        check(f"{what}: nobody says how it ended", said.get("error") == "unreachable" or said["payment"]["state"] == "unknown"
-              and said["payment"]["charged"] is None and not said["payment"]["final"])
 
     def allowances(self) -> list[dict]:
         """Of both lists, which must say the same."""
@@ -313,15 +318,13 @@ class HallRun(RetryRun):
 
 
 class MarketBySteps(HallRun):
-    title, scenarios = "market, by use in steps", 6
+    title, scenarios = "market, by use in steps", 4
 
     def run_all(self) -> None:
         self.set_up()
         self.start_hall()
         for name, action in (("only the answer to the payment is lost", self.answer_lost), ("killed while the payment waits for its block", self.killed),
-                             ("the line breaks at the payment", self.cut_at_payment), ("the line breaks at the allowance", self.cut_at_allowance),
-                             ("two at the same time", self.at_once),
-                             ("limit lowered after the allowance, and the release is lost", self.lowered)):
+                             ("the line breaks at the payment", self.cut_at_payment), ("two at the same time", self.at_once)):
             self.part(name, "sue", action)
 
     def answer_lost(self, check, result):
@@ -344,11 +347,11 @@ class MarketBySteps(HallRun):
             self.line.lose(2, cut=True)
             self.press(key)
             self.broken()
-            self.says_nothing_certain(check, "cut", self.over(key))
+            self.pays(check, "cut", self.over(key), state="unknown", next="look")
             with self.nothing_moves(check, "pressed while the chain is silent"):
                 check("a new press is refused", self.refusal("cut-at-payment-02")[0])
                 self.press(key)
-                self.says_nothing_certain(check, "pressed again", self.over(key))
+                self.pays(check, "pressed again", self.over(key), state="unknown")
             [told["order"]] = self.records() - old
             self.line.mend()
             with self.nothing_moves(check, "another press while the first order is not delivered"):
@@ -358,31 +361,6 @@ class MarketBySteps(HallRun):
             said = self.over(key)
             check("the same press goes on with the same order", (said["order"], said["text"]) == (told["order"], TEXT))
             self.ends(told["order"])
-        self.adds_up(check, "settled")
-
-    def cut_at_allowance(self, check, result):
-        key, before = "cut-at-allowance-1", self.seen()
-        self.line.lose(1, cut=True)
-        self.press(key)
-        self.broken()
-        self.says_nothing_certain(check, "cut", self.over(key))
-        self.line.mend()
-        self.none_waits()
-        now = self.seen()
-        check("only the allowance is there", (now["allowances"], now["payments"], now["runs"], now["balance"]) == (
-            CAP, before["payments"], before["runs"], before["balance"]))
-        said = self.until(lambda: (row := self.job(key))["payment"]["state"] != "unknown" and row, "certainty about the allowance")
-        payment = self.pays(check, "mended", said, state="authorised_unpaid", allowance=str(CAP), charged="0")
-        self.restart_hall()
-        [left] = self.allowances()
-        check("the allowance is in sight after a restart", (left["amount"], left["order"], left["contract"]) == (str(CAP), payment["order"], "market_staged"))
-        self.adds_up(check, "allowed and not paid")
-        self.until(lambda: not self.places("sue"), "end of the place")
-        with self.one_order(check, result, "the next one uses the allowance", COST, transactions=2) as told:
-            self.press("cut-at-allowance-2")
-            told["order"] = self.over("cut-at-allowance-2")["order"]
-            self.ends(told["order"])
-        check("no allowance is shown any more", self.allowances() == [])
         self.adds_up(check, "settled")
 
     def killed(self, check, result):
@@ -417,6 +395,50 @@ class MarketBySteps(HallRun):
             self.press(key)
             check("a third one finds it, too", self.over(key)["order"] == told["order"])
             self.ends(told["order"])
+        with self.one_order(check, result, "the same question in two windows", COST) as told:
+            keys = "first-window-0001", "second-window-001"
+            self.together(*(lambda key=key: self.press(key) for key in keys))
+            said = [j for j in map(self.over, [k for k in keys if "error" not in self.job(k)]) if j["order"]]
+            check("one of them was told no", len(said) == 1)
+            told["order"] = said[0]["order"]
+            self.ends(told["order"])
+        self.adds_up(check, "settled")
+
+
+class MarketAllowance(HallRun):
+    title, scenarios = "market, by use, allowed and not paid", 2
+    patience = HOLD  # here a place has to end by itself
+
+    def run_all(self) -> None:
+        self.set_up()
+        self.start_hall()
+        for name, action in (("the line breaks at the allowance", self.cut_at_allowance),
+                             ("limit lowered after the allowance, and the release is lost", self.lowered)):
+            self.part(name, "sue", action)
+
+    def cut_at_allowance(self, check, result):
+        key, before = "cut-at-allowance-1", self.seen()
+        self.line.lose(1, cut=True)
+        self.press(key)
+        self.broken()
+        self.pays(check, "cut", self.over(key), state="unknown", next="look")
+        self.line.mend()
+        self.none_waits()
+        now = self.seen()
+        check("only the allowance is there", (now["allowances"], now["payments"], now["runs"], now["balance"]) == (
+            CAP, before["payments"], before["runs"], before["balance"]))
+        said = self.until(lambda: (row := self.job(key))["payment"]["state"] != "unknown" and row, "certainty about the allowance")
+        payment = self.pays(check, "mended", said, state="authorised_unpaid", allowance=str(CAP), charged="0")
+        self.restart_hall()
+        [left] = self.allowances()
+        check("the allowance is in sight after a restart", (left["amount"], left["order"], left["contract"]) == (str(CAP), payment["order"], "market_staged"))
+        self.adds_up(check, "allowed and not paid")
+        self.until(lambda: not self.places("sue"), "end of the place")
+        with self.one_order(check, result, "the next one uses the allowance", COST, transactions=2) as told:
+            self.press("cut-at-allowance-2")
+            told["order"] = self.over("cut-at-allowance-2")["order"]
+            self.ends(told["order"])
+        check("no allowance is shown any more", self.allowances() == [])
         self.adds_up(check, "settled")
 
     def lowered(self, check, result):
@@ -480,7 +502,7 @@ class MarketFixed(HallRun):
             told["order"], this = body["order"], f"orders/{body['order']}"
             self.broken()
             with self.nothing_moves(check, "pressed while the chain is silent"):
-                self.says_nothing_certain(check, "cut", self.hall(this, None, None))
+                self.pays(check, "cut", self.hall(this), state="unknown", next="look")
                 self.hall(draft + "/pay", body, None)
             self.line.mend()
             said = self.until(lambda: (now := self.hall(this))["payment"]["state"] == "confirmed" and now, "sight of the payment")
@@ -535,14 +557,14 @@ class OwnRun(RetryRun):
     """A program without a page. Its folder is that of a normal buyer."""
 
     scenarios = 5
-    late = False  # one of these runs waits for a block as long as the program does
+    patience = HOLD
 
     def run_all(self) -> None:
         self.set_up()
         self.own = Own(self, self.rule, self.markets["sue"])
         for name, action in (("the line breaks at the payment", self.cut), ("killed while the payment waits for its block", self.killed),
                              ("two programs at the same time", self.at_once), ("limit lowered after the allowance, release lost", self.lowered),
-                             ("a block that comes after the quote is over", self.block_late) if self.late else ("the line breaks at the allowance", self.allowance)):
+                             ("the line breaks at the allowance", self.allowance)):
             self.part(f"{self.title}: {name}", "sue", action)
 
     def quote(self) -> dict:
@@ -624,6 +646,27 @@ class OwnRun(RetryRun):
             told["order"] = self.own("buy", offer=offer)["order"]  # the same quote is still good, and no second allowance is given
             self.finish(told["order"])
 
+
+class DirectBySteps(OwnRun):
+    title, rule, markets = "direct, by use in steps", "staged", {"sue": False}
+
+
+class DirectEarlier(OwnRun):
+    title, rule, markets = "direct, by the earlier rule", "metered", {"sue": False}
+
+
+class MarketEarlier(OwnRun):
+    title, rule = "market, by the earlier rule", "metered"
+
+
+class DirectLate(OwnRun):
+    title, rule, markets, scenarios = "direct, after the quote", "staged", {"sue": False}, 1
+
+    def run_all(self) -> None:
+        self.set_up()
+        self.own = Own(self, self.rule, False)
+        self.part("a block that comes after the quote is over", "sue", self.block_late)
+
     def block_late(self, check, result):
         """The program waits for its whole time, and the block comes when the quote is over. So this order is never paid."""
         before, offer = self.seen(), self.quote()
@@ -643,18 +686,6 @@ class OwnRun(RetryRun):
         with self.one_order(check, result, "the next one uses the allowance", COST, transactions=2) as told:
             told["order"] = self.own("buy", offer=self.quote())["order"]
             self.finish(told["order"])
-
-
-class DirectBySteps(OwnRun):
-    title, rule, markets, late = "direct, by use in steps", "staged", {"sue": False}, True
-
-
-class DirectEarlier(OwnRun):
-    title, rule, markets = "direct, by the earlier rule", "metered", {"sue": False}
-
-
-class MarketEarlier(OwnRun):
-    title, rule = "market, by the earlier rule", "metered"
 
 
 class EarlierHome(HallRun):
@@ -712,7 +743,7 @@ class EarlierHome(HallRun):
         self.adds_up(check, "settled")
 
 
-RUNS = (MarketBySteps, MarketFixed, DirectBySteps, DirectEarlier, MarketEarlier, EarlierHome)
+RUNS = (MarketBySteps, MarketAllowance, MarketFixed, DirectBySteps, DirectEarlier, MarketEarlier, DirectLate, EarlierHome)
 
 
 def exercise(timeout: float, only: str = "") -> dict:
