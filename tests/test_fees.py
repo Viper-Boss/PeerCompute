@@ -53,7 +53,7 @@ def ended(fair):
     fair.buyer.close("confirm", bought(fair))
     fair.buyer.close("reject", bought(fair))
     never_sent = fair.buy(fair.board()[0][0])  # paid and written down; a buyer without its records may not buy again
-    fair.advance(61)
+    fair.advance(65)
     fair.buyer.close("refund", never_sent.order_id)
     fair.open = bought(fair)
     return fair

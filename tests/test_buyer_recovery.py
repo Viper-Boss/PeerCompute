@@ -205,7 +205,7 @@ def test_orders_without_a_chain(world, run):
 def test_key_without_record_can_still_close(world, run, action):
     purchase = world.buy(PROMPT)
     if action == "refund":
-        world.advance(61)
+        world.advance(65)
     else:
         assert world.buyer.collect(purchase, wait=5).ok
     record(world, purchase.order_id).unlink()
@@ -223,7 +223,7 @@ def test_restored_key_works_again(world, run):
     home = without_key(world, purchase)
     assert run("refund", purchase.order_id, home=home).returncode == 1
     shutil.copy2(world.buyer_home / "test-key", home)
-    world.advance(61)
+    world.advance(65)
     assert run("refund", purchase.order_id, home=home).returncode == 0
     if os.name != "nt":
         assert home.stat().st_mode & 0o077 == 0, "a folder in use is still closed to others"

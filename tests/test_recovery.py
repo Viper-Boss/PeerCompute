@@ -9,11 +9,12 @@ from conftest import PRICE, START, URL
 from metered_world import STEP, Writer, make_world
 from test_api import Desk, publish
 from typer.testing import CliRunner
+from web3.exceptions import BlockNotFound
 
 import recovery_lab
 
 from peercompute import cli, devchain, reconcile, recovery
-from peercompute.buyer import BuyerError, ProviderRefused
+from peercompute.buyer import BuyerError, BuyerService, ProviderRefused
 from peercompute.metered import StagedStream, TooLow
 from peercompute.protocol import charge, units
 from peercompute.webui import explain
@@ -60,6 +61,27 @@ def test_ended_anywhere_and_older_folders(tmp_path):
     assert not (wrong := [said for said in done.values() if said["wrong"]]), json.dumps(wrong)
     assert all(done[what]["held"] == [what[0]] and done[what]["refused_while_held"] in ("older_records", "paused") for what in lost)
     assert not any(done[what]["held"] for what in crashed)
+
+
+def test_program_never_ends_in_a_later_question_than_planned(tmp_path, monkeypatch):
+    """On a busy computer the first question may get no offer in time: then it is asked again. And a plan for a step that
+    never comes ends the program after its last step."""
+    info, late = BuyerService.info, []
+
+    def slow_once(*args, **more):
+        late.append(1)
+        if len(late) == 1:
+            raise ConnectionError("no answer within 3 s")
+        return info(*args, **more)
+
+    with recovery_lab.Lab(tmp_path) as lab:
+        monkeypatch.setattr(BuyerService, "info", slow_once)
+        said = recovery_lab.trial(lab, "seller", "staged", 13, 23)
+        assert len(late) > 1 and said["wrong"] == [] and said["next"] == "answered", said
+        assert (said["copy_of_step"], said["ended_after_step"]) == (13, 23)
+        said = recovery_lab.trial(lab, "seller", "staged", None, 40)
+        assert said["wrong"] == [] and said["next"] == "answered", said
+        assert said["ended_after_step"] == said["copy_of_step"] == said["steps"] < 40
 
 
 # -- seller ---------------------------------------------------------------------------------------------
@@ -234,6 +256,29 @@ def test_payment_that_the_chain_has_forgotten(world):
     assert w.provider.takes_orders() and w.backend.calls == 0
 
 
+def test_block_that_is_gone_means_that_the_chain_went_back(world, monkeypatch):
+    """The test chain can take blocks back while it makes one. Then it goes on at a greater height, and the block that
+    the seller remembers is missing for good."""
+    w = world
+    rpc = w.chain.w3.provider.make_request
+    point = rpc("evm_snapshot", [])["result"]
+    order = w.buy()
+    w.provider.sweep()
+    eth, seen, get_block = w.provider.chain.w3.eth, w.provider.store.setting("seen_block"), w.provider.chain.w3.eth.get_block
+    assert rpc("evm_revert", [point])["result"]
+    while w.chain.height() <= seen:
+        rpc("evm_mine", [])
+
+    def without_it(number, *more):
+        if number == seen:
+            raise BlockNotFound(f"Block with id: {number} not found.")
+        return get_block(number, *more)
+
+    monkeypatch.setattr(eth, "get_block", without_it)
+    w.provider.sweep()
+    assert w.provider.recovery.view() == {"checked": True, "holds_new_orders": True, "waiting": {order.order_id: "not_on_the_chain"}}
+
+
 # -- buyer ----------------------------------------------------------------------------------------------
 def test_buyer_who_lost_sight_of_a_payment_buys_nothing_new(world):
     w = world
@@ -313,6 +358,7 @@ def test_request_whose_record_is_gone_is_not_paid_again(staged):
         w.streams.chain.w3.provider.make_request("evm_mine", [])
         w.service.sweep()
         d.close()
+        d.requests._db.close()  # the program that had it open is gone; Windows does not remove a file that is in use
         (w.tmp / "buyer" / "requests.sqlite").unlink()
         d.open()
         assert d.requests.used()["spent"] == "0"
