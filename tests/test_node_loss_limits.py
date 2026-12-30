@@ -241,9 +241,11 @@ def test_node_buys_up_to_its_limit_and_not_one_unit_over(sells, market, tmp_path
         for silent, name, end, paid_ in ((True, "silent", "confirm", gross[0]), (False, "objects", "reject", gross[1])):
             buyer.refused({"most": str(loss[name] - 1), "silent": silent}, "over your loss limit", end=end)
             assert not buyer.record.exists()
+            assert not any(p.startswith("/v0/") and p.endswith(("/quotes", "/reservations")) for p in w.line.seen), "the announced terms are enough to refuse"
             said = buyer({"most": str(loss[name]), "silent": silent}, end=end)
             finished(w, buyer.rule, market, said["order"], paid_, "Settled" if silent else "Rejected")
             buyer.record.unlink(missing_ok=True)  # the next one is another order
+            w.line.seen.clear()
         assert not any(standing(w, buyer.address)["allowed"]), "each order used up its own approval"
 
 
