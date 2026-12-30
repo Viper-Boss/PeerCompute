@@ -118,6 +118,14 @@ def classify_error(error: BaseException) -> str:
     return "unknown"
 
 
+class _StageUnexpected(Exception):
+    """Carries only allowlisted stage, coarse kind, and optional two_nodes line across Run.together()."""
+
+    def __init__(self, stage: str, kind: str, line: int | None):
+        super().__init__("unexpected error")
+        self.stage, self.kind, self.line = stage, kind, line
+
+
 def price(answer: int) -> int:
     return (INPUT * len(QUESTION) + OUTPUT * answer) // 1000
 
@@ -141,12 +149,27 @@ class UsageRun(StreamingRun):
         fixed = stage if stage in STARTUP_STAGES else "unknown"
         try:
             return action()
-        except (Failed, KeyboardInterrupt):
+        except (Failed, KeyboardInterrupt, _StageUnexpected):
             raise
         except Exception as error:
-            raise Failed("unexpected error", fixed, stage=fixed, kind=classify_error(error)) from None
+            orig_line = describe(error).get("line")
+            raise _StageUnexpected(fixed, classify_error(error), orig_line) from None
+
+    @staticmethod
+    def _unexpected_stage_error(error: _StageUnexpected) -> Failed:
+        base = describe(error)
+        line = error.line if error.line is not None else base.get("line")
+        stage = error.stage if error.stage in STARTUP_STAGES else "unknown"
+        kind = error.kind if error.kind in ERROR_KINDS else "unknown"
+        return Failed("unexpected error", stage, line=line, stage=stage, kind=kind)
 
     def set_up(self) -> None:
+        try:
+            self._set_up_stages()
+        except _StageUnexpected as error:
+            raise self._unexpected_stage_error(error) from None
+
+    def _set_up_stages(self) -> None:
         self.open_ports, self.pages, self.judges = [], [], []
         self.starting, self.log_of = threading.Lock(), {}
         operator = self.nodes["operator"]
