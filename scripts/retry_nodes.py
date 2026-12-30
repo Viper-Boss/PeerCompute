@@ -478,7 +478,7 @@ class MarketFixed(HallRun):
         self.set_up()
         self.start_hall()
         for name, action in (("fixed price: the line breaks at the payment", self.cut), ("fixed price: killed while the payment waits", self.killed),
-                             ("fixed price: limit lowered after the allowance", self.lowered)):
+                             ("fixed price: limit lowered after the allowance, release lost", self.lowered)):
             self.part(name, "sue", action)
 
     def pay(self) -> tuple[dict, str]:
@@ -533,19 +533,23 @@ class MarketFixed(HallRun):
         self.adds_up(check, "settled")
 
     def lowered(self, check, result):
+        self.patience = HOLD  # the place has to end by itself
+        self.configure("sue")
+        self.restart_seller("sue")
         loss, before = worst("fixed")["silent"], self.seen()
         self.limit("ben", loss)
         self.hold_blocks()
         body, draft = self.pay()
         self.under_way(1, before)
+        self.lines["sue"].at("/v0/reservations", lose="request")  # the next one gives the place back
         self.limit("ben", loss - 1)
         self.let_go()
         self.until(lambda: self.hall(draft)["state"] == "failed", "refusal")
         self.pays(check, "refused", self.hall(f"orders/{body['order']}"), state="authorised_unpaid", allowance=str(PRICE), charged="0", code="over_loss_limit")
-        self.until(lambda: not self.places("sue"), "end of the place")
-        check("an allowance and nothing else", self.seen() == {**before, "allowances": PRICE, "transactions": before["transactions"] + 1})
+        check("an allowance and nothing else", self.seen() == {**before, "allowances": PRICE, "transactions": before["transactions"] + 1, "places": 1})
         self.adds_up(check, "allowed and not paid")
         self.in_sight(check, "market", PRICE, body["order"])
+        self.until(lambda: not self.places("sue"), "end of the place")
         self.limit("ben", None)
         with self.one_order(check, result, "the next one uses the allowance", PRICE, transactions=2) as told:
             body, _ = self.pay()
