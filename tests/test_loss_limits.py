@@ -148,6 +148,27 @@ def test_limit_lowered_or_damaged_while_the_money_is_authorised(world, monkeypat
         assert w.buyer.collect(w.buyer.fund(URL, offer, "hello", 32), wait=20).ok
 
 
+def test_limit_lowered_in_the_very_last_look(world):
+    """The slot is kept, nothing had to be authorised, and only one step is left."""
+    w = world
+    w.chain.approve(PRICE)
+    with pytest.raises(OverLossLimit):
+        w.buyer.fund(URL, w.buyer.request_offer(URL, PRICE), "hello", 32, reserve=True, before_payment=lambda: limit(w.buyer_home, 1))
+    assert w.provider.status()["capacity"]["inference"]["reserved"] == 0
+    nothing_paid(w.chain, w.buyer_address, w.buyer.orders)
+
+
+def test_a_slot_that_was_kept_before_is_given_back(world):
+    w = world
+    offer = w.buyer.request_offer(URL, PRICE)
+    w.buyer.reserve(URL, offer)
+    limit(w.buyer_home, 1)
+    with pytest.raises(OverLossLimit):
+        w.buyer.fund(URL, offer, "hello", 32, reserve=True)
+    assert w.provider.status()["capacity"]["inference"]["reserved"] == 0
+    nothing_paid(w.chain, w.buyer_address, w.buyer.orders)
+
+
 def test_a_paid_order_is_resumed_whatever_the_limit_is_by_then(world, monkeypatch):
     w = world
     offer = w.buyer.request_offer(URL, PRICE)
