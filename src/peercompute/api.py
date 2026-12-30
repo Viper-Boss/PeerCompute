@@ -468,6 +468,7 @@ class Requests:
         buyer, stream = self._stream(order_id)
         with self._lock:
             lock = self._order_locks.setdefault(order_id, threading.Lock())
+        more = {}
         with lock:
             now = buyer.view(stream)
             done = {"confirm": "Settled", "dispute": "Rejected", "reject": "Rejected", "refund": "Refunded"}.get(action)
@@ -482,7 +483,7 @@ class Requests:
             elif action == "stop":
                 buyer.stop(stream)
             elif action == "continue":
-                buyer.go_on(stream)
+                more["heard"] = buyer.go_on(stream)  # if not, the seller may have stopped waiting already
             elif action == "reject":
                 buyer.reject(stream)
             elif action == "dispute":
@@ -490,7 +491,7 @@ class Requests:
                 buyer.dispute(stream, (min(most[0], reported["input"]), min(most[1], reported["output"])))
             else:
                 buyer.chain.close(action, order_id)
-        return self.view(order_id) | {"already": False}
+        return self.view(order_id) | {"already": False, **more}
 
     def lower(self, order_id: str, budget: int) -> dict:
         """Another budget for an answer that is still arriving."""

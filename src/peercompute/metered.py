@@ -577,7 +577,7 @@ class MeteredBuyer:
             actions = ["confirm", "dispute", "reject"] if now <= order.review_by else ["confirm"]
         elif order.state == "Funded":
             actions = ["refund"] if now > order.deliver_by else ["fetch", "stop"]
-        if order.state == "Delivered" and stream.problems is None:
+        if order.state in ("Delivered", "Settled") and stream.problems is None:  # also what was paid while nobody was here
             actions.insert(0, "fetch")
         result = {
             "order": stream.order_id, "state": order.state, "seller": quote.seller, "model": stream.offer.terms.model,

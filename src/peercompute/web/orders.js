@@ -62,8 +62,9 @@ function orderSteps(o) {
 // The same for an answer that is paid by use. stream.js draws its order and puts its own button into the last step.
 function streamSteps(v) {
   const step = (name, state, text) => ({name, state, text}), open = v.state === "Funded", late = open && v.deliver_in === 0 && !v.writing;
-  const written = v.counted ? v.counted.output + " 字符" : null, list = [step("锁款", v.state === "None" ? "ahead" : "done", usd(v.cap))];
-  list.push(step("边写边收", open ? late ? "bad" : "now" : v.state === "Refunded" ? "bad" : v.state === "None" ? "ahead" : "done", late ? "卖家逾期" : written));
+  // Delivered by the seller does not mean received here.
+  const missing = v.answer == null && ["Delivered", "Settled", "Rejected"].includes(v.state), written = v.counted ? (missing ? "没有收完，已有 " : "") + v.counted.output + " 字符" : null, list = [step("锁款", v.state === "None" ? "ahead" : "done", usd(v.cap))];
+  list.push(step("边写边收", open ? late ? "bad" : "now" : missing && v.state !== "Rejected" ? "now" : v.state === "Refunded" ? "bad" : v.state === "None" ? "ahead" : "done", late ? "卖家逾期" : written));
   list.push({Delivered: step("你来决定", "now", v.review_in == null ? null : "还有 " + span(v.review_in)), Settled: step("结算", "done", usd(v.cost)),
     Rejected: step("拒收", "done", "款项已定"), Refunded: step("退款", "done", "全额退回")}[v.state] || step("你来决定", "ahead"));
   if (["Delivered", "Rejected"].includes(v.state)) list.push(step("申诉与更正", v.state === "Rejected" ? "open" : "ahead", v.state === "Rejected" ? "只登记，不改变款项" : "拒收后可以登记"));

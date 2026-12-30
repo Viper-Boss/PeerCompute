@@ -121,7 +121,7 @@ async function watch(key) {
     const choice = el("div", "note amber stack", null, panel);
     choice.hidden = true; choice.id = "s-choice"; choice.setAttribute("role", "status");
     el("p", "", "", choice);
-    button(choice, "看过了，继续", "do", async () => { root.view = await api("streams/" + root.view.order + "/continue", {agreed: true}); toast("已继续。你随时可以停止。"); });
+    button(choice, "看过了，继续", "do", async () => { root.view = await api("streams/" + root.view.order + "/continue", {agreed: true}); toast(root.view.heard ? "已继续。你随时可以停止。" : "卖家还没有收到“继续”。连上后会再告诉它；如果它已经不等了，回答到此为止。", !root.view.heard); });
     button(panel, "停止，只付已写出的部分", "danger halt", async () => { if (root.view) await decide(root.view, "stop"); }).hidden = true;
   }
   const [box, limit, choice, halt] = root.firstElementChild.children;
@@ -190,13 +190,14 @@ function showStreamList({offered, orders, used}) {
     const track = steps(card, streamSteps(v));
     meters(card, v);
     if (v.if_ended_now) purse(card, v);
-    const both = c => c ? "输入 " + c.input + " + 输出 " + c.output + " 字符，" + usd(c.cost) : "还没有";
-    pairs(card, [["本机计数", both(v.counted)], ["卖家计数", both(v.reported)], ["已确认收到", v.confirmed ? both(v.confirmed) : "旧规则，不分段确认"], ["争议时最多损失", v.at_risk && v.actions.length ? usd(v.at_risk[v.confirmed.output ? "after_a_confirmation" : "before_first_confirmation"].seller) : null], ["结束原因", FINISHED[v.finish]], ["断线重连", v.reconnects ? v.reconnects + " 次" : null],
-      ["验收期还剩", v.state === "Delivered" ? span(v.review_in) : null], ["退给你", v.actions.length ? null : usd(v.back)], ["其中维护费", v.actions.length ? null : usd(v.fee)], ["Gas（另付）", v.if_ended_now ? null : ether(v.gas)]]);
+    const undecided = ["Funded", "Delivered"].includes(v.state), both = c => c ? "输入 " + c.input + " + 输出 " + c.output + " 字符，" + usd(c.cost) : "还没有";
+    pairs(card, [["本机计数", both(v.counted)], ["卖家计数", both(v.reported)], ["已确认收到", v.confirmed ? both(v.confirmed) : "旧规则，不分段确认"], ["争议时最多损失", v.at_risk && undecided ? usd(v.at_risk[v.confirmed.output ? "after_a_confirmation" : "before_first_confirmation"].seller) : null], ["结束原因", FINISHED[v.finish]], ["断线重连", v.reconnects ? v.reconnects + " 次" : null],
+      ["验收期还剩", v.state === "Delivered" ? span(v.review_in) : null], ["退给你", undecided ? null : usd(v.back)], ["其中维护费", undecided ? null : usd(v.fee)], ["Gas（另付）", v.if_ended_now ? null : ether(v.gas)]]);
     if (v.count_differs) note(card, "双方计数不同。你可以按本机计数结算，差额各担一半。", "amber");
     if (v.state === "Funded" && v.deliver_in != null && !v.writing) note(card, v.deliver_in ? "钱还锁在合约里。卖家最迟 " + span(v.deliver_in) + "后要交付，逾期你可以全额退款，不需要卖家同意。" : "卖家没有按时交付。你可以全额退款，不需要卖家同意。", v.deliver_in ? "" : "amber");
     if (v.answer === "empty" && v.state === "Delivered") note(card, "卖家交付的回答是空的。可以拒收：没确认的部分只付一半。", "amber");
     if (v.preview && v.preview.state !== "continued" && v.state === "Funded" && !v.writing) note(card, "这一单在等你决定是否继续。请先接着读取。", "amber");
+    if (!v.writing && v.answer == null && v.actions.includes("fetch") && v.state !== "Funded") note(card, "卖家已经交付，但本机还没有收完这份回答。点“接着读取”，不再付款。卖家过一段时间会删除内容。", "amber");
     if (v.answer === "bad") note(card, "收到的内容没有通过校验，请谨慎使用。", "red");
     if (v.trouble) note(card, v.trouble, "amber");
     const words = el("div", "", null, card), row = el("div", "row", null, card);
