@@ -1,6 +1,6 @@
 # 市场互通与开放格式
 
-[市场指南](market.zh-CN.md) · [升级与兼容矩阵](upgrade-lab.zh-CN.md)
+[市场指南](market.zh-CN.md) · [升级与兼容矩阵](upgrade-lab.zh-CN.md) · [每单损失限额](loss-limits.zh-CN.md)
 
 本文写给想自己实现客户端的人，也说明两个市场之间哪些能共用、哪些绝不能混。
 
@@ -33,6 +33,8 @@ uv run python -m pytest tests/test_interop.py tests/test_two_markets.py
 4. 授权并锁款，再发送签名的请求。
 5. 收到回答后，核对收据签名、订单号、请求、条款、回答摘要，以及合约里的摘要。按量单还要核对字符数。
 6. 验收或拒收。
+
+`client.mjs trade` 可以加选项 `"lossLimit": {"most": "125000", "silent": false}`，限制这一单在争议中最多损失多少。超过就不授权、不付款。`client.mjs exposure` 只算一份报价会亏多少。写法和例子见[每单损失限额](loss-limits.zh-CN.md#7-node-示例)。
 
 容易写错的地方：
 
