@@ -88,8 +88,8 @@ function refusal(parent, title, reason, ways = [], more = []) {
 // Why an order may not be placed as it is, drawn into `parent`; null if it may.
 function blockedBy(parent, {exposure, limit, damaged}, here) {
   if (damaged) return refusal(parent, "读不出你的损失限额，不能付款", "限额文件已损坏。为了不超过你原来的限额，不接受任何新订单。", [], [["去处理限额", () => openOwn()]]);
+  if (!exposure && (limit || own && own.limit)) return refusal(parent, "算不出最多损失，不能付款", "你设了每单损失限额，但这份报价算不出争议时会损失多少。", [["换一个卖家"], ["移除限额", ["去处理限额", () => openOwn()]]]);
   if (limit && !limit.fits) return refusal(parent, "超过你的损失限额，不能付款", "这一单争议时最多损失 " + usd(limit.loss) + "，你的限额是 " + limitWords(limit) + "。", waysOf(limit, here));
-  if (!exposure && own && own.limit) return refusal(parent, "算不出最多损失，不能付款", "你设了每单损失限额，但这份报价算不出争议时会损失多少。", [["换一个卖家"], ["移除限额", ["去处理限额", () => openOwn()]]]);
   return null;
 }
 function showCost(parent, {exposure, limit, damaged}) {

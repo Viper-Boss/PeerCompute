@@ -2,7 +2,7 @@
 
 > **仅限本机模拟链、虚构数据和测试币，没有运行真实模型。** 程序核对字符数、签名和摘要，**不能证明卖家运行了哪个模型，也不判断回答好不好**。证据不足时只显示“无法判断”，不认定欺诈。
 
-相关：[流式与按量计费](streaming.zh-CN.md) · [争议与申诉](disputes.zh-CN.md) · [市场互通](interop.zh-CN.md)
+相关：[流式与按量计费](streaming.zh-CN.md) · [争议与申诉](disputes.zh-CN.md) · [市场互通](interop.zh-CN.md) · [每单损失限额](loss-limits.zh-CN.md)
 
 ## 1. 改了什么
 

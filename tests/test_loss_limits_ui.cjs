@@ -96,7 +96,8 @@ const pause = () => { for (const t of timers.splice(0, timers.length, ...timers.
   assert.ok(page.waysOf({...over, ways}, {steps: [80]})[2][0].endsWith("80 字符的卖家"), "one of them fits");
   assert.match(page.waysOf({...over, ways}, {})[3][0], /每次不超过 0\.00008/);
   // A file that cannot be read, and a loss that nobody can compute, are never taken for "no limit".
-  for (const [view, mine] of [[{exposure: staged, limit: null, damaged: true}, null], [{exposure: null, limit: null, damaged: false}, {limit: {most: "1", silent: true}, damaged: false}]]) {
+  for (const [view, mine] of [[{exposure: staged, limit: null, damaged: true}, null], [{exposure: null, limit: null, damaged: false}, {limit: {most: "1", silent: true}, damaged: false}],
+    [{exposure: null, limit: {most: "1", silent: true, loss: null, fits: false, ways: []}, damaged: false}, null]]) {
     page.limitIs(mine);
     assert.match(page.blockedBy(new Element("div"), view, {}).textContent, /不能付款/);
   }

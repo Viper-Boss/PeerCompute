@@ -2,7 +2,7 @@
 
 > **仅限本机模拟链、虚构数据、测试币和模拟钱包，没有运行真实模型。** 字数对，不证明文字是哪个模型写的，也不证明用过模型。
 
-相关：[分段确认、争议与更正](metered-disputes.zh-CN.md) · [怎样保护卖家](seller-shield.zh-CN.md) · [买家怎样退出](buyer-shield.zh-CN.md) · [争议中心](dispute-centre.zh-CN.md)
+相关：[分段确认、争议与更正](metered-disputes.zh-CN.md) · [怎样保护卖家](seller-shield.zh-CN.md) · [买家怎样退出](buyer-shield.zh-CN.md) · [争议中心](dispute-centre.zh-CN.md) · [每单损失限额](loss-limits.zh-CN.md)
 
 ## 1. 复跑
 
@@ -72,6 +72,8 @@ flowchart LR
 | 买家失联，卖家如实计数 | 0 | 0 | 0 |
 
 分段规则下，任何一方单凭自己的说法，最多影响一段（第一段另加问题）。按时异议时，这一段对半分。每段越短，损失上限越低。
+
+想在交易前就限制这个数，见[每单损失限额](loss-limits.zh-CN.md)。
 
 **谎报的一方仍能占到这一半的便宜。** 合约看不到正文，分不出谁说的是真话，只能限制金额。
 
