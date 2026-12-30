@@ -5,7 +5,7 @@ import tomllib
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from .backends import Backend, OpenAIBackend, SimulatedBackend
 from .pricing import GuardedRule, PriceRule
@@ -165,6 +165,14 @@ class MeteredConfig(Strict):
     earlier_rule: bool = Field(True, description="also sell to programs that cannot confirm; there half of all is at stake")
 
 
+class LimitsConfig(Strict):
+    """What this seller accepts to lose at most with one order because of what its buyer says, see `exposure`. Not published.
+
+    Checked before a quote is signed and before a slot is kept. An order that is paid is always carried out."""
+
+    max_loss: int | None = Field(None, ge=0, lt=10**31, strict=True, description="base units, before the fee; 0: only orders without a loss")
+
+
 class ProviderConfig(Strict):
     server: ServerConfig = ServerConfig()
     offer: OfferConfig
@@ -176,6 +184,15 @@ class ProviderConfig(Strict):
     fleet: FleetConfig | None = None
     metered: MeteredConfig | None = None
     card: CardConfig | None = None
+    limits: LimitsConfig | None = None
+
+    @model_serializer(mode="wrap")
+    def _as_before(self, write):
+        """Without the section it looks as it did to earlier versions, so a consent that covers all settings (see `idle`) holds."""
+        said = write(self)
+        if said.get("limits", self) is None:
+            del said["limits"]
+        return said
 
     @model_validator(mode="after")
     def _one_card(self):

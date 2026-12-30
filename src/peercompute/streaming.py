@@ -199,6 +199,7 @@ class Streams:
             limit = config.offer.max_open_orders - self.store.open_count()
             if sum(kind._count() for kind in service.by_use) >= limit:
                 raise self._refused(503, "busy", "too many open orders; try again later")
+            service.require_loss_limit(quote)  # once more: it may have been lowered while the chain was asked
             if not service._slots.reserve(order_id, quote.expiresAt + START_TIME):
                 raise service._busy("no free slot; nothing was reserved")
             try:
@@ -216,15 +217,21 @@ class Streams:
         return offer
 
     def _offer(self, buyer: str, max_input: int, max_output: int) -> MeteredOffer:
-        service, rules, offer = self.service, self.rules, self.service.config.offer
-        draft = MeteredOffer.model_construct(terms=service.config.terms, binding=service.binding)
-        quote = self._quote_type(
-            buyer=buyer, seller=service.address, token=self.chain.deployment.token, unit=UNIT, inputPrice=rules.input_price,
-            outputPrice=rules.output_price, maxInput=max_input, maxOutput=max_output, termsHash=draft.terms_hash(),
-            expiresAt=self.chain.now() + rules.quote_ttl, deliveryWindow=offer.delivery_window, reviewWindow=offer.review_window,
-            nonce=new_salt(), **self._rule())
+        service = self.service
+        quote = self.draft(buyer, max_input, max_output, self.chain.now() + self.rules.quote_ttl)
+        service.require_loss_limit(quote)
         return self.offer_type(chain_id=CHAIN_ID, escrow=self.escrow, quote=quote, terms=service.config.terms,
                             binding=service.binding, signature=sign(quote, self.escrow, service.chain.account))
+
+    def draft(self, buyer: str, max_input: int, max_output: int, expires: int) -> MeteredQuote:
+        """What would be signed."""
+        service, rules, offer = self.service, self.rules, self.service.config.offer
+        draft = MeteredOffer.model_construct(terms=service.config.terms, binding=service.binding)
+        return self._quote_type(
+            buyer=buyer, seller=service.address, token=self.chain.deployment.token, unit=UNIT, inputPrice=rules.input_price,
+            outputPrice=rules.output_price, maxInput=max_input, maxOutput=max_output, termsHash=draft.terms_hash(),
+            expiresAt=expires, deliveryWindow=offer.delivery_window, reviewWindow=offer.review_window,
+            nonce=new_salt(), **self._rule())
 
     # What the other kind does differently, up to the payment.
     _quote_type = MeteredQuote

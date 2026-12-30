@@ -12,7 +12,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import card, compat, nodes, pace
+from . import card, compat, exposure, nodes, pace
 from .backends import Backend, BackendError
 from .chain import UNREACHABLE, Chain, ChainError, Order
 from .config import ProviderConfig
@@ -168,6 +168,17 @@ class ProviderService:
         """Another price or other idle rules, for new quotes only. Nobody is in the middle of bargaining meanwhile."""
         with self.desk.lock:
             self.config, self.rule = config, config.pricing.rule() if config.pricing else None
+
+    def require_loss_limit(self, quote) -> None:
+        """Before anything is signed for this order. Says nothing about the limit itself, which is the owner's own business."""
+        most = self.config.limits and self.config.limits.max_loss
+        if most is None:
+            return
+        try:
+            exposure.require_seller(most, quote)
+        except (exposure.OverLimit, exposure.Unknown):
+            raise Refused(409, "seller_loss_limit", "this order could cost the seller more in a dispute than it accepts for one;"
+                          " nothing was signed or reserved") from None
 
     # -- pausing ------------------------------------------------------------------------------------
     @property
@@ -455,6 +466,7 @@ class ProviderService:
             reviewWindow=cfg.review_window,
             nonce=new_salt(),
         )
+        self.require_loss_limit(quote)
         offer = Offer(
             **draft,
             quote=quote,
@@ -508,6 +520,7 @@ class ProviderService:
             if self.paused:  # since the check above
                 raise Refused(503, "paused", "provider is not accepting orders")
             until = now + self.config.offer.reservation_ttl
+            self.require_loss_limit(quote)  # it may have been lowered since the quote
             reservation = Reservation(
                 orderId=order_id, buyer=quote.buyer, pool=self._pool_id, expiresAt=until,
                 node=self.binding.node if self.binding else NOWHERE, version=self.binding.version if self.binding else 0,
@@ -1103,7 +1116,7 @@ def admin_app(service: ProviderService, token: str, owner=None) -> FastAPI:
         return {"orders": getattr(service.recovery, what)(), **service.recovery.view()}
 
     if owner is not None:
-        from .owner import Agreed, AppealWanted, CaseFiles, CaseWanted, Cut, IdleWanted, Listed, Named, PriceWanted, Wanted
+        from .owner import Agreed, AppealWanted, CaseFiles, CaseWanted, Cut, IdleWanted, LimitsWanted, Listed, Named, PriceWanted, Wanted
 
         guarded = {"dependencies": [Depends(authorize)]}
         app.add_api_route("/owner", owner.view, methods=["GET"], **guarded)
@@ -1132,6 +1145,10 @@ def admin_app(service: ProviderService, token: str, owner=None) -> FastAPI:
         @app.post("/owner/price", **guarded)
         def price(wanted: PriceWanted):
             return owner.change_price(wanted)
+
+        @app.post("/limits", **guarded)
+        def limits(wanted: LimitsWanted):
+            return owner.change_limits(wanted)
 
         @app.post("/owner/idle", **guarded)
         def idle_rules(wanted: IdleWanted):

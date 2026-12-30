@@ -20,7 +20,7 @@ from eth_utils import is_address, to_checksum_address
 from requests import RequestException
 from web3.exceptions import Web3Exception
 
-from . import adaptive, comparison, compat, counterparties, devchain, disputes, failover, idle, metering, negotiation, nodes, reconcile, recovery, sampling, selection, settlement, upgrade, usdc, webui, worldid
+from . import adaptive, comparison, compat, counterparties, devchain, disputes, failover, idle, losslimit, metering, negotiation, nodes, reconcile, recovery, sampling, selection, settlement, upgrade, usdc, webui, worldid
 from . import review as reviewing
 from . import market as trading
 from .advice import advise, as_text, deadline_view, deadlines, moment, passed
@@ -39,6 +39,7 @@ from .buyer import (
 from .chain import FORMATS, UNREACHABLE, Chain, ChainError, Deployment, MarketChain, Order
 from .config import ProviderConfig, sha256_file
 from .console import Console, console_app
+from .exposure import BuyerLimit
 from .fees import FeeIndex
 from .fleet import SimulatedFleet
 from .hall import Hall, hall_app
@@ -610,7 +611,8 @@ def _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wai
     """From an offer that was checked to the end of the order: show it, ask, pay, receive, ask again."""
     show({"seller": offer.quote.seller, "price": offer.quote.amount, "terms": offer.terms.model_dump(),
           "deliver_within_s": offer.quote.deliveryWindow, "review_within_s": offer.quote.reviewWindow,
-          "max_output_tokens_requested": max_tokens, **costs})
+          "max_output_tokens_requested": max_tokens, "in_a_dispute": losslimit.compare(service.home, offer.quote), **costs})
+    service.require_loss_limit(offer.quote)
     typer.echo(LIMITS + " The provider can read your prompt.")
     if not yes:
         typer.confirm(f"Lock {offer.quote.amount} base units of the simulated USDC?", abort=True)
@@ -625,6 +627,28 @@ def _purchase(service, url, offer, text, max_tokens, temperature, seed, yes, wai
         typer.echo(f"settled in {_send(service, 'confirm', purchase.order_id)}")
     else:
         typer.echo("Not confirmed. " + _options(service, purchase.order_id))
+
+
+@buyer.command("limit")
+def buyer_limit(
+    most: Annotated[int | None, typer.Option(min=0, help="Most that one order may cost you in a dispute, in base units of the simulated USDC.")] = None,
+    if_i_object: Annotated[bool, typer.Option("--if-i-object", help="With --most: count only what is lost although you object in time."
+                                              " Without it, what is lost if you say nothing counts, too.")] = False,
+    none: Annotated[bool, typer.Option("--none", help="Take the limit away.")] = False,
+    home: Home = BUYER_HOME,
+):
+    """Show or set what one order may cost you at most because of what the seller says about it. Larger ones are refused
+    before anything is paid, whatever program orders from this folder. Orders that are paid already stay as they are.
+
+    It is a limit for the split of the money. It says nothing about the model or the quality of an answer."""
+    if none and (most is not None or if_i_object) or if_i_object and most is None:
+        raise typer.BadParameter("give --most N, with or without --if-i-object, or --none, or nothing to look")
+    if none:
+        losslimit.save(home, None)
+    elif most is not None:
+        load_or_create_key(home)  # as every order does. The folder must be one of a buyer, or a new one
+        losslimit.save(home, BuyerLimit(most, not if_i_object))
+    show(losslimit.view(home))
 
 
 @buyer.command("release")

@@ -20,7 +20,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import AfterValidator, Field
 
-from .buyer import BuyerError, ProviderRefused, UnusableRecord
+from .buyer import BuyerError, LossUnknown, OverLossLimit, ProviderRefused, UnusableRecord
 from .chain import UNREACHABLE, ChainError, NotSigned, Unsure
 from .disputes import DisputeError
 from .failover import Blocked
@@ -77,6 +77,7 @@ REFUSALS = {
     "still_kept": "这次领取没有生效。款项可能已在别处领取，也可能暂时转不出来，仍由合约替你留着。请刷新核对。",
     "listing_moved": "这个挂牌刚刚在别处更新过，没有重复操作。请刷新后再看。",
     "needs_market": "这项功能需要用 --market 启动卖家程序。", "not_listed": "没有这个名称的有效挂牌。",
+    "seller_loss_limit": "这一单在争议中可能让卖家损失太多，超过卖家自己设的每单损失限额，所以卖家不接。没有付款。可以换一个卖家。",
     "still_blocked": "现在还领不了，没有生效：币仍被暂停，或你的账户仍被冻结。款项继续由合约替你留着，恢复后再领。",
 }
 # About appeals, see disputes.py. None of these touches the money.
@@ -174,10 +175,28 @@ MAYBE_PAID = "待核实：测试链上还没有看到付款。报价到期前仍
 UNDER_WAY = "待核实：这一单有一笔交易已经发出，还没有入块。有结果之前不要重复操作，稍后会自动更新。"
 
 
+def _own_limit(error: BuyerError, authorised: bool) -> Problem:
+    left = "测试币授权可能仍然保留。" if authorised else ""
+    if isinstance(error, OverLossLimit):
+        return Problem("over_loss_limit", f"这一单在争议中最多可能让你损失 {plain(error.loss)} 模拟 USDC，超过你在本机设的每单损失限额 "
+                       f"{plain(error.limit)}。没有付款，也没有运行。{left}", 402)
+    return Problem("loss_limit_unreadable", "本机设了每单损失限额，但限额文件无法读取，或这一单可能的损失无法算出，所以不下新单。"
+                   f"没有付款。请重新设置限额。{left}", 409)
+
+
+def plain(units_of_coin: int) -> str:
+    """1700 -> 0.0017"""
+    whole, rest = divmod(units_of_coin, 1_000_000)
+    return f"{whole}.{rest:06}".rstrip("0").rstrip(".")
+
+
 def explain(error: BaseException) -> Problem:
     """Chinese words for whatever went wrong. Unknown errors are not quoted: they may contain what a seller wrote."""
     if isinstance(error, Problem):
         return error
+    for one, authorised in ((error, False), (error.__cause__, True)):  # the cause, if it came after the allowance
+        if isinstance(one, (OverLossLimit, LossUnknown)):
+            return _own_limit(one, authorised)
     if isinstance(error, ProviderRefused):
         return Problem(error.code if error.code in REFUSALS else "refused",
                        REFUSALS.get(error.code, "卖家拒绝了这次请求。"), 409, error.retry_after)
