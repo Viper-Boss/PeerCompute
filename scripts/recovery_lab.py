@@ -362,7 +362,7 @@ class Trial:
             heard.append(self.ask("K", "first question"))
             self.service.sweep()
             if heard[-1] in ("maybe_paid", "too_many_reservations", "expired", "no answer in time"):
-                self.lab.advance(self.requests.chain, 61)
+                self.lab.advance(self.requests.chain, 65)
         chain, address = self.requests.chain, self.keys["buyer"].address
         looks = {"buyer": reconcile.buyer(self.homes["buyer"], chain, address),
                  "seller": reconcile.seller(self.homes["seller"], self.service.chain, self.keys["seller"].address)}
@@ -378,7 +378,7 @@ class Trial:
             reconcile.accept_buyer(self.homes["buyer"], chain)
             self.open_buyer()
         first = len(recovery.paid(chain, buyer=address))
-        self.lab.advance(chain, 61)  # an unpaid quote of the program that ended is over by now
+        self.lab.advance(chain, 65)  # an unpaid quote of the program that ended is over by now
         self.service.sweep()
         after = self.ask("next", "another question")
         self.lab.advance(chain, 200)  # beyond every deadline

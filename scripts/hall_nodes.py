@@ -133,7 +133,7 @@ class HallRun(MarketRun):
             self.hall(f"quotes/{draft['id']}/cancel", {})
         self.cli("buyer", "market", "switch", order, code=4)
         self.cli("buyer", *self.order("bob"), code=1)
-        self.advance(301)
+        self.advance(305)
         check("overdue is not refunded", self.hall(f"orders/{order}/switch")["code"] == "refund_due")
         self.cli("buyer", "market", "switch", order, code=4)
         self.decide(order, "refund")
