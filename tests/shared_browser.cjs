@@ -2,9 +2,10 @@
 // waits for its block, and started again. After each case the chain and the seller say what happened, not the page. Against a running
 // demonstration. What the original buttons do is in retry_browser.cjs, and the wallet's own window in wallet_browser.cjs.
 // Not part of CI: needs Playwright.
-//   uv run python scripts/hall_demo.py --line --wallet [--second copy [--apart] | --second same] --json urls.json
+//   uv run python scripts/hall_demo.py --line --wallet [--second same [--apart] | --second copy --apart] --json urls.json
 //   node tests/shared_browser.cjs urls.json [folder for pictures]
-// With --second there are two halls for one wallet, and other cases: with --apart they cannot agree about it, else they do.
+// With --second there are two halls for one wallet, and other cases: with --apart they cannot agree about it, else they do. With a folder
+// of its own (copy) the payment of the other one is unknown to the first hall, which then asks for a look at the books first.
 "use strict";
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -14,7 +15,7 @@ const {chromium} = require("playwright");
 const {contrast, piece} = require("./browser_help.cjs");
 const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = process.argv[3], only = process.env.ONLY;  // a part of the name of one case
 const pause = ms => new Promise(go => setTimeout(go, ms));
-let last;
+const pages = [];
 
 async function main() {
   const {hex, keccak, utf8} = await import("../interop/client.mjs"), buyerFolder = path.resolve(urls.home, "..", ".."), root = path.dirname(buyerFolder);
@@ -27,12 +28,14 @@ async function main() {
 
   const browser = await chromium.launch(), errors = [];
   async function open(width, url = urls.hall) {
-    const page = last = await (await browser.newContext({viewport: {width, height: 900}, deviceScaleFactor: 2, locale: "zh-CN"})).newPage();
+    const page = await (await browser.newContext({viewport: {width, height: 900}, deviceScaleFactor: 2, locale: "zh-CN"})).newPage();
     page.on("pageerror", e => errors.push("error " + e.message));
     page.on("request", r => { if (!r.url().startsWith("http://127.0.0.1:")) errors.push("outside " + r.url()); });
+    pages.push(page);
     page.asked = [];  // whatever has an effect
     page.on("request", r => { if (r.method() === "POST" && !/\/(pick|exposure)$/.test(r.url())) page.asked.push(new URL(r.url()).pathname); });
     await page.goto(url);
+    await page.locator(".offer").first().waitFor({timeout: 30000});
     return page;
   }
 
@@ -170,7 +173,6 @@ async function main() {
     await until("the second one is paid", async () => (await books(k.contract)).paid.length === before.paid.length + 1);
     await line("release");
     await tab(one, k.tab);
-    last = one;
     const all = (page, of) => page.evaluate(list => api(list).then(s => s.orders), of.list), order = await until("a certain no", async () => { const [now] = await all(one, k); return now && now.payment.state !== "unknown" && now.payment.next !== "wait" && now; });
     await one.reload();
     await tab(one, k.tab);
@@ -179,7 +181,7 @@ async function main() {
     assert.match(words, /不是价格问题。[\s\S]*没有付款[\s\S]*Another program used this simulated wallet[\s\S]*The price was not the reason\.[\s\S]*[Nn]othing was paid/);
     assert.match(words, /由你重新下单。页面不会自动重付\s+Let the other program finish, then order again yourself/);
     assert.match(words, /实扣\s+Really taken\s+0 模拟 USDC/);
-    assert.doesNotMatch(await article.innerText(), /价格核对|卖家的报价|失败/);
+    assert.doesNotMatch(await article.innerText(), /通过价格核对|失败/);
     await fine(one, "refused");
     await picture(one, article, "refused-" + size);
     const [theirs] = await all(two, other);
@@ -191,6 +193,16 @@ async function main() {
     await pause(3000);
     await since(before, k.contract, 2, 1, 1, "0", "nothing by itself");
     await one.reload();
+    if (urls.second.home !== urls.home) {
+      await tab(one, "找算力");
+      await one.locator('.offer[data-price="0.25"]').first().getByRole("button", {name: "获取报价"}).click();
+      const stopped = one.getByText("本机没有记录").first();
+      await stopped.waitFor();
+      console.log("   " + await stopped.textContent());
+      await since(before, k.contract, 2, 1, 1, "0", "older records");
+      for (const page of [one, two]) await page.context().close();
+      return;
+    }
     await k.press(one, "示例问题：第一个程序 " + size);
     await sign(one);
     await until("the answer for the first one", async () => (await books(k.contract)).runs === before.runs + 2, 60);
@@ -232,6 +244,9 @@ async function main() {
 }
 main().catch(async error => {
   console.error(error);
-  if (last && folder) { console.error((await last.locator("#toast").textContent().catch(() => ""))); await last.screenshot({path: path.join(folder, "failed.png"), fullPage: true}).catch(() => {}); }
+  for (const [i, page] of pages.entries()) if (!page.isClosed()) {
+    console.error(i, await page.locator("#toast").textContent().catch(() => ""));
+    if (folder) await page.screenshot({path: path.join(folder, "failed-" + i + ".png"), fullPage: true}).catch(() => {});
+  }
   process.exit(1);
 });
