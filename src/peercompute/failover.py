@@ -13,37 +13,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .advice import passed
-from .buyer import BuyerError, Purchase, UnusableRecord, recorded_orders, stored_purchase
+from .buyer import Blocked, Purchase, UnusableRecord, recorded_orders, stored_purchase
 from .chain import UNREACHABLE, Chain, ChainError
 from .local import LockedError, file_lock
+from .payment import LONGEST_QUOTE
 
-LONGEST_QUOTE = 3600 + 60  # no quote that is valid for longer is ever accepted, see BuyerService.check_offer
 ENDED = {"never_paid", "refunded", "rejected", "settled"}
 UNCLEAR = {"unreachable", "maybe_paid", "unreadable", "in_progress"}
 NOT_USED = {"never_paid", "refunded", "rejected"}  # after these a replacement may itself be replaced
-WORDS = {
-    "unreachable": "the test chain cannot be asked about order {}",
-    "maybe_paid": "the payment of order {} may still go through",
-    "unreadable": "the record of order {} is damaged and its quote may still be paid",
-    "in_progress": "another program is working on the orders, order {} among them",
-    "not_delivered": "order {} is paid and the seller can still deliver",
-    "refund_due": "order {} is paid and overdue; get the refund first",
-    "undecided": "order {} was delivered; accept or reject it first",
-    "same_question": "the same question is still with the seller of order {}",
-    "other_market": "the same question is still open in the other market, order {}",
-    "already_switched": "order {} was already replaced by another purchase",
-    "same_seller": "order {} was with this very seller",
-    "no_record": "there is no record of order {} here",
-}
-
-
-class Blocked(BuyerError):
-    """Nothing was paid and the question went nowhere. `order` is the one to ask about instead."""
-
-    def __init__(self, code: str, order: str, wait: int | None = None):
-        super().__init__(WORDS[code].format(order) + "; nothing was paid and your question was not sent."
-                         f" See `buyer status {order}`")
-        self.code, self.order, self.wait = code, order, wait
 
 
 @dataclass(frozen=True)

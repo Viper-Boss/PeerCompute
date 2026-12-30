@@ -21,7 +21,7 @@ from eth_utils import keccak, to_checksum_address
 from web3 import Web3
 from web3.exceptions import Web3Exception
 
-from . import usdc
+from . import payment, usdc
 from .chain import UNREACHABLE, Chain, ChainError, Deployment, NotSigned, Undecided, explain, load_artifact
 from .local import LockedError, file_lock
 from .procs import spawn, stop
@@ -268,12 +268,13 @@ def agree(chain: Chain, offer, lock: Path, patience: float | None = None) -> Non
 
 
 def take_back(chain: Chain, lock: Path, order: str | None = None) -> None:
-    """After an order that was not paid. If the wallet will not sign now, the next order does it."""
+    """After an order that was not paid. If the wallet will not sign now, the next order does it. While the payment of any order
+    is unknown, every allowance stays as it is: the payment may still need it."""
     if not isinstance(chain.account, WalletAccount):
         return
     with suppress(ChainError, LockedError, *UNREACHABLE):
         if order:
             chain.account.drop(order)
         with file_lock(lock, wait=60):
-            if chain.allowance() and not chain.sending():
+            if chain.allowance() and not chain.sending() and payment.unclear(chain, lock.parent.parent) is None:
                 chain.approve(0)
