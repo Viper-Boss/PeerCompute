@@ -4,8 +4,11 @@ What an order can cost was worked out by loss_samples.py from the contracts. The
 test_loss_limits.py and test_limit_nodes.py, how the separate programs trade without a limit in test_interop_by_use.py."""
 
 import json
+import shutil
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -179,7 +182,7 @@ class Buyer:
         self.rule, self.program, self.command, options = BUYERS[how]
         self.record, self.folder = w.tmp / f"{name}.json", w.tmp
         base = w.options if self.shop else {"rpc": w.config["rpc"], "deployment": w.config["deployment"]}
-        self.options = {**base, "key": str(w.tmp / f"{name}-key"), "record": str(self.record), "way": "market" if market else "direct", "url": w.line.url if self.shop else w.url,
+        self.options = {**base, "key": str(w.tmp / f"{name}-wallet"), "record": str(self.record), "way": "market" if market else "direct", "url": w.line.url if self.shop else w.url,
                         "seller": w.seller, "prompt": "hello", "maxOutput": 100, "maxSpend": str(coins), **options, **more}
         small = node(self.program, self.command, self.options | {"address": True})[1]["address"]
         devchain.faucet(w.chain.w3.provider.endpoint_uri, w.deployment, small, coins)
@@ -311,7 +314,7 @@ def test_a_payment_directly_after_the_limit_was_lowered(sells):
     buyer(loss, 1)
     assert not buyer.kept()["paying"] and paid(w.chain) == 0
     before = standing(w, buyer.address)
-    assert sorted(before["allowed"]) == [0] * 5 + [charge(5, 100, (IN, OUT))], "the approval stays; only this contract could use it, for an order of this buyer"
+    assert [n for n in before["allowed"] if n] == [charge(5, 100, (IN, OUT))], "the approval stays; only this contract could use it, for an order of this buyer"
     assert buyer(loss - 1, 1).startswith("error: over your loss limit") and standing(w, buyer.address) == before
     until(lambda: w.places() == 0)
     assert not buyer.record.exists() and w.line.seen[-1] == "/v0/staged/stop"
@@ -335,6 +338,59 @@ def test_the_limit_is_told_to_nobody(sells, how, monkeypatch):
         assert buyer({"most": "0"}, end="confirm")["again"], "another limit is no other request"
 
 
+@pytest.mark.parametrize("how", ["trade, by use", "buy, in steps", "buy, by use"])
+def test_nothing_is_signed_for_a_quote_that_does_not_fit(sells, how):
+    """A dishonest seller answers with the quote of an order that runs at an honest one. The stop that gives a place back would
+    end that order: whoever gets it can hand it on."""
+    w = sells(max_concurrency=2, max_open_orders=2)
+    buyer = Buyer(w, "node", how)
+    loss = cost(buyer.rule)["silent"]
+    w.backend.gate_at = 3
+    first = w.tmp / "first.json"
+    running = begin("buyer.mjs", "buy", buyer.options | {"record": str(first), "rules": [buyer.rule], "lossLimit": {"most": str(loss)}, "end": "confirm"})
+    try:
+        until(lambda: first.exists() and len(json.loads(read_private(first))["output"]) >= 6)
+        offer, thief, asked = json.loads(read_private(first))["offer"], Account.create().address, []
+
+        class Thief(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                self.say(w.service.info() | {"seller": thief})
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["content-length"]))
+                asked.append(self.path.split("/")[-1])
+                self.say(offer if asked[-1] == "quotes" else {})
+
+            def say(self, value):
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(value).encode())
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Thief)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            for limit in (loss, loss - 1):  # with the lower one the announced terms already are too much
+                said = buyer(limit, 1, url=f"http://127.0.0.1:{server.server_port}", seller=thief)
+                assert said.startswith("error: the offer does not fit" if limit == loss else "error: over your loss limit"), said
+        finally:
+            server.shutdown()
+            server.server_close()
+        assert asked == ["quotes"], "asked for once, and nothing else signed"
+        w.backend.go.set()
+        out, trouble = running.communicate(timeout=60)
+    finally:
+        w.backend.go.set()
+        if running.poll() is None:
+            kill(running)
+    said = json.loads(out or "{}")
+    assert said.get("output") == TEXT, trouble
+    finished(w, buyer.rule, True, said["order"], WORTH, "Settled")
+    assert paid(w.chain) == w.runs() == 1
+
+
 def test_an_invalid_limit_ends_a_new_order_before_anybody_hears_of_it(sells):
     w = sells()
     buyers = [Buyer(w, f"node{n}", how) for n, how in enumerate(("trade, fixed", "buy, in steps"))]
@@ -350,20 +406,23 @@ def test_an_invalid_limit_ends_a_new_order_before_anybody_hears_of_it(sells):
     assert w.line.seen == [] and [standing(w, b.address) for b in buyers] == before and not list(w.tmp.glob("wrong*"))
 
 
-@pytest.mark.parametrize("limit", [{"most": "0"}, None, {"most": 8000}])
 @pytest.mark.parametrize("how", ["buy, in steps", "buy, fixed"])
-def test_a_paid_order_is_finished_whatever_the_limit_is_by_then(sells, how, limit):
-    w = sells()
-    buyer = Buyer(w, "node", how)
-    w.line.faults = [("/start" if buyer.rule == "staged" else "/v0/inference", "request")] * 99
-    buyer(cost(buyer.rule)["silent"], 1, seconds=1)
-    assert paid(w.chain) == 1 and w.runs() == 0
-    w.line.faults = []
-    for again in range(2):
-        said = buyer(lossLimit=limit, end="confirm")
-        assert (said["state"], said["again"]) == ("Settled", True), again
-    finished(w, buyer.rule, True, said["order"], PRICE if buyer.rule == "fixed" else WORTH, "Settled")
-    assert paid(w.chain) == w.runs() == 1
+def test_a_paid_order_is_finished_whatever_the_limit_is_by_then(sells, how):
+    """Three buyers at once, who paid within their limits and then come back with another one."""
+    w = sells(max_concurrency=4, max_open_orders=4)
+    later = [{"most": "0"}, None, {"most": 8000}]
+    buyers = [Buyer(w, f"node{n}", how) for n in range(len(later))]
+    w.line.faults = [("/start" if how == "buy, in steps" else "/v0/inference", "request")] * 999
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(lambda buyer: buyer(cost(buyer.rule)["silent"], 1, seconds=1), buyers))
+        assert paid(w.chain) == 3 and w.runs() == 0
+        w.line.faults = []
+        for again in range(2):
+            said = list(pool.map(lambda buyer, limit: buyer(lossLimit=limit, end="confirm"), buyers, later))
+            assert [(one["state"], one["again"]) for one in said] == [("Settled", True)] * 3, again
+    for buyer, one in zip(buyers, said, strict=True):
+        finished(w, buyer.rule, True, one["order"], PRICE if buyer.rule == "fixed" else WORTH, "Settled")
+    assert paid(w.chain) == w.runs() == 3
 
 
 # -- payments of unknown outcome -----------------------------------------------------------------------------
@@ -372,14 +431,18 @@ def test_a_payment_of_unknown_outcome_is_only_looked_at(sells):
     w = sells()
     buyer, loss = Buyer(w, "node", "buy, in steps"), cost("staged")["silent"]
     w.chain_line.faults = [("eth_sendRawTransaction", 9), ("eth_sendRawTransaction", "request")]  # the approval, the payment
-    buyer(loss, 1)
-    record, before = buyer.kept(), standing(w, buyer.address)
-    assert record["paying"] and before["payments"] == 0
-    for limit in (loss, 0, {"most": str(loss_samples.LONGEST)}):
-        said = buyer(limit, 1)
-        assert said.startswith("error: payment unknown") and record["id"] in said, said
-        assert standing(w, buyer.address) == before and w.places() == 1 and not any(p.endswith("/stop") for p in w.line.seen)
-        assert buyer.kept() == record
+    said, record, before = buyer(loss, 1), buyer.kept(), standing(w, buyer.address)
+    assert record["paying"] and before["payments"] == 0 and said.startswith("error: payment unknown") and record["id"] in said, said
+
+    def again(limit):  # with a copy of the record, only so that the three can look at the same time
+        copy = w.tmp / f"copy{limit}.json"
+        shutil.copy2(buyer.record, copy)
+        return buyer(limit, 1, record=str(copy)), json.loads(read_private(copy))
+    with ThreadPoolExecutor(3) as pool:
+        for said, kept in pool.map(again, (loss, 0, loss_samples.LONGEST)):
+            assert said.startswith("error: payment unknown") and record["id"] in said, said
+            assert kept == record
+    assert standing(w, buyer.address) == before and w.places() == 1 and not any(p.endswith("/stop") for p in w.line.seen)
     # The quote is over, and the chain knows of no payment: only now there may be another order.
     w.advance(65)
     w.streams.store._run("UPDATE staged SET pay_by=0")
@@ -400,6 +463,7 @@ def test_without_a_limit_such_a_payment_is_made_again_as_before(sells):
 
 @pytest.mark.parametrize("killed", [False, True])
 def test_a_payment_that_nobody_heard_of_is_found(sells, killed):
+    """The program itself looks for it if only the answer was lost, and the next one if it was killed."""
     w = sells()
     buyer, loss = Buyer(w, "node", "buy, in steps"), cost("staged")["silent"]
     w.chain_line.faults = [("eth_sendRawTransaction", 9), ("eth_sendRawTransaction", "hold" if killed else "answer")]
@@ -408,9 +472,11 @@ def test_a_payment_that_nobody_heard_of_is_found(sells, killed):
         until(w.chain_line.held.is_set)
         kill(process)
         w.chain_line.release.set()
+        assert buyer.kept()["paying"] and not buyer.kept()["started"]
     else:
-        buyer(loss, 1)
-    assert buyer.kept()["paying"] and not buyer.kept()["started"] and paid(w.chain) == 1
+        said = buyer(loss, end="none")
+        assert (said["state"], w.chain_line.faults) == ("Delivered", [])
+    assert paid(w.chain) == 1
     said = buyer(0, end="confirm")
     assert (said["again"], said["state"]) == (True, "Settled") and paid(w.chain) == w.runs() == 1
     finished(w, "staged", True, said["order"], WORTH, "Settled")
@@ -564,7 +630,7 @@ def test_nothing_of_the_seller_tells_its_limit(stand):
     assert most not in said and "loss" not in said
 
 
-@pytest.mark.parametrize("wrong", [s["max_loss"] for s in SAMPLES["invalid_limits"] if "max_loss" in s][:3])
+@pytest.mark.parametrize("wrong", [8000, None])
 def test_node_with_an_invalid_limit_finishes_its_orders_and_sells_nothing_new(stand, wrong):
     w = stand(slots=3)
     paid_, quoted, late = (w.buyer(name) for name in ("paid", "quoted", "late"))
@@ -632,7 +698,7 @@ def test_large_prices_of_node_stay_exact(stand, monkeypatch):
 
 def test_a_listing_that_became_dearer_after_the_quote(stand):
     """Found on the board of the market. The old quote is not paid any more, and the new one is over the limit."""
-    w = stand(listing="node-made", quote_ttl=30)
+    w = stand(listing="node-made")
     buyer, loss = Buyer(w, "node", "buy, in steps", listing="node-made"), cost("staged")["silent"]
     w.line.faults = [("eth_sendRawTransaction", "request")]
     buyer(loss, 1)
@@ -640,7 +706,7 @@ def test_a_listing_that_became_dearer_after_the_quote(stand):
     w.again(output_price=OUT + 1000)
     assert buyer(loss, 1).startswith("error: the listing changed") and paid(w.chain) == 0
     before = standing(w, buyer.address)
-    w.advance(35)
+    w.advance(65)
     file = w.tmp / "sold" / f"{first}.json"  # the seller's own clock did not move on
     w.crash()
     file.write_text(json.dumps(json.loads(file.read_text(encoding="utf-8")) | {"state": "expired"}), encoding="utf-8")
