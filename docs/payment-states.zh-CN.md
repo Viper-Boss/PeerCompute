@@ -184,7 +184,7 @@ uv run python scripts/hall_demo.py --line --wallet --json urls.json
 node tests/shared_browser.cjs urls.json
 ```
 
-- `shared_browser.cjs`：付款等待入块时杀掉大厅和钱包，再启动，然后查原单、读回答。加 `--second same`：两个大厅同时下单，都完成。再加 `--apart`：抢用序号，一单成交，一单说明原因。改用 `--second copy`：另一个文件夹付过款之后停止下新单。
+- `shared_browser.cjs`：付款等待入块时杀掉大厅和钱包，再启动，然后查原单、读回答。另有一种：付款已经入块，但回应丢了，重启后仍然连不上链，线路恢复后点“查询原单”找到这笔付款。加 `--second same`：两个大厅同时下单，都完成。再加 `--apart`：抢用序号，一单成交，一单说明原因。改用 `--second copy`：另一个文件夹付过款之后停止下新单。
 
 三个测试都按测试链核对交易次数和余额。每次各开一次演示，用新的 `urls.json`。
 

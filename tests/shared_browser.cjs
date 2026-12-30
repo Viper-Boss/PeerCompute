@@ -71,11 +71,15 @@ async function main() {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), what + " is too wide");
     assert.deepEqual((await contrast(page)).found, [], what);
   };
-  const picture = async (page, part, name) => {  // without order numbers and addresses
+  const picture = async (page, part, name) => {  // without order numbers and addresses, which are back on the page afterwards
     if (!folder) return;
     await told(page).waitFor({state: "hidden", timeout: 15000});
-    await part.evaluate(root => { const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); while (walk.nextNode()) walk.currentNode.data = walk.currentNode.data.replace(/0x[0-9a-fA-F]{2,}(…[0-9a-fA-F]+)?/g, "0x…"); });
+    await part.evaluate(root => {
+      const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (window.covered = []; walk.nextNode();) { const node = walk.currentNode; covered.push([node, node.data]); node.data = node.data.replace(/0x[0-9a-fA-F]{2,}(…[0-9a-fA-F]+)?/g, "0x…"); }
+    });
     await piece(part, path.join(folder, "shared-" + name + ".png"));
+    await page.evaluate(() => { for (const [node, data] of covered) node.data = data; });
   };
   const KINDS = {
     fixed: {contract: places.market, cap: 250000n, list: "orders", tab: "我的订单", card: "#order-", read: "取回结果（不再付款）", async press(page, question) {
@@ -158,6 +162,70 @@ async function main() {
     assert.equal(before.balance - now.balance, BigInt(order.payment.asked));
     await fine(page, "found again");
     await picture(page, article, "found-" + size);
+    await page.context().close();
+  }
+
+  // The payment is in a block, but its answer is lost and the chain stays silent. The hall and the wallet are killed and started again, which
+  // needs the chain for a moment, and then nothing gets through once more. So it is the button that finds the payment after the line is mended.
+  async function lost(kind, width, question) {
+    const k = KINDS[kind], page = await open(width), before = await books(k.contract), size = width > 1000 ? "wide" : "narrow";
+    const all = () => page.evaluate(list => api(list).then(s => s.orders), k.list), quiet = async () => assert.equal((await page.evaluate(() => api("wallet"))).wallet.pending, null, "the wallet asks again");
+    const paid = async (answers, what) => {
+      const now = await since(before, k.contract, 2, 1, answers, "0", what);
+      return now.paid.at(-1);
+    };
+    // What the page says about this order while nobody can know, and that the button sends nothing.
+    const unknown = async (order, what) => {
+      const article = page.locator(k.card + order), card = article.locator(".payment[data-state=unknown]");
+      await card.getByText("Look up this order. Do not order again").waitFor({timeout: 60000});
+      const words = await card.innerText();
+      assert.match(words, /付款未知[\s\S]*Payment unknown[\s\S]*查询原单，不要重新下单/, what);
+      assert.ok(words.includes(order.slice(0, 6)) && words.includes(order.slice(-4)), what + ": the order number");
+      assert.match(words, /实扣\s+Really taken\s+未知\s+unknown/, what);
+      assert.match(await article.innerText(), /待核实/, what);
+      assert.doesNotMatch(await article.innerText(), /失败|没有付款|未入账|[Nn]othing was paid/, what + ": not known, and yet told as a no");
+      const asked = page.asked.length;
+      await article.getByRole("button", {name: "查询原单 Look up this order"}).click();
+      await pause(1500);
+      assert.equal(page.asked.length, asked, what + ": looking it up sent something");
+      await quiet();
+      await fine(page, what);
+      return article;
+    };
+    let order;
+    await line("lose", {nth: 2, cut: true});
+    try {
+      await k.press(page, question);
+      await sign(page);
+      await until("the payment is in a block", async () => (await books(k.contract)).paid.length === before.paid.length + 1);
+      order = await paid(0, "the answer is lost");
+      await tab(page, k.tab);
+      await unknown(order, "before the program ends");
+      await page.goto("about:blank");  // so that this page cannot find out in between
+      await line("mend");
+      urls.hall = (await line("restart", {kill: true})).hall;
+      await line("cut");
+      await page.goto(urls.hall);
+      await tab(page, k.tab);
+      await picture(page, await unknown(order, "after the start"), "lost-" + size);
+      assert.equal(await paid(0, "started again"), order);
+    } finally { await line("mend"); }
+    const article = page.locator(k.card + order);
+    assert.equal(await article.locator(".payment").getAttribute("data-state"), "unknown", "still not known before somebody looks");
+    await article.getByRole("button", {name: "查询原单 Look up this order"}).click();
+    await article.locator(".payment[data-state=confirmed]").waitFor({timeout: 30000});
+    await quiet();
+    assert.equal(await paid(0, "found"), order);
+    await until("nothing on the page still doubts it", async () => await page.locator(".doubt").count() + await page.locator("main section:not([hidden]) .failed").count() === 0);
+    if (kind === "use") await page.locator("#s-text").waitFor();
+    await picture(page, page.locator("body"), "page-" + size);
+    await article.getByRole("button", {name: k.read}).click();
+    await article.getByText("已交付，待你决定").first().waitFor({timeout: 30000});
+    await quiet();
+    assert.equal(await paid(1, "read"), order, "the same order");
+    const [now] = (await all()).filter(o => o.order === order);
+    assert.equal(before.balance - (await books(k.contract)).balance, BigInt(now.payment.asked));
+    await fine(page, "found after a lost answer");
     await page.context().close();
   }
 
@@ -264,7 +332,9 @@ async function main() {
     "two programs that cannot agree, an order by use is refused, narrow": () => clash("use", 390)
   } : urls.second.home !== urls.home ? {"a folder of its own": () => apart(1280)} : {"two programs that agree, wide": () => together(1280), "two programs that agree, narrow": () => together(390), "one folder, and only one program by use": taken} : {
     "a fixed price waits for its block, wide": () => waits("fixed", 1280, "示例问题：什么是区块？"),
-    "an order by use waits for its block, narrow": () => waits("use", 390, "示例问题：什么是哈希？")
+    "an order by use waits for its block, narrow": () => waits("use", 390, "示例问题：什么是哈希？"),
+    "the answer about a fixed price is lost, wide": () => lost("fixed", 1280, "示例问题：什么是账本？"),
+    "the answer about an order by use is lost, narrow": () => lost("use", 390, "示例问题：什么是签名？")
   };
   for (const [name, work] of Object.entries(cases)) if (!only || name.includes(only)) {
     const started = Date.now();
