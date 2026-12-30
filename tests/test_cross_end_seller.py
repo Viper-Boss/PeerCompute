@@ -3,15 +3,12 @@
 A real line that breaks lies between a program and the test chain. What was sent before arrives, as it may in real life.
 """
 
-import json
 import shutil
 import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
-from http.client import HTTPConnection
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +16,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 import web3.providers.rpc.rpc
+from chain_line import ChainLine
 from conftest import PRICE
 from metered_world import Writer
 from test_api import Page as StreamPage
@@ -32,7 +30,6 @@ from test_streaming import until
 from peercompute import market as trading
 from peercompute.chain import UNREACHABLE, Chain, ChainError
 from peercompute.config import ProviderConfig
-from peercompute.hall import Hall
 from peercompute.local import load_or_create_key
 from peercompute.provider import ProviderService
 from peercompute.store import Store
@@ -40,56 +37,10 @@ from peercompute.store import Store
 UNKNOWN = "待核实"
 
 
-class Line:
-    """Between one program and the test chain. `lose`: "once", the answer to the next transaction gets lost; "cut", the
-    line stays dead from then on, until `mend`."""
-
-    def __init__(self, rpc):
-        line = self
-        self.lose, self.dead, self.passed = None, False, 0
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self):
-                said = self.rfile.read(int(self.headers["content-length"]))
-                if line.dead:
-                    return  # the connection ends without an answer
-                sends = json.loads(said).get("method") == "eth_sendRawTransaction"
-                near = HTTPConnection(rpc.removeprefix("http://"), timeout=30)
-                near.request("POST", "/", said, {"content-type": "application/json"})
-                answer = near.getresponse().read()
-                near.close()
-                if sends:
-                    line.passed += 1
-                    lost, line.lose = line.lose, None
-                    line.dead = lost == "cut"
-                    if lost:
-                        return
-                self.send_response(200)
-                self.send_header("content-type", "application/json")
-                self.send_header("content-length", str(len(answer)))
-                self.end_headers()
-                self.wfile.write(answer)
-
-            def log_message(self, *_):
-                pass
-
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.server.daemon_threads = True
-        self.url = f"http://127.0.0.1:{self.server.server_port}"
-        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
-
-    def mend(self):
-        self.dead, self.lose = False, None
-
-    def close(self):
-        self.server.shutdown()
-        self.server.server_close()
-
-
 @pytest.fixture
 def line(rpc, monkeypatch):
     monkeypatch.setattr(web3.providers.rpc.rpc, "time", SimpleNamespace(sleep=lambda _: None))  # it tries again five times
-    made = Line(rpc)
+    made = ChainLine(rpc)
     yield made
     made.close()
 
@@ -220,7 +171,7 @@ def test_the_line_breaks_right_after_it_was_sent(shop):
     for what in ACTIONS:
         (path, body), done = shop.prepare(what)
         before = count(shop.fair.chain, shop.who)
-        shop.line.lose = "cut"
+        shop.line.lose(cut=True)
         status, said = shop.press(path, body)
         if what == "price":  # the file is changed for certain, the listing perhaps
             assert status == 200 and said["listings"] == [{"name": "chat", "updated": None}]
@@ -237,7 +188,7 @@ def test_the_answer_is_lost_a_moment_before_the_block(shop):
     """The chain has the transaction and writes it a little later. That is waited for, and nothing is called unknown."""
     (path, body), done = shop.prepare("withdraw")
     before = count(shop.fair.chain, shop.who)
-    shop.line.lose = "once"
+    shop.line.lose()
     with no_blocks(shop.fair.chain), ThreadPoolExecutor(1) as pool:
         pressed = pool.submit(shop.press, path, body)
         until(lambda: count(shop.fair.chain, shop.who, "pending") == before + 1)
@@ -254,7 +205,7 @@ def test_only_the_answer_is_lost(shop):
     for what in ACTIONS:
         (path, body), done = shop.prepare(what)
         before = count(shop.fair.chain, shop.who)
-        shop.line.lose = "once"
+        shop.line.lose()
         status, said = shop.press(path, body)
         assert status == 200 and done(), (what, said)
         assert count(shop.fair.chain, shop.who) == before + 1, what
@@ -266,7 +217,7 @@ def test_nothing_is_sent_again_while_it_is_under_way(shop):
         (path, body), done = shop.prepare(what)
         before = count(chain, shop.who)
         with no_blocks(chain):
-            shop.line.lose = "cut"
+            shop.line.lose(cut=True)
             shop.press(path, body)
             shop.line.mend()
             shop.new_program()
@@ -296,7 +247,7 @@ def test_owner_gives_back_unknown_orders_once(shop):
     shop.start()
     assert set(shop.state()["status"]["recovery"]["waiting"].values()) == {"not_here"}
     before = count(chain, shop.who)
-    shop.line.lose = "cut"
+    shop.line.lose(cut=True)
     status, said = shop.press("recover", {})
     assert (status, said["unsure"]) == (503, True) and UNKNOWN in said["message"]
     shop.line.mend()
@@ -379,7 +330,7 @@ def test_claim_and_refund_happen_once(fair, line):  # noqa: F811
             program.sweep()
 
     def lost():
-        line.lose = "cut"
+        line.lose(cut=True)
         sweep(service)
         assert line.dead
         line.mend()
@@ -389,7 +340,7 @@ def test_claim_and_refund_happen_once(fair, line):  # noqa: F811
     assert count(chain, who) == before + 1
     with no_blocks(chain):
         for _ in range(2):  # the second one stays under way, and the next program does not send it again
-            line.lose = "cut"
+            line.lose(cut=True)
             sweep(service)
             line.mend()
             service = seller(fair, line)
@@ -439,7 +390,7 @@ def test_the_buyers_decision_happens_once(buyer, fair):  # noqa: F811
         return page.again(), order
 
     def lost(order, action):
-        page.line.lose = "cut"
+        page.line.lose(cut=True)
         said = page.act(order, action, 503)
         assert said.get("unsure") and UNKNOWN in said["message"] and "没有接受" not in said["message"], said
         return page.again()
@@ -475,7 +426,7 @@ def test_a_payment_is_found_by_its_order(buyer, fair, trouble):  # noqa: F811
     wanted = page.wanted(order=draft["order"])
 
     def pay():
-        page.line.lose = "once" if trouble == "once" else "cut"
+        page.line.lose(cut=trouble != "once")
         order = page.post(f"quotes/{draft['id']}/pay", wanted)["order"]
         until(lambda: page.hall._drafts[draft["id"]].state != "paying")
         return order
@@ -528,7 +479,7 @@ def test_a_decision_about_an_answer_paid_by_use(by_use, rpc, line, monkeypatch):
     page = window()
     try:
         with no_blocks(near):
-            line.lose = "cut"
+            line.lose(cut=True)
             said = page.said("POST", f"streams/{order}/reject", {"agreed": True}, 503)
             assert said["unsure"] and UNKNOWN in said["message"]
             page.hall.close()
