@@ -197,6 +197,8 @@ def test_the_chain_says_whose_listing_it_is_and_whether_it_still_counts(rpc, tmp
     put(liar, "other", text("other", seller=honest.account.address, revision=7, until=2**40))
     for wrong in (None, 5, [], {"name": {"toString": 1}}):
         put(liar, "chat", wrong, liar.revision(service_id("chat")) + 1)
+    for number, market in enumerate(({"toString": 1}, None, [deployment.market], 5)):
+        put(liar, f"odd-{number}", text(f"odd-{number}", market=market))
     honest.w3.provider.make_request("evm_mine", [])
     done = subprocess.run(["node", "--input-type=module", "-e", READ, rpc, deployment.listings, deployment.market, str(HERE / "client.mjs")],
                           capture_output=True, encoding="utf-8", timeout=60)

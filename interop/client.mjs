@@ -437,7 +437,7 @@ export async function fromBoard(chain, { listings, contract, name }) {
   }
   const found = [];
   for (const l of latest.values()) {
-    if (!same(String(l.market), contract) || l.until <= now() || l.name !== name) continue;
+    if (l.name !== name || typeof l.market !== "string" || !same(l.market, contract) || l.until <= now()) continue;
     // A later word that cannot be read, or that takes the service back, does not bring the earlier one back.
     const [newest] = await chain.read(listings, "revisionOf(address,bytes32)", ["address", "bytes32"], [l.seller, hex(keccak(utf8(name)))]);
     if (number(newest) === BigInt(l.revision)) found.push(l);
