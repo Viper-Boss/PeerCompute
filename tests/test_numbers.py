@@ -397,6 +397,18 @@ def test_fixed_price_says_the_same_on_the_page(fair, monkeypatch):  # noqa: F811
         page.hall.close()
 
 
+def test_a_silent_chain_does_not_unsay_a_no_at_a_fixed_price_either(fair, monkeypatch):  # noqa: F811
+    fair.alice.publish()
+    [entry] = fair.board()[0]
+    offer = fair.buyer.request_offer(entry.listing.url, PRICE, entry.seller)
+    real, gone = fair.chain.order, []
+    monkeypatch.setattr(fair.chain, "fund_offer", lambda offer: (gone.append(True), (_ for _ in ()).throw(NumberTaken())))
+    monkeypatch.setattr(fair.chain, "order", lambda *a, **m: (_ for _ in ()).throw(ConnectionError("gone")) if gone else real(*a, **m))
+    with pytest.raises(NumberTaken):
+        fair.buyer.fund(entry.listing.url, offer, "hello", 32, reserve=True)
+    assert list((fair.home / "orders").glob("0x*.json")) == []
+
+
 def test_a_record_of_a_certain_no_does_not_stop_the_next_order(fair, monkeypatch):  # noqa: F811
     """The place could not be given back, so the record stayed. Another program is sending something all the time."""
     fair.alice.publish()
