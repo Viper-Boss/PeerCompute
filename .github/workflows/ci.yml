@@ -17,11 +17,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, python: "3.11", halves: "1 0" }
-          - { os: ubuntu-24.04, python: "3.13", halves: "1 0" }
-          # Slower, so each half has a machine of its own. Both on one came to the limit of the job.
-          - { os: windows-2025, python: "3.12", halves: "1", part: " / first half" }
-          - { os: windows-2025, python: "3.12", halves: "0", part: " / second half" }
+          - { os: ubuntu-24.04, python: "3.11", parts: "1 2 3 0" }
+          - { os: ubuntu-24.04, python: "3.13", parts: "1 2 3 0" }
+          # Slower, so each quarter has a machine of its own. Half of the files took 46 of the 60 minutes.
+          - { os: windows-2025, python: "3.12", parts: "1", part: " / part 1 of 4" }
+          - { os: windows-2025, python: "3.12", parts: "2", part: " / part 2 of 4" }
+          - { os: windows-2025, python: "3.12", parts: "3", part: " / part 3 of 4" }
+          - { os: windows-2025, python: "3.12", parts: "0", part: " / part 4 of 4" }
     env:
       UV_PYTHON: ${{ matrix.python }}
     steps:
@@ -46,13 +48,13 @@ jobs:
       - name: Committed contract artifacts are current
         run: uv run --locked python scripts/sync_artifacts.py --check
       - name: Python tests
-        # Every file, in two halves, side by side where one machine does both.
+        # Every file, in four parts, two at a time where one machine does all.
         # Not with `&`: programs started that way ignore the interrupt that the acceptance runs end them with.
         shell: bash
         run: |
           failed=0
-          printf '%s\n' ${{ matrix.halves }} | xargs -P 2 -I{} sh -c 'uv run --locked pytest -ra --durations=10 $(ls tests/test_*.py | awk "NR % 2 == {}") > half-{}.log 2>&1' || failed=1
-          cat half-*.log
+          printf '%s\n' ${{ matrix.parts }} | xargs -P 2 -I{} sh -c 'uv run --locked pytest -ra --durations=10 $(ls tests/test_*.py | awk "NR % 4 == {}") > part-{}.log 2>&1' || failed=1
+          cat part-*.log
           exit $failed
         env:
           TWO_NODES_REPORT: two-nodes-report.json
