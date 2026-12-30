@@ -79,7 +79,7 @@ flowchart TD
 curl -X POST -H "Authorization: Bearer $KEY" http://127.0.0.1:8813/v1/orders/$ORDER/continue
 ```
 
-端口和密钥以启动 API 时终端显示的为准。
+端口和密钥以启动 API 时终端显示的为准。回复里的 `heard` 为 `false` 时，卖家还没有收到“继续”（例如正好断线）：连上后本机会再告诉它，但如果它已经不等了，回答就到第一段为止。
 
 ## 6. 复现
 
