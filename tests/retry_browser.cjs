@@ -47,10 +47,10 @@ async function main() {
   const first = await open(), buyer = await first.evaluate(() => api("state").then(s => s.address)), who = buyer.slice(2).toLowerCase().padStart(64, "0");
   const contracts = [places.staged_market, places.metered_market, places.market, places.escrow, places.staged, places.metered].filter(Boolean);
   const FUNDED = hex(keccak(utf8("Funded(bytes32,address,address,uint256,uint64)")));
-  const seller = () => {
+  const seller = (which = "request_digest IS NOT NULL") => {  // answers that were written, or other orders of the seller who is paid by use
     const db = new DatabaseSync(path.join(root, "alice", ".peercompute", "provider", STORE), {readOnly: true});
     db.exec("PRAGMA busy_timeout=5000");
-    try { return Number(db.prepare("SELECT COUNT(*) n FROM staged WHERE request_digest IS NOT NULL").get().n); } finally { db.close(); }
+    try { return Number(db.prepare("SELECT COUNT(*) n FROM staged WHERE " + which).get().n); } finally { db.close(); }
   };
   const STORE = fs.readdirSync(path.join(root, "alice", ".peercompute", "provider")).find(n => n.endsWith(".sqlite"));
   const ask = (to, data) => rpc("eth_call", {to, data}, "latest").then(BigInt);
@@ -116,6 +116,7 @@ async function main() {
     if (until) assert.equal(until.what, "quote");
     await rpc("evm_increaseTime", Math.max(until ? until.left_s : 0, 600));
     await rpc("evm_mine");
+    for (let i = 0; i < 300 && seller("state='quoted' AND deliver_by IS NULL"); i++) await pause(100);  // until the seller has seen that
   }
   // The same button after a certain no. The seller frees the place of an unpaid order some seconds after its offer has run out, and
   // refuses until then. `now`: nothing may have happened by that. wanted: null for as soon as its transaction was sent.
