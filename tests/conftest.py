@@ -48,6 +48,14 @@ class CountingBackend(SimulatedBackend):
         return super().generate(*args)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def wallets(tmp_path_factory):
+    """Programs that share a wallet line up in a folder of the user, see desk.py. Those of the tests have one of their own."""
+    with pytest.MonkeyPatch.context() as change:
+        change.setenv("PEERCOMPUTE_WALLETS", str(tmp_path_factory.mktemp("wallets")))
+        yield
+
+
 @pytest.fixture
 def rpc():
     with socket.socket() as probe:

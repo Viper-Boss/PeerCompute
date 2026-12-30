@@ -160,11 +160,12 @@ class Relay:
             self._db.close()
 
     def side(self, seller: str) -> str:
-        """Made up: sellers go to the two segments in turn, and stay there."""
+        """Made up: sellers go to the two segments in turn, and stay there. Another program over this folder may have been first."""
         with self._lock:
             if seller not in self._sides:
-                self._sides[seller] = SIDES[len(self._sides) % 2]
-                self._db.execute("INSERT INTO sides VALUES (?,?)", (seller, self._sides[seller]))
+                self._db.execute("INSERT OR IGNORE INTO sides SELECT ?, CASE count(*) % 2 WHEN 0 THEN ? ELSE ? END FROM sides",
+                                 (seller, *SIDES))
+                [(self._sides[seller],)] = self._db.execute("SELECT side FROM sides WHERE seller=?", (seller,)).fetchall()
             return self._sides[seller]
 
     def reaches(self, seller: str) -> bool:
