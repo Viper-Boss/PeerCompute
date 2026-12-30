@@ -211,8 +211,8 @@ function showReplacing() {
   button(box, "不换了", "plain", async () => { replacing = null; if (draft) await dropQuote(true); await loadMarket(); });
 }
 
-// From the payment as the program read it: true, false once it is certain, null while nobody can say or it is still at work.
-const wasPaid = ({payment, under_way, phase}) => payment.state === "confirmed" || (payment.state === "unknown" || payment.next === "wait" || under_way || phase === "paying" ? null : false);
+// From the payment as the program read it: true, false or the reason once it is certain that it was not, null while nobody can say or it is still at work.
+const wasPaid = ({payment, under_way, phase, trouble}) => payment.state === "confirmed" || (payment.state === "unknown" || payment.next === "wait" || under_way || phase === "paying" ? null : trouble || false);
 
 // -- one quote, up to the payment -------------------------------------------------------------------
 async function getQuote(r, haggle) {
@@ -351,7 +351,7 @@ function showQuote() {
     if (ends <= 0) {
       clearInterval(quoteTimer);
       box.querySelectorAll("button.do").forEach(b => { b.disabled = true; });
-      note(box, "报价或预留已过期，没有付款。请取消后重新获取报价。", "amber");
+      note(box, "报价或预留已过期。" + (doubts.has(d.order) ? "是否已经付款还不知道，请先点“去核实”，不要重新下单。" : "没有付款。请取消后重新获取报价。"), "amber");
     }
   };
   tick();

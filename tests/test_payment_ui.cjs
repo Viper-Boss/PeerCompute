@@ -79,6 +79,8 @@ assert.match(place.textContent, /已经到期/);
 const above = new Element("div");
 page.allowanceNote(above, [{contract: "market_staged", amount: "8000", order, at: 1_800_000_000}, {contract: "direct", amount: null, order: null, at: null}, {contract: "later kind", amount: "1", order: null, at: null}]);
 for (const words of ["市场，按量，分段确认", "market, by use, confirmed in steps", "直连，固定价", "未知|unknown", "later kind", "授权不是付款", "0.000001 模拟 USDC"]) assert.ok(above.textContent.includes(words), words);
+page.allowanceNote(above, null);
+assert.ok(above.children.length === 1 && /授权余额未知.*Allowances unknown/.test(above.textContent) && !/ 0 /.test(above.textContent));
 for (const none of [[], undefined]) { page.allowanceNote(above, none); assert.equal(above.children.length, 0); }
 
 // -- what "去核实" may say about a payment with a fixed price
@@ -86,4 +88,5 @@ const says = (state, more) => page.wasPaid({payment: {...base, state, next: "ord
 assert.equal(says("confirmed"), true);
 assert.equal(says("unknown"), null);
 for (const state of ["refused", "authorised_unpaid", "not_authorised"]) { assert.equal(says(state), false, state); assert.equal(says(state, {phase: "paying"}), null, state); }
+assert.equal(says("refused", {trouble: "超过限额。没有付款。"}), "超过限额。没有付款。");
 console.log("ok");

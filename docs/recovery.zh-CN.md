@@ -125,6 +125,8 @@ uv run peercompute buyer reconcile --accept
 2. 交易还没入块时仍是待核实，再点一次操作会被拒绝。重启程序、换一个窗口也一样。
 3. 查到了，才写明已经生效或没有生效。没有生效时可以再操作一次。
 
+买家的付款另有一张卡片，写明订单号、实扣和授权余额，见[付款到底成没成](payment-states.zh-CN.md)。
+
 ## 4. 实测
 
 种子 22，199 次试验，[完整结果](results/recovery.json)：
