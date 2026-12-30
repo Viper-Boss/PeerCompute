@@ -279,6 +279,39 @@ def test_block_that_is_gone_means_that_the_chain_went_back(world, monkeypatch):
     assert w.provider.recovery.view() == {"checked": True, "holds_new_orders": True, "waiting": {order.order_id: "not_on_the_chain"}}
 
 
+@pytest.mark.parametrize("noted", ["in the same sweep", "by the request of the buyer"])
+def test_chain_goes_back_to_a_point_after_the_last_look(world, noted):
+    """The payment came after the block that the last sweep remembered, and that block is still there."""
+    w = world
+    rpc = w.chain.w3.provider.make_request
+    w.provider.sweep()
+    point = rpc("evm_snapshot", [])["result"]
+    order = w.buy()
+    if noted == "in the same sweep":
+        w.provider._notice_payments()
+    else:
+        w.buyer.collect(order, wait=5)
+    assert rpc("evm_revert", [point])["result"] and w.chain.order(order.order_id).state == "None"
+    w.provider.sweep()
+    assert w.provider.recovery.view()["waiting"] == {order.order_id: "not_on_the_chain"} and not w.provider.takes_orders()
+
+
+def test_claim_that_the_chain_has_forgotten_before_the_next_look(world, monkeypatch):
+    """The seller got its money in the sweep, after that had compared the chain. It asks for it again."""
+    w = world
+    rpc, order, points, notice = w.chain.w3.provider.make_request, w.buy(), [], w.provider._notice_payments
+    w.buyer.collect(order, wait=5)
+    w.advance(w.chain.order(order.order_id).review_by - w.chain.block_time() + 1)
+    monkeypatch.setattr(w.provider, "_notice_payments", lambda: (points.append(rpc("evm_snapshot", [])["result"]), notice()))
+    w.provider.sweep()
+    assert w.chain.order(order.order_id).state == "Settled" and w.balances() == (START - PRICE, PRICE, 0)
+    monkeypatch.undo()
+    assert rpc("evm_revert", points)["result"] and w.chain.order(order.order_id).state == "Delivered"
+    w.provider.sweep()
+    w.provider.sweep()
+    assert w.chain.order(order.order_id).state == "Settled" and w.balances() == (START - PRICE, PRICE, 0) and w.backend.calls == 1
+
+
 # -- buyer ----------------------------------------------------------------------------------------------
 def test_buyer_who_lost_sight_of_a_payment_buys_nothing_new(world):
     w = world
