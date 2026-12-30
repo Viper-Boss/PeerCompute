@@ -432,12 +432,16 @@ def test_a_paid_order_is_finished_whatever_the_limit_is_by_then(sells, how):
 
 
 # -- payments of unknown outcome -----------------------------------------------------------------------------
+SILENT = [("eth_sendRawTransaction", "request"), *[("jsonrpc", "request")] * 999]  # it does not arrive, and the chain says nothing more
+
+
 def test_a_payment_of_unknown_outcome_is_only_looked_at(sells):
     """It was sent, and the chain has nothing: it may still be under way."""
     w = sells()
     buyer, loss = Buyer(w, "node", "buy, in steps"), cost("staged")["silent"]
-    w.chain_line.faults = [("eth_sendRawTransaction", 9), ("eth_sendRawTransaction", "request")]  # the approval, the payment
+    w.chain_line.faults = [("eth_sendRawTransaction", 9), *SILENT]  # the approval
     said, record, before = buyer(loss, 1), buyer.kept(), standing(w, buyer.address)
+    w.chain_line.faults = []
     assert record["paying"] and before["payments"] == 0 and said.startswith("error: payment unknown") and record["id"] in said, said
 
     def again(limit):  # with a copy of the record, only so that the three can look at the same time
@@ -519,11 +523,11 @@ def test_trade_says_that_it_does_not_know(sells):
     buyers = {name: [Buyer(w, name + str(n), how) for n, how in enumerate(ways)] for name in ("node", "other")}  # one after the other: one faucet
     try:
         def order(name, number, lost, code, **changes):
-            lines[number].faults = [("eth_sendRawTransaction", 9), ("eth_sendRawTransaction", lost)]  # the approval, the payment
+            lines[number].faults = [("eth_sendRawTransaction", 9), *lost]  # the approval, the payment
             buyer = buyers[name][number]
             return buyer.rule, buyer(cost(buyer.rule)["silent"], code, rpc=lines[number].url, **changes)
         with ThreadPoolExecutor(2) as pool:
-            for rule, said in pool.map(lambda n: order("node", n, "request", 1), range(2)):
+            for rule, said in pool.map(lambda n: order("node", n, SILENT, 1), range(2)):
                 assert said.startswith("error: payment unknown"), said
                 names[rule], = re.findall("0x[0-9a-f]{64}", said)
                 assert contract(w, rule, True).order(names[rule]).state == "None"
@@ -532,7 +536,7 @@ def test_trade_says_that_it_does_not_know(sells):
             w.service._slots.cancel(names["fixed"])
             assert not any(p.endswith("/stop") for p in w.line.seen) and paid(w.chain) == 0
             # The same with a payment that is there: looked up and not made again.
-            for rule, said in pool.map(lambda n: order("other", n, "answer", 0, end="confirm"), range(2)):
+            for rule, said in pool.map(lambda n: order("other", n, [("eth_sendRawTransaction", "answer")], 0, end="confirm"), range(2)):
                 finished(w, rule, True, said["order"], PRICE if rule == "fixed" else WORTH, "Settled")
         assert paid(w.chain) == w.runs() == 2
     finally:
