@@ -263,6 +263,40 @@ def test_an_allowance_changed_without_a_desk_is_called_so(two, alone, monkeypatc
     assert (two.funded(), two.records(one), two.reserved(), one.chain.allowance()) == (0, 0, 0, 7)
 
 
+def late(chain, monkeypatch, quote):
+    """The turn comes when the quote is over."""
+    real = payment.turn
+
+    def turn(*given):
+        chain.w3.provider.make_request("evm_increaseTime", [quote().expiresAt - chain.block_time() + 1])
+        mine(chain)
+        return real(*given)
+
+    monkeypatch.setattr(payment, "turn", turn)
+
+
+def test_nothing_is_allowed_for_a_quote_that_ended_while_waiting(two, monkeypatch):
+    one, offers = two.one, []
+    real = one.chain.order
+    monkeypatch.setattr(one.chain, "order", lambda order, *a, **m: (offers.append(order), real(order, *a, **m))[1])
+    late(one.chain, monkeypatch, lambda: one.record(offers[-1]).offer.quote)
+    with pytest.raises(ChainError, match="expired"):
+        two.w.buy(one)
+    assert (count(one.chain, two.who, "pending"), two.records(one)) == (0, 0)
+
+
+@pytest.mark.parametrize("reserve", [False, True])
+def test_nor_at_a_fixed_price(fair, monkeypatch, reserve):  # noqa: F811
+    fair.alice.publish()
+    [entry] = fair.board()[0]
+    offer = fair.buyer.request_offer(entry.listing.url, PRICE, entry.seller)
+    late(fair.chain, monkeypatch, lambda: offer.quote)
+    before = count(fair.chain, fair.chain.account.address, "pending")
+    with pytest.raises(ChainError, match="expired"):
+        fair.buyer.fund(entry.listing.url, offer, "hello", 32, reserve=reserve)
+    assert count(fair.chain, fair.chain.account.address, "pending") == before and fair.chain.allowance() == 0
+
+
 def test_waiting_ends_and_says_so(two, monkeypatch):
     one = two.one
     monkeypatch.setattr(desk, "ALLOWANCE", 0.3)
