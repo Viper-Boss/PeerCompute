@@ -172,7 +172,30 @@ A shorter question does not help here, so it is not named.
 ## 7. Results of the exercise
 
 <!-- drill:en -->
-The results of the exercise with separate programs are still to come.
+In `scripts/limit_nodes.py` buyers, sellers and the hall each have a folder, a key and a process of their own. They meet only over local HTTP and on the test chain. The drill works out the losses again from the rules of the contract, without the code of the program.
+
+The last run took 55.6 seconds: all 20 parts passed, 22 orders were finished and 25 were refused as expected.
+
+- A loss **equal** to the limit: the order goes through. **One base unit more**: refused. Tried with the fixed price and both rules by use, and for buyer and seller.
+- A higher price in a new quote, a lost connection, a killed program, a restart, a damaged file: the limit still holds.
+- After each refusal: no payment, no inference, no slot still taken. Only the one that lowered the limit after the allowance left an allowance of 250001, which the next order used.
+- Orders that were paid before a limit was lowered are finished as usual.
+- Each of the 22 orders adds up: locked = back + net + fee. The fee is 1% in the market and 0 for a direct order. Nothing was left in the contracts.
+
+Some of the orders, in base units:
+
+| Order | Locked | Back to the buyer | Seller, net | Fee | Who lost how much / limit |
+|---|---:|---:|---:|---:|---|
+| Fixed price, market, buyer rejects | 250001 | 125001 | 123750 | 1250 |  |
+| By use, market, buyer rejects | 65105 | 26002 | 38712 | 391 |  |
+| By use, direct, buyer rejects | 65105 | 26002 | 39103 | 0 |  |
+| By use, direct, seller reports a step too much, buyer objects | 65105 | 18002 | 47103 | 0 | Buyer 8000 / 8550 |
+| By use, direct, seller reports a step too much, buyer pays it | 65105 | 10001 | 55104 | 0 | Buyer 16001 / 17101 |
+| By use, market, buyer denies what arrived | 65105 | 56555 | 8465 | 85 | Seller 8551 / 8551 |
+
+The last three are lies as in the [usage fraud exercise](usage-fraud.zh-CN.md). Whoever lied still gained something, but not more than the limit.
+
+All of it ran on one computer, with a fixed text instead of a model. Other networks were not tried.
 <!-- /drill:en -->
 
 ## 8. Limits of this protection
@@ -183,6 +206,8 @@ The results of the exercise with separate programs are still to come.
 - A lower limit leaves fewer sellers. With a fixed price the whole price may be lost, so a low limit may leave nothing to buy.
 - **The buyer's limit is no rule of the contract.** It binds every PeerCompute program that orders from that folder: the pages, the commands, the local API and direct use of the Python classes. But whoever holds the buyer's key can sign a payment with another program. The two separate Node examples in `interop/` do not read the file.
 - **The seller's limit can be found out roughly.** The program never sends the number. But a buyer who asks for quotes of different sizes sees which ones are refused.
+- **A refused order can use up a quote.** A seller allows each buyer three reservations or quotes by use without a payment in ten minutes. That rule is not new. An order that your own limit refuses only after the seller was asked counts, so you may have to wait for up to ten minutes. The page refuses earlier, from the announced price, and then usually no quote is used up.
+- **The message that gives the slot back can get lost.** Then the slot stays taken until it runs out. For an order by use that is 30 seconds after the last moment to pay.
 - A program that can change files on your computer can change the limit, too.
 - A refusal after the allowance can leave a test-coin allowance, without any payment.
 - Tried on a local test chain only. The contract is unaudited.
@@ -199,6 +224,8 @@ The results of the exercise with separate programs are still to come.
 
 ```bash
 uv run pytest tests/test_exposure.py tests/test_loss_limits.py tests/test_loss_limits_ui.py
+uv run python scripts/limit_nodes.py          # the exercise with separate programs, about a minute
+uv run python scripts/limit_nodes.py --json   # the whole report
 ```
 
 The check in a browser needs Playwright. First start the demo:
