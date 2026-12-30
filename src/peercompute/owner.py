@@ -21,11 +21,11 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from web3.exceptions import ContractLogicError
 
-from . import casefile, disputes, idle, market, settlement
+from . import casefile, disputes, exposure, idle, market, settlement
 from .chain import UNREACHABLE, ChainError, StagedOrder, Unsure
 from .config import ProviderConfig
 from .income import Income
-from .protocol import Delivery, fee_on
+from .protocol import NOWHERE, Delivery, Quote, fee_on
 from .provider import ProviderService, Refused
 from .webui import Yes
 
@@ -55,6 +55,11 @@ class PriceWanted(Wanted):
     version: str  # of the settings the owner was looking at
     price: Units | None = None
     pricing: Moving | None = None
+
+
+class LimitsWanted(Wanted):
+    version: str
+    max_loss: str | None = Field(pattern=r"^(0|[1-9][0-9]{0,30})$")  # null: no limit any more
 
 
 class IdleWanted(Wanted):
@@ -164,7 +169,7 @@ def _replace(path: Path, data: bytes) -> None:
 
 
 def _fixed_part(config: ProviderConfig) -> dict:
-    said = config.model_dump(mode="json", exclude={"pricing", "idle"})
+    said = config.model_dump(mode="json", exclude={"pricing", "idle", "limits"})
     said["offer"].pop("price")
     return said
 
@@ -218,9 +223,32 @@ class Owner:
                                  for k, v in said.items()},
             "idle": rules and {**{k: getattr(rules, k) for k in IdleWanted.model_fields if k != "version"},
                                "allowed": permitted, "listing": rules.listing},
+            "limits": self._limits(config),
             "orders": self.orders(), "listings": listings, "income": income,
             "sending": sending,  # a transaction is under way, so what is not seen yet may still come
         }
+
+    def _limits(self, config: ProviderConfig) -> dict:
+        """The most this owner accepts to lose with one order, next to the largest one of each kind that is offered now."""
+        most, service = config.limits and config.limits.max_loss, self.service
+
+        def compared(quote) -> dict:
+            try:
+                loss = exposure.of(quote).seller()
+            except exposure.Unknown:
+                return {"seller": None, "fits": most is None}
+            return {"seller": str(loss), "fits": most is None or loss <= most}
+
+        price, nobody = config.pricing.cap if config.pricing else config.offer.price, service.address
+        now = {"fixed": compared(Quote(
+            buyer=nobody, seller=nobody, token=service.chain.deployment.token, amount=price, termsHash=NOWHERE, expiresAt=0,
+            deliveryWindow=config.offer.delivery_window, reviewWindow=config.offer.review_window, nonce=NOWHERE))}
+        for kind in service.by_use:
+            if kind.announce():
+                largest = kind.draft(nobody, config.terms.max_prompt_chars, kind.rules.max_output_chars, 0)
+                least = min(kind.rules.max_output_chars, -(-1000 // kind.rules.output_price))  # one for nothing is no order
+                now[kind.name] = {**compared(largest), "smallest_fits": compared(kind.draft(nobody, 1, least, 0))["fits"]}
+        return {"max_loss": None if most is None else str(most), "now": now}
 
     def orders(self) -> list[dict]:
         """Those not finished yet, with what they would bring. Buyers appear by the start of their address only."""
@@ -322,6 +350,9 @@ class Owner:
         try:
             if ProviderConfig.model_validate(tomllib.loads(text)) != self.service.config:
                 raise Refused(409, "restart_needed", "the file was edited since the start")
+            if section == "limits" and self.service.config.limits is None:  # files made before there was this section
+                ending = "\r\n" if "\r\n" in text else "\n"
+                text += ("" if text.endswith("\n") else ending) + f"{ending}[limits]{ending}"
             new_text = edit(text, section, changes)
             config = ProviderConfig.model_validate(tomllib.loads(new_text))
         except ValidationError:
@@ -358,6 +389,14 @@ class Owner:
             else:
                 self._change(wanted.version, "offer", {"price": int(wanted.price)})
             return {"saved": True, "listings": self._relist()}
+
+    def change_limits(self, wanted: LimitsWanted) -> dict:
+        """For quotes and reservations from now on. What is paid is carried out, whatever the limit is by then."""
+        with self._lock:
+            if wanted.max_loss is None and self.service.config.limits is None and wanted.version == self._read()[1]:
+                return {"saved": True}  # there is nothing to take out of the file
+            self._change(wanted.version, "limits", {"max_loss": None if wanted.max_loss is None else int(wanted.max_loss)})
+        return {"saved": True}
 
     def change_idle(self, wanted: IdleWanted) -> dict:
         if self.service.config.idle is None:

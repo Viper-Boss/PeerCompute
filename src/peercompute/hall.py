@@ -10,7 +10,7 @@ import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Literal
@@ -18,13 +18,14 @@ from typing import Annotated, Literal
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import adaptive, casefile, comparison, disputes, failover, negotiation, pace, sampling, selection, settlement, wallet
+from . import adaptive, casefile, comparison, disputes, failover, losslimit, negotiation, pace, sampling, selection, settlement, wallet
 from . import review as reviewing
 from . import market as trading
 from .advice import advise
 from .api import Requests, Wish
-from .buyer import BuyerError, BuyerService, Purchase, SavedAnswer, UnusableRecord, require_all_known, stored_purchase
+from .buyer import BuyerError, BuyerService, LossUnknown, OverLossLimit, Purchase, SavedAnswer, UnusableRecord, require_all_known, stored_purchase
 from .chain import UNREACHABLE, ChainError, MarketChain, NotSigned
+from .exposure import BuyerLimit
 from .market import Entry
 from .performance import summary
 from .protocol import NOT_PROOF, Offer, PricedOffer, digest, fee_on
@@ -102,6 +103,18 @@ class StreamWanted(Body):
     shown: list[dict] | None = Field(None, min_length=2, max_length=2)  # model and prices as the page got them, compared with what holds now
     step: int = Field(ge=0, lt=2**32)  # of the rule the page showed: 0 for the earlier one, without confirmations
     agreed: Yes
+
+
+class LimitWanted(Body):
+    most: str | None = Field(pattern=rf"^({losslimit.AMOUNT})$")  # null: no limit any more
+    silent: bool = True
+
+
+class ExposureWanted(Body):
+    listing: str = Field(max_length=200)
+    revision: int = Field(ge=1)
+    input: int = Field(ge=0, lt=2**32)
+    output: int = Field(ge=1, lt=2**32)
 
 
 class LowerWanted(Body):
@@ -413,7 +426,26 @@ class Hall:
             "trouble": d.trouble and {"error": d.trouble.code, "message": d.trouble.message}, "may_be_paid": d.paid_out,
             "instead_of": d.instead_of and {"order": d.instead_of.order, "seller": d.instead_of.seller,
                                             "amount": str(d.instead_of.amount), "back": str(d.instead_of.back)},
+            **losslimit.compare(self.home, quote),
         }
+
+    def set_limit(self, wanted: LimitWanted) -> dict:
+        """The most one order may cost this buyer in a dispute. Orders that are paid already go on as they are."""
+        losslimit.save(self.home, None if wanted.most is None else BuyerLimit(int(wanted.most), wanted.silent))
+        return losslimit.view(self.home)
+
+    @contextmanager
+    def _within_limit(self, draft: Draft):
+        """Over the own limit nothing is paid. Then the seller need not keep the slot, and this quote gets no other."""
+        try:
+            draft.service.require_loss_limit(draft.offer.quote)
+            yield
+        except (OverLossLimit, LossUnknown) as error:
+            if draft.state == "reserved":
+                with suppress(BuyerError, ConnectionError):
+                    draft.service.release(draft.entry.listing.url, draft.order_id)
+                draft.state, draft.trouble = "failed", explain(error)
+            raise
 
     def reserve(self, draft_id: str) -> dict:
         """The seller keeps a slot for a short time. Still nothing on the chain. Again: the same reservation."""
@@ -421,8 +453,9 @@ class Hall:
         with draft.lock:
             if draft.state not in ("quoted", "reserved"):
                 raise Problem("not_open", "这份报价已经用过或取消了。")
-            self._confirmed(draft.service, draft.entry)
-            got = draft.service.reserve(draft.entry.listing.url, draft.offer)
+            with self._within_limit(draft):
+                self._confirmed(draft.service, draft.entry)
+                got = draft.service.reserve(draft.entry.listing.url, draft.offer)
             draft.state, draft.held_until = "reserved", got.expiresAt
         return self._draft_view(draft)
 
@@ -463,8 +496,9 @@ class Hall:
                 raise Problem("expired", "报价已过期，没有付款。请重新获取报价。")
             if draft.held_until <= time.time():
                 raise Problem("reservation_over", "预留已结束，没有付款。请重新获取报价。")
-            # `fund` asks this again under its lock. Here it only gives a quick answer.
-            self._guard(draft, wanted.prompt, draft.order_id)
+            # `fund` asks both again under its lock. Here they only give a quick answer, before the wallet is asked.
+            with self._within_limit(draft):
+                self._guard(draft, wanted.prompt, draft.order_id)
             draft.state = "paying"
             self.jobs[draft.order_id] = Job("paying", about={
                 "amount": str(quote.amount), "seller": quote.seller, "model": label(terms.model)})
@@ -716,6 +750,18 @@ def hall_app(hall: Hall) -> FastAPI:
         else:
             held.switch(said.account, said.chain)
         return {"wallet": held.view()}
+
+    @app.get("/api/limit")
+    def limit():
+        return losslimit.view(hall.home)
+
+    @app.post("/api/limit")
+    def set_limit(wanted: LimitWanted):
+        return hall.set_limit(wanted)
+
+    @app.post("/api/streams/exposure")
+    def at_stake(wanted: ExposureWanted):
+        return hall.streams.at_stake(wanted.listing, wanted.revision, wanted.input, wanted.output)
 
     @app.get("/api/market")
     def market():
