@@ -77,6 +77,12 @@ class Program:
         """Until this program has come to the call that its line holds."""
         until(lambda: self.line.state()["held"], what="the call that is held")
 
+    def waits(self, kind="staged"):
+        """Until its order has a record, which is written after all checks and before the wallet is asked for its turn. It still sends nothing."""
+        until(lambda: list((self.home / kind).glob("0x*.json")), what="the record")
+        time.sleep(1)
+        assert self.line.state()["sent"] == 0, "it does not wait"
+
     def agree(self):
         """What a person does who agrees to all that the simulated wallet asks."""
         asked = self.said("wallet")["wallet"]["pending"]

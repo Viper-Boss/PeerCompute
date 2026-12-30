@@ -204,8 +204,8 @@ def test_different_orders_at_the_same_moment(two, folder, contract):
     press = lambda: other.ask("second", "other", None, shop=1)  # noqa: E731
     order = other.fixed(shop=1) if contract == "another" else None
     told = None if order else press()
-    time.sleep(1.5)
-    assert other.line.state()["sent"] == 0, "it waits"
+    if not (told and "error" in told):
+        other.waits("orders" if order else "staged")
     one.line.release()
     first = is_paid(one.over("first"))
     if folder == "one" and told:  # only one program at a time orders by use over one folder: a no at once, before a seller was asked
@@ -279,8 +279,7 @@ def test_the_first_program_is_killed(two, at):
     one.ask("first")
     one.held()
     other.ask("second", "other", shop=1)
-    time.sleep(1)
-    assert not other.look("second")["over"] and other.line.state()["sent"] == 0, "it waits"
+    other.waits()
     began = time.monotonic()
     one.end(kill=True)
     second = is_paid(other.over("second"))
