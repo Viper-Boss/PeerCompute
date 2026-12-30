@@ -12,6 +12,7 @@ const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = proc
 const rpc = (method, ...params) => fetch(urls.chain, {method: "POST", headers: {"content-type": "application/json"},
   body: JSON.stringify({jsonrpc: "2.0", id: 1, method, params})}).then(r => r.json()).then(r => r.result);
 
+let last = null;  // the page of the buyer, to say what was on it when something failed
 (async () => {
   const browser = await chromium.launch(), seen = [];
   for (const [size, width] of [["wide", 1280], ["narrow", 390]]) {
@@ -38,6 +39,7 @@ const rpc = (method, ...params) => fetch(urls.chain, {method: "POST", headers: {
     const agree = async (page, name) => { const box = page.locator("dialog:not(#wallet)"); await box.getByRole("checkbox").last().check(); await box.getByRole("button", {name}).click(); };
     const page = await open(urls.hall), own = page.locator("#own"), quote = page.locator("#quote"), cost = page.locator("#s-cost"), told = page.locator("#s-refused");
     const offer = page.locator('.offer[data-price="0.25"]').first(), go = page.getByRole("button", {name: "核对并开始"});
+    last = page;
     const state = () => page.evaluate(() => api("state")), who = (await state()).address;
     // What the buyer has on the chain: transactions sent, coins, and test coins for them.
     const chain = async () => [Number(await rpc("eth_getTransactionCount", who, "latest")), (await state()).balance, await rpc("eth_getBalance", who, "latest")];
@@ -147,7 +149,7 @@ const rpc = (method, ...params) => fetch(urls.chain, {method: "POST", headers: {
     let first = true;
     await page.route("**/api/streams/exposure", async route => { const late = first; first = false; const answer = await route.fetch(); if (late) await new Promise(go => setTimeout(go, 1500)); await route.fulfill({response: answer}); });
     await page.locator("#s-most").fill("400");
-    await page.waitForTimeout(400);
+    await page.waitForTimeout(700);
     await page.locator("#s-most").fill("100");
     await cost.getByText("在你的限额内：争议时最多损失 0.041").waitFor();
     await page.waitForTimeout(1600);
@@ -238,4 +240,4 @@ const rpc = (method, ...params) => fetch(urls.chain, {method: "POST", headers: {
   await browser.close();
   assert.deepEqual(seen, []);
   console.log("PASS: loss limits of buyer and seller, refusals without a transaction, ways, reload, damaged file, wide 1280 and narrow 390");
-})().catch(e => { console.error(e); process.exit(1); });
+})().catch(async e => { console.error(e, last && await last.locator("main").innerText().catch(() => "")); process.exit(1); });

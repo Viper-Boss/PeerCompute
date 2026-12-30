@@ -5,7 +5,7 @@ const NO_PROOF = "只管金额，不能证明用了哪个模型，也不保证�
 let own = null, ownOpen = false;  // {limit: {most, silent} or null, damaged}
 
 // Asks when the typing pauses, and once more before a payment. Only the answer to the latest question counts: a late one is thrown away.
-function latest(ask, show, pause = 250) {
+function latest(ask, show, pause = 500) {
   let turn = 0, timer = null, asked = null;
   const run = async (what, mine) => {
     let got;
