@@ -309,8 +309,10 @@ class WalletRun(RetryRun):
 
     def part(self, name: str, action) -> None:
         """A part that fails is written down with what was said and counted, and the next one is tried all the same."""
+        began = time.monotonic()
         try:
             super().part(name, self.sellers[0], action)
+            self.results[-1]["seconds"] = round(time.monotonic() - began, 1)
         except Failed as error:
             if self.stop_at < time.monotonic():
                 raise
