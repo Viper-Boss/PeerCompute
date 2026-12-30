@@ -23,13 +23,10 @@
         direct_free: 'Direct Free'
       },
       channelLabel: 'Settlement Route',
-      channelMarketplace: 'Marketplace (1%/trade)',
+      channelMarketplace: 'Marketplace (1%/order)',
       channelDirect: 'Direct (0% fee)',
-      feeRoundingLabel: 'Per-Trade 1% Fee Rounding',
-      roundingCeil: 'Round Up (ceil)',
-      roundingFloor: 'Round Down (floor)',
-      feeRoundingHintCeil: 'Conservative default: charges ceil(price / 100) µUSDC on each marketplace trade.',
-      feeRoundingHintFloor: 'Alternative lower-bound mode: charges floor(price / 100) µUSDC per marketplace trade.',
+      routeHintMarketplace: 'Each request is modeled as one independently settled order. Marketplace contract fee: floor(gross × 100 / 10000) µUSDC per order (never merged across orders).',
+      routeHintDirect: 'Each request is modeled as one independently settled order. Direct settlement charges 0 µUSDC maintenance fee.',
       pricingSectionTitle: 'Pricing & Volume',
       lblPriceUsdc: 'Price per request (mock USDC)',
       lblRequestsPerDay: 'Requests per day',
@@ -54,7 +51,7 @@
         invalid: 'Invalid Input'
       },
       breakdownHeading: 'Revenue & Cost Breakdown',
-      routeMarketplaceTag: 'Marketplace (1%/trade)',
+      routeMarketplaceTag: 'Marketplace (1%/order)',
       routeDirectTag: 'Direct (0% fee)',
       legFeeLabel: 'Fee',
       legBusyLabel: 'Busy Power',
@@ -73,7 +70,7 @@
       thDirect: 'Direct (0%)',
       thDelta: 'Direct Advantage',
       rowGross: 'Gross Revenue',
-      rowFeePerTrade: 'Fee / Trade',
+      rowFeePerTrade: 'Fee / Order',
       rowTotalFee: 'Total Fee',
       rowEffectiveFee: 'Effective Fee %',
       rowElectricity: 'Total Electricity',
@@ -83,9 +80,9 @@
       bUnitsTitle: 'Units',
       bUnitsBody: '1 mock USDC = 1,000,000 µUSDC (6 decimals, matching ERC-20 USDC and PeerCompute config/provider.simulated.toml). Power is in watts (W), energy in kWh (exact integer cWh = 10⁻⁵ kWh internally), and time in hours to 0.01 h precision.',
       bAssumptionsTitle: 'Key Assumptions',
-      bAssumptionsBody: 'Assumes 1 USD = 1 mock USDC for electricity conversion, uniform per-request price, 100% confirmed settlement (no rejections or timeouts), and constant wall-socket wattage during busy and idle hours.',
+      bAssumptionsBody: 'Assumes each simulated request equals one independently settled order (orders are never merged before fee truncation), 1 USD = 1 mock USDC for electricity conversion, uniform per-request price, 100% confirmed settlement (no rejections or timeouts), and constant wall-socket wattage during busy and idle hours.',
       bRoundingTitle: 'Integer Rounding Rules',
-      bRoundingBody: 'All calculations use exact JavaScript BigInt integer arithmetic (zero floating-point math). Marketplace 1% fee is applied per trade (ceil default or floor) before multiplying by request count. Busy and idle electricity costs each round up (ceil) to 1 µUSDC so totals never understate cost. Break-even price is the exact minimum integer µUSDC where net profit ≥ 0.',
+      bRoundingBody: 'All calculations use exact JavaScript BigInt integer arithmetic (zero floating-point math). Matching PeerCompute #39 (9afab84b) PeerComputeMarket, PeerComputeMetered, and PeerComputeStaged contracts, marketplace fee is truncated per settled order as floor(gross × 100 / 10000) µUSDC; direct route fee is 0. Busy and idle electricity costs each round up (ceil) to 1 µUSDC so totals never understate cost. Break-even price is the exact minimum integer µUSDC where net profit ≥ 0.',
       bExcludedTitle: 'Not Modeled (Boundaries)',
       bExcludedBody: 'Excludes hardware depreciation, cooling/HVAC overhead, internet/relay bandwidth, blockchain gas or L2 bridge fees, taxes, FX slippage, downtime penalties, buyer rejections (50/50 split), refunds, dynamic pricing, and real demand. Fictional local simulation only — no yield promise.',
       footerText: 'PeerCompute local simulation tool · Fictional data only · No wallet, no real assets, no yield guarantee.',
@@ -104,12 +101,12 @@
       warnings: {
         zero_requests_with_busy_hours: 'Requests/day is 0, yet busy hours/day > 0: busy wattage is still charged in this estimate.',
         idle_watts_exceeds_busy_watts: 'Idle power (W) exceeds busy power (W). Double-check your fictional inputs.',
-        micro_order_fee_amplification: 'Micro-order fee amplification: under per-trade ceil rounding, prices below 0.000100 USDC incur at least 0.000001 USDC fee per trade (>1% effective fee).'
+        micro_order_fee_floor_zero: 'Micro-order floor truncation: each request is settled independently using floor(gross × 100 / 10000), so settled orders below 0.000100 USDC (100 µUSDC) incur 0 µUSDC fee per order and are never merged.'
       },
       daysUnit: (d) => `${d} day${d === '1' ? '' : 's'}`,
       perDayAvg: (v) => `Daily avg: ${v} USDC`,
       microUnits: (v) => `${v} µUSDC`,
-      feeSub: (perTrade, effPct) => `${perTrade} µUSDC/trade · ${effPct} eff.`,
+      feeSub: (perTrade, effPct) => `${perTrade} µUSDC/order · ${effPct} eff.`,
       beMarginAbove: (gap) => `+${gap} USDC cushion above break-even`,
       beMarginBelow: (gap) => `${gap} USDC below break-even`,
       beMarginExact: 'At exact break-even price',
@@ -136,13 +133,10 @@
         direct_free: '直连免费'
       },
       channelLabel: '结算路径',
-      channelMarketplace: '市场路径 (逐笔 1%)',
+      channelMarketplace: '市场路径 (逐单 1%)',
       channelDirect: '直连路径 (0% 费率)',
-      feeRoundingLabel: '市场逐笔 1% 维护费舍入',
-      roundingCeil: '向上取整 (ceil)',
-      roundingFloor: '向下取整 (floor)',
-      feeRoundingHintCeil: '保守默认：每笔市场交易按 ceil(单价 / 100) µUSDC 收取维护费。',
-      feeRoundingHintFloor: '下界对比：每笔市场交易按 floor(单价 / 100) µUSDC 收取维护费。',
+      routeHintMarketplace: '估算前提：每请求等于一笔独立结算订单。市场合约维护费按每单结算额 floor(gross × 100 / 10000) µUSDC 向下取整，多单不合并。',
+      routeHintDirect: '估算前提：每请求等于一笔独立结算订单。直连路径维护费为 0 µUSDC。',
       pricingSectionTitle: '定价与请求量',
       lblPriceUsdc: '单次请求报价 (模拟 USDC)',
       lblRequestsPerDay: '每日请求数',
@@ -167,7 +161,7 @@
         invalid: '输入无效'
       },
       breakdownHeading: '收入与成本构成',
-      routeMarketplaceTag: '市场路径 (逐笔 1%)',
+      routeMarketplaceTag: '市场路径 (逐单 1%)',
       routeDirectTag: '直连路径 (0% 费率)',
       legFeeLabel: '维护费',
       legBusyLabel: '忙碌电费',
@@ -186,7 +180,7 @@
       thDirect: '直连路径 (0%)',
       thDelta: '直连优势',
       rowGross: '模拟总收入',
-      rowFeePerTrade: '单笔维护费',
+      rowFeePerTrade: '单笔订单维护费',
       rowTotalFee: '总维护费',
       rowEffectiveFee: '实际费率 %',
       rowElectricity: '总电费',
@@ -196,9 +190,9 @@
       bUnitsTitle: '计价单位',
       bUnitsBody: '1 模拟 USDC = 1,000,000 µUSDC（6 位小数，对齐 ERC-20 USDC 与 PeerCompute config/provider.simulated.toml）。功率单位为瓦 (W)，电量以整数 cWh（10⁻⁵ kWh）精确累计后展示为 kWh，时长精度为 0.01 小时。',
       bAssumptionsTitle: '关键假设',
-      bAssumptionsBody: '假设电费换算按 1 USD = 1 模拟 USDC、所有请求单价一致、100% 正常确认结算（无拒收或超时退款），且忙/闲期间整机墙插功耗恒定。',
+      bAssumptionsBody: '假设每请求等于一笔独立结算订单（多笔订单不会合并后再取整），电费换算按 1 USD = 1 模拟 USDC、所有请求单价一致、100% 正常确认结算（无拒收或超时退款），且忙/闲期间整机墙插功耗恒定。',
       bRoundingTitle: '整数舍入规则',
-      bRoundingBody: '全部核心计算使用纯 BigInt 整数运算，无浮点误差。市场 1% 维护费按“逐笔”计算（默认向上取整 ceil，可切换 floor）后再乘请求总数。忙碌与闲置电费分别向上取整至 1 µUSDC，避免低估成本。保本价为使净收益 ≥ 0 的最小整数 µUSDC 单价。',
+      bRoundingBody: '全部核心计算使用纯 BigInt 整数运算，无浮点误差。对齐 PeerCompute #39 (9afab84b) 的 PeerComputeMarket、PeerComputeMetered 与 PeerComputeStaged 合约，市场维护费按每单独立结算额向下取整：floor(gross × 100 / 10000) µUSDC；直连路径为 0。忙碌与闲置电费分别向上取整至 1 µUSDC，避免低估成本。保本价为使净收益 ≥ 0 的最小整数 µUSDC 单价。',
       bExcludedTitle: '未纳入模型（估算边界）',
       bExcludedBody: '不含硬件折旧、制冷/空调开销、网络/中继流量费、链上 Gas 或跨链手续费、税费、汇率滑点、宕机惩罚、买家拒收（五五分账）、退款、动态定价及真实市场需求。仅供本地虚构模拟，不构成任何收益承诺。',
       footerText: 'PeerCompute 本地模拟工具 · 仅虚构数据 · 不连接钱包、不涉及真实资产、不承诺收益。',
@@ -217,12 +211,12 @@
       warnings: {
         zero_requests_with_busy_hours: '每日请求数为 0，但忙碌时长大于 0：本次估算仍会按忙碌功耗计入电费。',
         idle_watts_exceeds_busy_watts: '闲置功耗 (W) 高于忙碌功耗 (W)，请确认虚构参数是否符合预期。',
-        micro_order_fee_amplification: '极小额订单费率放大：在逐笔向上取整 (ceil) 规则下，低于 0.000100 USDC 的单笔订单仍至少扣 0.000001 USDC，实际费率超过 1%。'
+        micro_order_fee_floor_zero: '极小额订单向下取整：每请求按独立订单执行 floor(gross × 100 / 10000)，低于 0.000100 USDC（100 µUSDC）的单笔结算订单维护费为 0 µUSDC，且多笔订单不合并取整。'
       },
       daysUnit: (d) => `${d} 天`,
       perDayAvg: (v) => `日均：${v} USDC`,
       microUnits: (v) => `${v} µUSDC`,
-      feeSub: (perTrade, effPct) => `每笔 ${perTrade} µUSDC · 实际 ${effPct}`,
+      feeSub: (perTrade, effPct) => `每单 ${perTrade} µUSDC · 实际 ${effPct}`,
       beMarginAbove: (gap) => `高于保本价 +${gap} USDC`,
       beMarginBelow: (gap) => `低于保本价 ${gap} USDC`,
       beMarginExact: '恰好处于保本价',
@@ -249,8 +243,7 @@
   const state = {
     lang: 'en',
     preset: 'balanced',
-    channel: 'marketplace',
-    feeRounding: 'ceil'
+    channel: 'marketplace'
   };
 
   function el(id) {
@@ -279,7 +272,6 @@
     if (!p) return;
     state.preset = presetKey;
     state.channel = p.channel;
-    state.feeRounding = p.feeRounding;
     for (const key of INPUT_FIELDS) {
       el(key).value = p[key];
     }
@@ -288,8 +280,7 @@
 
   function readRawInputs() {
     const raw = {
-      channel: state.channel,
-      feeRounding: state.feeRounding
+      channel: state.channel
     };
     for (const key of INPUT_FIELDS) {
       raw[key] = el(key).value;
@@ -306,11 +297,6 @@
     });
     document.querySelectorAll('[data-channel]').forEach((btn) => {
       const active = btn.dataset.channel === state.channel;
-      btn.classList.toggle('is-active', active);
-      btn.setAttribute('aria-checked', String(active));
-    });
-    document.querySelectorAll('[data-rounding]').forEach((btn) => {
-      const active = btn.dataset.rounding === state.feeRounding;
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-checked', String(active));
     });
@@ -335,13 +321,9 @@
     el('channelLabel').textContent = t.channelLabel;
     document.querySelector('[data-channel="marketplace"]').textContent = t.channelMarketplace;
     document.querySelector('[data-channel="direct"]').textContent = t.channelDirect;
-
-    el('feeRoundingLabel').textContent = t.feeRoundingLabel;
-    document.querySelector('[data-rounding="ceil"]').textContent = t.roundingCeil;
-    document.querySelector('[data-rounding="floor"]').textContent = t.roundingFloor;
-    el('feeRoundingHint').textContent = state.feeRounding === 'ceil'
-      ? t.feeRoundingHintCeil
-      : t.feeRoundingHintFloor;
+    el('routeHint').textContent = state.channel === 'marketplace'
+      ? t.routeHintMarketplace
+      : t.routeHintDirect;
 
     el('pricingSectionTitle').textContent = t.pricingSectionTitle;
     el('lblPriceUsdc').textContent = t.lblPriceUsdc;
@@ -670,15 +652,6 @@
     document.querySelectorAll('[data-channel]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.channel = btn.dataset.channel;
-        state.preset = '';
-        syncButtonStates();
-        render();
-      });
-    });
-
-    document.querySelectorAll('[data-rounding]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        state.feeRounding = btn.dataset.rounding;
         state.preset = '';
         syncButtonStates();
         render();

@@ -23,12 +23,10 @@
   const MAX_ELECTRICITY_MICRO_USD_PER_KWH = 100n * MICRO_USDC_PER_USDC;
 
   const VALID_CHANNELS = new Set(['marketplace', 'direct']);
-  const VALID_FEE_ROUNDINGS = new Set(['ceil', 'floor']);
 
   const PRESETS = Object.freeze({
     balanced: Object.freeze({
       channel: 'marketplace',
-      feeRounding: 'ceil',
       priceUsdc: '0.250000',
       requestsPerDay: '120',
       days: '30',
@@ -40,7 +38,6 @@
     }),
     zero_load: Object.freeze({
       channel: 'marketplace',
-      feeRounding: 'ceil',
       priceUsdc: '0.250000',
       requestsPerDay: '0',
       days: '30',
@@ -52,7 +49,6 @@
     }),
     micro_order: Object.freeze({
       channel: 'marketplace',
-      feeRounding: 'ceil',
       priceUsdc: '0.000050',
       requestsPerDay: '5000',
       days: '30',
@@ -64,7 +60,6 @@
     }),
     high_power_loss: Object.freeze({
       channel: 'marketplace',
-      feeRounding: 'ceil',
       priceUsdc: '0.020000',
       requestsPerDay: '80',
       days: '30',
@@ -76,7 +71,6 @@
     }),
     direct_free: Object.freeze({
       channel: 'direct',
-      feeRounding: 'ceil',
       priceUsdc: '0.100000',
       requestsPerDay: '400',
       days: '30',
@@ -176,11 +170,6 @@
       errors.push({ field: 'channel', code: 'invalid_option' });
     }
 
-    const feeRounding = raw.feeRounding;
-    if (typeof feeRounding !== 'string' || !VALID_FEE_ROUNDINGS.has(feeRounding)) {
-      errors.push({ field: 'feeRounding', code: 'invalid_option' });
-    }
-
     const priceRes = parseScaledNonNegative(
       raw.priceUsdc,
       'priceUsdc',
@@ -264,15 +253,14 @@
     if (idleWattsRes.value > busyWattsRes.value) {
       warnings.push('idle_watts_exceeds_busy_watts');
     }
-    if (channel === 'marketplace' && feeRounding === 'ceil' && priceRes.value > 0n && priceRes.value < 100n) {
-      warnings.push('micro_order_fee_amplification');
+    if (channel === 'marketplace' && priceRes.value > 0n && priceRes.value < 100n) {
+      warnings.push('micro_order_fee_floor_zero');
     }
 
     return {
       ok: true,
       parsed: {
         channel,
-        feeRounding,
         priceMicroUsdc: priceRes.value,
         requestsPerDay: reqRes.value,
         days: daysRes.value,
@@ -286,17 +274,16 @@
     };
   }
 
-  function feePerTrade(priceMicroUsdc, channel, feeRounding) {
+  function feePerTrade(priceMicroUsdc, channel) {
     if (channel === 'direct' || priceMicroUsdc === 0n) {
       return 0n;
     }
-    if (feeRounding === 'ceil') {
-      return (priceMicroUsdc + 99n) / 100n;
-    }
-    return priceMicroUsdc / 100n;
+    // Matches PeerComputeMarket / PeerComputeMetered / PeerComputeStaged:
+    // per independently settled order fee = floor(gross * FEE_BPS / BPS_DENOMINATOR).
+    return (priceMicroUsdc * FEE_BPS) / BPS_DENOMINATOR;
   }
 
-  function computeBreakEvenPrice(totalElectricityMicroUsdc, totalRequests, routeChannel, feeRounding) {
+  function computeBreakEvenPrice(totalElectricityMicroUsdc, totalRequests, routeChannel) {
     if (totalRequests === 0n) {
       return null;
     }
@@ -306,9 +293,6 @@
     const minNetPerRequest = ceilDiv(totalElectricityMicroUsdc, totalRequests);
     if (routeChannel === 'direct') {
       return minNetPerRequest;
-    }
-    if (feeRounding === 'ceil') {
-      return ceilDiv(minNetPerRequest * 100n, 99n);
     }
     return minNetPerRequest + (minNetPerRequest - 1n) / 99n;
   }
@@ -345,7 +329,7 @@
 
     function computeRoute(routeChannel) {
       const grossRevenueMicroUsdc = p.priceMicroUsdc * totalRequests;
-      const feePerTradeMicroUsdc = feePerTrade(p.priceMicroUsdc, routeChannel, p.feeRounding);
+      const feePerTradeMicroUsdc = feePerTrade(p.priceMicroUsdc, routeChannel);
       const totalFeeMicroUsdc = feePerTradeMicroUsdc * totalRequests;
       const netRevenueMicroUsdc = grossRevenueMicroUsdc - totalFeeMicroUsdc;
       const netProfitMicroUsdc = netRevenueMicroUsdc - totalElectricityMicroUsdc;
@@ -356,8 +340,7 @@
       const breakEvenPriceMicroUsdc = computeBreakEvenPrice(
         totalElectricityMicroUsdc,
         totalRequests,
-        routeChannel,
-        p.feeRounding
+        routeChannel
       );
       const breakEvenGapMicroUsdc = breakEvenPriceMicroUsdc === null
         ? null

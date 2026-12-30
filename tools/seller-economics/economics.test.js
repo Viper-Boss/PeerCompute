@@ -11,7 +11,6 @@ function withOverrides(overrides) {
 test('zero load with standby idle power yields zero-load-loss and null break-even', () => {
   const res = econ.calculateScenario({
     channel: 'marketplace',
-    feeRounding: 'ceil',
     priceUsdc: '0.250000',
     requestsPerDay: '0',
     days: '30',
@@ -61,67 +60,90 @@ test('zero requests with positive busy hours emits informational warning', () =>
   assert.ok(res.warnings.includes('zero_requests_with_busy_hours'));
 });
 
-test('tiny micro amounts handle ceil, floor, and direct per-trade fees accurately', () => {
+test('contract floor fee matches floor(gross * 100 / 10000) for 0, 1, 50, 99, 100, 101, 199, 200 micro-USDC', () => {
   const cases = [
-    { price: '0.000001', ceilFee: 1n, floorFee: 0n, warn: true },
-    { price: '0.000050', ceilFee: 1n, floorFee: 0n, warn: true },
-    { price: '0.000099', ceilFee: 1n, floorFee: 0n, warn: true },
-    { price: '0.000100', ceilFee: 1n, floorFee: 1n, warn: false },
-    { price: '0.000101', ceilFee: 2n, floorFee: 1n, warn: false }
+    { micro: '0.000000', expectedFee: 0n, warn: false },
+    { micro: '0.000001', expectedFee: 0n, warn: true },
+    { micro: '0.000050', expectedFee: 0n, warn: true },
+    { micro: '0.000099', expectedFee: 0n, warn: true },
+    { micro: '0.000100', expectedFee: 1n, warn: false },
+    { micro: '0.000101', expectedFee: 1n, warn: false },
+    { micro: '0.000199', expectedFee: 1n, warn: false },
+    { micro: '0.000200', expectedFee: 2n, warn: false }
   ];
 
   for (const tc of cases) {
-    const ceilRes = econ.calculateScenario(withOverrides({
+    const mktRes = econ.calculateScenario(withOverrides({
       channel: 'marketplace',
-      feeRounding: 'ceil',
-      priceUsdc: tc.price,
-      requestsPerDay: '1000',
-      days: '10',
+      priceUsdc: tc.micro,
+      requestsPerDay: '1',
+      days: '1',
       onlineHoursPerDay: '0.00',
       busyHoursPerDay: '0.00'
     }));
-    const floorRes = econ.calculateScenario(withOverrides({
-      channel: 'marketplace',
-      feeRounding: 'floor',
-      priceUsdc: tc.price,
-      requestsPerDay: '1000',
-      days: '10',
-      onlineHoursPerDay: '0.00',
-      busyHoursPerDay: '0.00'
-    }));
-    const directRes = econ.calculateScenario(withOverrides({
+    const dirRes = econ.calculateScenario(withOverrides({
       channel: 'direct',
-      feeRounding: 'ceil',
-      priceUsdc: tc.price,
-      requestsPerDay: '1000',
-      days: '10',
+      priceUsdc: tc.micro,
+      requestsPerDay: '1',
+      days: '1',
       onlineHoursPerDay: '0.00',
       busyHoursPerDay: '0.00'
     }));
 
-    assert.equal(ceilRes.ok, true);
-    assert.equal(ceilRes.active.feePerTradeMicroUsdc, tc.ceilFee, `ceil fee for ${tc.price}`);
-    assert.equal(ceilRes.active.totalFeeMicroUsdc, tc.ceilFee * 10_000n, `per-trade multiplication for ${tc.price}`);
+    assert.equal(mktRes.ok, true);
+    assert.equal(mktRes.active.feePerTradeMicroUsdc, tc.expectedFee, `marketplace fee for ${tc.micro}`);
+    assert.equal(mktRes.active.totalFeeMicroUsdc, tc.expectedFee, `marketplace total fee for 1 order of ${tc.micro}`);
     assert.equal(
-      ceilRes.warnings.includes('micro_order_fee_amplification'),
+      mktRes.warnings.includes('micro_order_fee_floor_zero'),
       tc.warn,
-      `warning flag for ${tc.price}`
+      `micro_order_fee_floor_zero warning for marketplace ${tc.micro}`
     );
 
-    assert.equal(floorRes.ok, true);
-    assert.equal(floorRes.active.feePerTradeMicroUsdc, tc.floorFee, `floor fee for ${tc.price}`);
-    assert.equal(floorRes.active.totalFeeMicroUsdc, tc.floorFee * 10_000n);
+    assert.equal(dirRes.ok, true);
+    assert.equal(dirRes.active.feePerTradeMicroUsdc, 0n, `direct fee for ${tc.micro}`);
+    assert.equal(dirRes.active.totalFeeMicroUsdc, 0n, `direct total fee for ${tc.micro}`);
+    assert.equal(
+      dirRes.warnings.includes('micro_order_fee_floor_zero'),
+      false,
+      `direct route must not emit micro_order_fee_floor_zero for ${tc.micro}`
+    );
+  }
+});
 
-    assert.equal(directRes.ok, true);
-    assert.equal(directRes.active.feePerTradeMicroUsdc, 0n);
-    assert.equal(directRes.active.totalFeeMicroUsdc, 0n);
+test('multiple orders are truncated independently and never merged before fee calculation', () => {
+  const cases = [
+    // 50 micro-USDC * 10,000 = 500,000 gross; merged 1% would be 5,000, per-order floor is 0
+    { price: '0.000050', requestsPerDay: '10000', expectedTotalFee: 0n },
+    // 99 micro-USDC * 10,000 = 990,000 gross; merged 1% would be 9,900, per-order floor is 0
+    { price: '0.000099', requestsPerDay: '10000', expectedTotalFee: 0n },
+    // 199 micro-USDC * 10,000 = 1,990,000 gross; merged 1% would be 19,900, per-order floor is 10,000
+    { price: '0.000199', requestsPerDay: '10000', expectedTotalFee: 10_000n },
+    // 150 micro-USDC * 2 = 300 gross; merged 1% would be 3, per-order floor is 2
+    { price: '0.000150', requestsPerDay: '2', expectedTotalFee: 2n }
+  ];
+
+  for (const tc of cases) {
+    const res = econ.calculateScenario(withOverrides({
+      channel: 'marketplace',
+      priceUsdc: tc.price,
+      requestsPerDay: tc.requestsPerDay,
+      days: '1',
+      onlineHoursPerDay: '0.00',
+      busyHoursPerDay: '0.00'
+    }));
+
+    assert.equal(res.ok, true);
+    assert.equal(
+      res.active.totalFeeMicroUsdc,
+      tc.expectedTotalFee,
+      `non-merged floor fee for ${tc.requestsPerDay} orders at ${tc.price}`
+    );
   }
 });
 
 test('tiny positive electricity cost rounds up to 1 micro-USDC per component', () => {
   const res = econ.calculateScenario({
     channel: 'direct',
-    feeRounding: 'ceil',
     priceUsdc: '0.000001',
     requestsPerDay: '1',
     days: '1',
@@ -161,8 +183,7 @@ test('invalid inputs are rejected with structured field errors', () => {
     { patch: { idleWatts: '-1' }, field: 'idleWatts', code: 'negative' },
     { patch: { electricityUsdPerKwh: '101' }, field: 'electricityUsdPerKwh', code: 'out_of_range' },
     { patch: { electricityUsdPerKwh: '0.1234567' }, field: 'electricityUsdPerKwh', code: 'too_many_decimals' },
-    { patch: { channel: 'relay' }, field: 'channel', code: 'invalid_option' },
-    { patch: { feeRounding: 'round' }, field: 'feeRounding', code: 'invalid_option' }
+    { patch: { channel: 'relay' }, field: 'channel', code: 'invalid_option' }
   ];
 
   for (const tc of invalidCases) {
@@ -175,22 +196,29 @@ test('invalid inputs are rejected with structured field errors', () => {
   }
 });
 
-test('net loss and exact break-even invariant holds across boundary values', () => {
+test('net loss and exact contract floor break-even boundary values hold', () => {
   // Set up 1 request/day, 1 day, busyWatts = 1000, busyHours = 1.00 (1 kWh), idle = 0
   // Then electricityMicroUsdPerKwh directly equals totalElectricityMicroUsdc == minNetPerRequest.
-  const minNetValues = [1n, 98n, 99n, 100n, 101n, 198n, 199n, 250_000n];
-  const modes = [
-    { channel: 'direct', feeRounding: 'ceil' },
-    { channel: 'marketplace', feeRounding: 'ceil' },
-    { channel: 'marketplace', feeRounding: 'floor' }
+  const cases = [
+    { minNet: 0n, expectedMktBe: 0n },
+    { minNet: 1n, expectedMktBe: 1n },
+    { minNet: 50n, expectedMktBe: 50n },
+    { minNet: 98n, expectedMktBe: 98n },
+    { minNet: 99n, expectedMktBe: 99n },
+    { minNet: 100n, expectedMktBe: 101n },
+    { minNet: 101n, expectedMktBe: 102n },
+    { minNet: 198n, expectedMktBe: 199n },
+    { minNet: 199n, expectedMktBe: 201n },
+    { minNet: 200n, expectedMktBe: 202n },
+    { minNet: 201n, expectedMktBe: 203n },
+    { minNet: 250_000n, expectedMktBe: 252_525n }
   ];
 
-  for (const mode of modes) {
-    for (const minNet of minNetValues) {
-      const elecStr = econ.formatMicroUsdc(minNet, { decimals: 6 }).replace(/,/g, '');
+  for (const tc of cases) {
+    const elecStr = econ.formatMicroUsdc(tc.minNet, { decimals: 6 }).replace(/,/g, '');
+    for (const channel of ['direct', 'marketplace']) {
       const baseRes = econ.calculateScenario({
-        channel: mode.channel,
-        feeRounding: mode.feeRounding,
+        channel,
         priceUsdc: '0.000001',
         requestsPerDay: '1',
         days: '1',
@@ -202,48 +230,89 @@ test('net loss and exact break-even invariant holds across boundary values', () 
       });
 
       assert.equal(baseRes.ok, true);
-      assert.equal(baseRes.derived.totalElectricityMicroUsdc, minNet);
-      const be = baseRes.active.breakEvenPriceMicroUsdc;
-      assert.ok(be !== null && be >= 1n);
-
-      const atBeStr = econ.formatMicroUsdc(be, { decimals: 6 }).replace(/,/g, '');
-      const atBeRes = econ.calculateScenario({
-        channel: mode.channel,
-        feeRounding: mode.feeRounding,
-        priceUsdc: atBeStr,
-        requestsPerDay: '1',
-        days: '1',
-        onlineHoursPerDay: '1.00',
-        busyHoursPerDay: '1.00',
-        busyWatts: '1000',
-        idleWatts: '0',
-        electricityUsdPerKwh: elecStr
-      });
-      assert.ok(
-        atBeRes.active.netProfitMicroUsdc >= 0n,
-        `expected profit >= 0 at break-even ${be} for ${JSON.stringify(mode)} minNet=${minNet}, got ${atBeRes.active.netProfitMicroUsdc}`
+      assert.equal(baseRes.derived.totalElectricityMicroUsdc, tc.minNet);
+      const expectedBe = channel === 'direct' ? tc.minNet : tc.expectedMktBe;
+      assert.equal(
+        baseRes.active.breakEvenPriceMicroUsdc,
+        expectedBe,
+        `expected break-even ${expectedBe} for ${channel} minNet=${tc.minNet}`
       );
 
-      const belowBeStr = econ.formatMicroUsdc(be - 1n, { decimals: 6 }).replace(/,/g, '');
-      const belowBeRes = econ.calculateScenario({
-        channel: mode.channel,
-        feeRounding: mode.feeRounding,
-        priceUsdc: belowBeStr,
-        requestsPerDay: '1',
-        days: '1',
-        onlineHoursPerDay: '1.00',
-        busyHoursPerDay: '1.00',
-        busyWatts: '1000',
-        idleWatts: '0',
-        electricityUsdPerKwh: elecStr
-      });
-      assert.ok(
-        belowBeRes.active.netProfitMicroUsdc < 0n,
-        `expected loss < 0 below break-even ${be - 1n} for ${JSON.stringify(mode)} minNet=${minNet}, got ${belowBeRes.active.netProfitMicroUsdc}`
-      );
-      assert.equal(belowBeRes.active.status, 'loss');
+      if (tc.minNet >= 1n) {
+        const atBeStr = econ.formatMicroUsdc(expectedBe, { decimals: 6 }).replace(/,/g, '');
+        const atBeRes = econ.calculateScenario({
+          channel,
+          priceUsdc: atBeStr,
+          requestsPerDay: '1',
+          days: '1',
+          onlineHoursPerDay: '1.00',
+          busyHoursPerDay: '1.00',
+          busyWatts: '1000',
+          idleWatts: '0',
+          electricityUsdPerKwh: elecStr
+        });
+        assert.ok(
+          atBeRes.active.netProfitMicroUsdc >= 0n,
+          `expected profit >= 0 at break-even ${expectedBe} for ${channel} minNet=${tc.minNet}, got ${atBeRes.active.netProfitMicroUsdc}`
+        );
+
+        const belowBeStr = econ.formatMicroUsdc(expectedBe - 1n, { decimals: 6 }).replace(/,/g, '');
+        const belowBeRes = econ.calculateScenario({
+          channel,
+          priceUsdc: belowBeStr,
+          requestsPerDay: '1',
+          days: '1',
+          onlineHoursPerDay: '1.00',
+          busyHoursPerDay: '1.00',
+          busyWatts: '1000',
+          idleWatts: '0',
+          electricityUsdPerKwh: elecStr
+        });
+        assert.ok(
+          belowBeRes.active.netProfitMicroUsdc < 0n,
+          `expected loss < 0 below break-even ${expectedBe - 1n} for ${channel} minNet=${tc.minNet}, got ${belowBeRes.active.netProfitMicroUsdc}`
+        );
+        assert.equal(belowBeRes.active.status, 'loss');
+      }
     }
   }
+});
+
+test('multi-request break-even boundary holds under contract floor fee', () => {
+  // 3 requests/day, 1 day, 1 kWh * 0.000298 USD/kWh = 298 micro-USDC total electricity
+  // minNet = ceil(298 / 3) = 100 micro-USDC -> marketplace floor break-even = 101 micro-USDC
+  const atBeRes = econ.calculateScenario({
+    channel: 'marketplace',
+    priceUsdc: '0.000101',
+    requestsPerDay: '3',
+    days: '1',
+    onlineHoursPerDay: '1.00',
+    busyHoursPerDay: '1.00',
+    busyWatts: '1000',
+    idleWatts: '0',
+    electricityUsdPerKwh: '0.000298'
+  });
+  assert.equal(atBeRes.ok, true);
+  assert.equal(atBeRes.derived.totalElectricityMicroUsdc, 298n);
+  assert.equal(atBeRes.active.breakEvenPriceMicroUsdc, 101n);
+  // 3 * (101 - 1) - 298 = +2 micro-USDC
+  assert.equal(atBeRes.active.netProfitMicroUsdc, 2n);
+
+  const belowBeRes = econ.calculateScenario({
+    channel: 'marketplace',
+    priceUsdc: '0.000100',
+    requestsPerDay: '3',
+    days: '1',
+    onlineHoursPerDay: '1.00',
+    busyHoursPerDay: '1.00',
+    busyWatts: '1000',
+    idleWatts: '0',
+    electricityUsdPerKwh: '0.000298'
+  });
+  assert.equal(belowBeRes.ok, true);
+  // 3 * (100 - 1) - 298 = -1 micro-USDC
+  assert.equal(belowBeRes.active.netProfitMicroUsdc, -1n);
+  assert.equal(belowBeRes.active.status, 'loss');
 });
 
 test('marketplace vs direct comparison preserves exact algebraic identities', () => {
@@ -263,7 +332,6 @@ test('marketplace vs direct comparison preserves exact algebraic identities', ()
 test('large BigInt scenarios exceeding Number.MAX_SAFE_INTEGER stay exact', () => {
   const res = econ.calculateScenario({
     channel: 'marketplace',
-    feeRounding: 'ceil',
     priceUsdc: '1000000.000000',
     requestsPerDay: '10000000',
     days: '100',
@@ -299,28 +367,35 @@ test('negative, zero, and large formatting utilities are exact', () => {
   assert.equal(econ.formatPercentFromRatio(10_000n, 500_000n, 2), '2.00%');
 });
 
-test('all built-in fictional presets validate and match expected statuses', () => {
-  const expected = {
-    balanced: { status: 'profit', warning: null },
-    zero_load: { status: 'zero-load-loss', warning: null },
-    micro_order: { status: null, warning: 'micro_order_fee_amplification' },
-    high_power_loss: { status: 'loss', warning: null },
-    direct_free: { status: 'profit', warning: null, fee: 0n }
-  };
+test('all built-in fictional presets validate and match expected contract floor figures', () => {
+  const balanced = econ.calculateScenario(econ.PRESETS.balanced);
+  assert.equal(balanced.ok, true);
+  assert.equal(balanced.active.status, 'profit');
+  assert.equal(balanced.active.totalFeeMicroUsdc, 9_000_000n);
+  assert.equal(balanced.active.netProfitMicroUsdc, 878_715_000n);
+  assert.equal(balanced.active.breakEvenPriceMicroUsdc, 3_447n);
 
-  for (const [name, exp] of Object.entries(expected)) {
-    const preset = econ.PRESETS[name];
-    assert.ok(preset, `preset ${name} exists`);
-    const res = econ.calculateScenario(preset);
-    assert.equal(res.ok, true, `preset ${name} validates`);
-    if (exp.status !== null) {
-      assert.equal(res.active.status, exp.status, `preset ${name} status`);
-    }
-    if (exp.warning !== null) {
-      assert.ok(res.warnings.includes(exp.warning), `preset ${name} warning ${exp.warning}`);
-    }
-    if (typeof exp.fee === 'bigint') {
-      assert.equal(res.active.totalFeeMicroUsdc, exp.fee, `preset ${name} fee`);
-    }
-  }
+  const zeroLoad = econ.calculateScenario(econ.PRESETS.zero_load);
+  assert.equal(zeroLoad.ok, true);
+  assert.equal(zeroLoad.active.status, 'zero-load-loss');
+  assert.equal(zeroLoad.active.breakEvenPriceMicroUsdc, null);
+
+  const microOrder = econ.calculateScenario(econ.PRESETS.micro_order);
+  assert.equal(microOrder.ok, true);
+  assert.equal(microOrder.active.feePerTradeMicroUsdc, 0n);
+  assert.equal(microOrder.active.totalFeeMicroUsdc, 0n);
+  assert.equal(microOrder.active.netProfitMicroUsdc, 3_108_000n);
+  assert.equal(microOrder.active.breakEvenPriceMicroUsdc, 30n);
+  assert.ok(microOrder.warnings.includes('micro_order_fee_floor_zero'));
+
+  const highPowerLoss = econ.calculateScenario(econ.PRESETS.high_power_loss);
+  assert.equal(highPowerLoss.ok, true);
+  assert.equal(highPowerLoss.active.status, 'loss');
+  assert.equal(highPowerLoss.active.netProfitMicroUsdc, -26_976_000n);
+  assert.equal(highPowerLoss.active.breakEvenPriceMicroUsdc, 31_353n);
+
+  const directFree = econ.calculateScenario(econ.PRESETS.direct_free);
+  assert.equal(directFree.ok, true);
+  assert.equal(directFree.active.status, 'profit');
+  assert.equal(directFree.active.totalFeeMicroUsdc, 0n);
 });

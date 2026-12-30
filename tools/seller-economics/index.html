@@ -49,26 +49,14 @@
           <span id="channelLabel" class="group-label">Settlement Route</span>
           <div class="segmented" role="radiogroup" aria-labelledby="channelLabel">
             <button type="button" class="seg-btn" data-channel="marketplace" role="radio" aria-checked="true">
-              Marketplace (1%/trade)
+              Marketplace (1%/order)
             </button>
             <button type="button" class="seg-btn" data-channel="direct" role="radio" aria-checked="false">
               Direct (0% fee)
             </button>
           </div>
-        </div>
-
-        <div class="control-group">
-          <span id="feeRoundingLabel" class="group-label">Per-Trade 1% Fee Rounding</span>
-          <div class="segmented" role="radiogroup" aria-labelledby="feeRoundingLabel">
-            <button type="button" class="seg-btn" data-rounding="ceil" role="radio" aria-checked="true">
-              Round Up (ceil)
-            </button>
-            <button type="button" class="seg-btn" data-rounding="floor" role="radio" aria-checked="false">
-              Round Down (floor)
-            </button>
-          </div>
-          <p id="feeRoundingHint" class="field-hint">
-            Conservative default: charges ceil(price / 100) µUSDC on each marketplace trade.
+          <p id="routeHint" class="field-hint">
+            Each request equals one independently settled order. Marketplace fee: floor(gross × 100 / 10000) per order; direct: 0.
           </p>
         </div>
 
