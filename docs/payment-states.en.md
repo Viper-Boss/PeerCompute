@@ -22,11 +22,12 @@ Paying takes two steps. First you **authorise**: the contract may take up to an 
 |---|---|---|---|
 | **Not authorised** 未授权 | No allowance and no payment yet | No | Wait a moment, or order again |
 | **Authorised, not paid** 已授权未付款 | Certainly not paid, but the allowance is still there | No | You may order again, see [section 3](#3-an-allowance-is-not-a-payment) |
-| **Payment unknown** 付款未知 | A transaction was sent and no answer came | **Not known yet** | Look up this order. Do not order again |
+| **Payment unknown** 付款未知 | The payment was sent and no answer came | **Not known yet**, shown as "unknown" | Look up this order. Do not order again |
+| **Payment unknown**, only the authorisation got no answer | The authorisation was sent and no answer came. The payment was not sent yet | No. The card shows 0 and says "This order was not paid yet" | The same |
 | **Confirmed** 已确认 | The payment is in a block | Locked | Wait for the answer, then accept or reject |
 | **Refused** 已拒绝 | A limit, the seller, the wallet or the contract said no | No | Change what the reason names, then order again |
 
-The page says "nothing was paid" only when that is certain. While it is unknown, it says neither "failed" nor 0.
+The page says "nothing was paid" only when that is certain. While the payment itself is unknown, it says neither "failed" nor 0.
 
 ```mermaid
 flowchart TB
@@ -60,6 +61,8 @@ None of these makes a second order meanwhile:
 
 ![A new order is refused and the page leads to the first one](images/payment-original-narrow.png)
 
+**The same question is not paid twice either.** While an earlier order for it is locked and not delivered, the page refuses to pay for the same question again and leads to that order, also between fixed prices and paying by use. Only the page does this: a program that uses the local interface may ask again on purpose, with another `Idempotency-Key`. But while any payment is unknown, a program's new order is refused as well.
+
 ## 3. An allowance is not a payment
 
 An allowance is an upper limit: when you order, the contract may take up to this much. **It takes nothing by itself.**
@@ -86,7 +89,7 @@ An order can stop after the allowance, for example because the seller just went 
 | 下一步 Next step | Wait, look up this order, order again, read the answer, accept or reject, or take the refund |
 | 到期 Ends | When the quote, the delivery or the review ends: a countdown, and the local time of your computer |
 
-"Really taken", added up over all orders, is what is missing in your simulated wallet.
+"Really taken", added up over the orders in the lists, is what is missing in your simulated wallet. The lists show only the newest orders: 100 with a fixed price and 50 by use. Earlier ones are not in that sum; to check them, see [recovery and reconciliation](recovery.zh-CN.md) (in Chinese).
 
 ## 5. For programs
 
@@ -105,14 +108,36 @@ While a payment is unknown, a new order gets 409 `maybe_paid`, and `order` is th
 
 ## 6. Try it yourself
 
+**A rehearsal between separate programs.** The test chain, the seller and the buyer run on their own, for about a minute and a half. With `--json` it prints a report:
+
+```bash
+uv run python scripts/retry_nodes.py
+```
+
+It loses answers, cuts the line, holds back blocks, kills a program and starts it again, presses twice at once, and lowers the limit after the allowance. Then it counts on the test chain: the buyer's transactions, the payments, the allowance left and both balances. It also counts the runs of the model and the places the seller still keeps. It does not rely on the page. It covers market and direct trades, both rules for paying by use, fixed prices, and orders left by an earlier version.
+
+| The line is cut at the payment and mended | Buyer's transactions | Payments | Runs | Fee |
+|---|---:|---:|---:|---:|
+| Market, by use, 39103 paid | 3 | 1 | 1 | 391 |
+| Direct, by use, 39103 paid | 3 | 1 | 1 | 0 |
+| Market, fixed price, 250001 paid | 3 | 1 | 1 | 2500 |
+
+Amounts are in the smallest unit of the simulated USDC; 1000000 is 1. The three transactions are the allowance, the payment and the settlement.
+
+**Clicks in a real browser.** This needs Playwright.
+
 `--line` puts a line that can be cut between the buyer's program and the test chain, for the local simulation only:
 
 ```bash
 uv run python scripts/hall_demo.py --line --json urls.json
-node tests/payment_browser.cjs urls.json   # needs Playwright
+node tests/payment_browser.cjs urls.json
+node tests/retry_browser.cjs urls.json
 ```
 
-The second command goes through all of it in a real browser, 1280 pixels wide and narrow at 390 and 320: a payment gets lost, the order is looked up, the page is reloaded, a new order is refused, the quote ends, and another order is paid. At the end it checks the number of transactions and the balance against the test chain.
+- `payment_browser.cjs`: fixed price, 1280 pixels wide and narrow at 390 and 320. A payment gets lost, "查询原单" is pressed, the page is reloaded, a new order is refused, the quote ends, and another order is paid.
+- `retry_browser.cjs`: by use. While an answer is lost, the line is cut, the program is killed or a block is late, it presses "核对并开始" (check and start) and "去核实" (check it) again and again. It also tries a double click, a reload and two windows.
+
+Both check the number of transactions and the balance against the test chain at the end. Start the demonstration anew for each test, with a new `urls.json`.
 
 ## 7. What this shows and what it does not
 
