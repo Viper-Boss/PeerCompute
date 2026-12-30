@@ -133,6 +133,11 @@ class RetryRun(LimitRun):
     markets: ClassVar = {"sue": True}
     secret_count = 5  # two keys, the admin token, the question and the answer
     title = ""
+    all_of_them: ClassVar = []
+
+    def __init__(self, folder: Path, timeout: float):
+        super().__init__(folder, timeout)
+        self.all_of_them.append(self)
 
     def set_up(self) -> None:
         self.starting, self.log_of, self.pages, self.open_ports, self.judges = threading.Lock(), {}, [], [], []
@@ -195,8 +200,17 @@ class RetryRun(LimitRun):
     def none_waits(self) -> None:
         self.until(lambda: self.sent() == self.plain.w3.eth.get_transaction_count(self.parties["ben"]), "block for all transactions")
 
+    def broken(self) -> None:
+        """The line has lost what it was told to, and what got through before stands in a block."""
+        self.until(lambda: self.line.dead, "break of the line")
+        self.none_waits()
+
     def seen(self) -> dict:
         return self.look("ben", "sue")
+
+    def records(self) -> set[str]:
+        """Orders that the buyer has written down, whatever became of them."""
+        return {p.stem for p in (self.nodes["ben"] / HOME).rglob("0x*.json") if len(p.stem) == 66}
 
     # -- one order ------------------------------------------------------------------------------------------------
     @contextmanager
@@ -256,8 +270,18 @@ class HallRun(RetryRun):
             said = self.over(key)
         return said.get("error") or said.get("code"), said.get("order") or said.get("blocked_by")
 
-    def ends(self, order: str, action: str = "confirm") -> None:
-        self.hall(f"streams/{order}/{action}", {"agreed": True, "cost": str(COST)} if action == "confirm" else {"agreed": True})
+    def same_question(self, check, order: str, use_too: bool = True) -> None:
+        """No second order of the other kind, nor of the same. A fixed price takes a place before that is known, which must come back."""
+        before = self.seen()
+        said = self.hall_pay(self.hall_quote("sue", raw=True))
+        check("the same question for a fixed price is refused", (said.get("error"), said.get("order")) == ("same_question", order))
+        if use_too:
+            check("and by use", self.refusal("the-same-question") == ("same_question", order))
+        self.until(lambda: self.places("sue") <= before["places"], "end of the other place")
+        check("nothing was sent, paid, allowed or run for it", {**self.seen(), "places": 0} == {**before, "places": 0} and self.sent() == before["transactions"])
+
+    def ends(self, order: str, action: str = "confirm", cost: int = COST) -> None:
+        self.hall(f"streams/{order}/{action}", {"agreed": True, "cost": str(cost)} if action == "confirm" else {"agreed": True})
 
     # -- what it says about the money ------------------------------------------------------------------------------------
     def pays(self, check, what: str, said: dict | None, **wanted) -> dict:
@@ -268,6 +292,11 @@ class HallRun(RetryRun):
         if payment["state"] == "unknown":
             check(f"{what}: what is unknown is not given as a number", payment["charged"] is None and not payment["final"])
         return payment
+
+    def says_nothing_certain(self, check, what: str, said: dict) -> None:
+        """While the chain is silent: that it cannot be asked, or that the payment is unknown."""
+        check(f"{what}: nobody says how it ended", said.get("error") == "unreachable" or said["payment"]["state"] == "unknown"
+              and said["payment"]["charged"] is None and not said["payment"]["final"])
 
     def allowances(self) -> list[dict]:
         """Of both lists, which must say the same."""
@@ -289,8 +318,8 @@ class MarketBySteps(HallRun):
     def run_all(self) -> None:
         self.set_up()
         self.start_hall()
-        for name, action in (("only the answer to the payment is lost", self.answer_lost), ("the line breaks at the payment", self.cut_at_payment),
-                             ("the line breaks at the allowance", self.cut_at_allowance), ("killed while the payment waits for its block", self.killed),
+        for name, action in (("only the answer to the payment is lost", self.answer_lost), ("killed while the payment waits for its block", self.killed),
+                             ("the line breaks at the payment", self.cut_at_payment), ("the line breaks at the allowance", self.cut_at_allowance),
                              ("two at the same time", self.at_once),
                              ("limit lowered after the allowance, and the release is lost", self.lowered)):
             self.part(name, "sue", action)
@@ -310,19 +339,21 @@ class MarketBySteps(HallRun):
         self.adds_up(check, "settled")
 
     def cut_at_payment(self, check, result):
-        key = "cut-at-payment-01"
+        key, old = "cut-at-payment-01", self.records()
         with self.one_order(check, result, "cut at the payment", COST) as told:
             self.line.lose(2, cut=True)
             self.press(key)
-            payment = self.pays(check, "cut", self.over(key), state="unknown", next="look")
-            told["order"] = payment["order"]
+            self.broken()
+            self.says_nothing_certain(check, "cut", self.over(key))
             with self.nothing_moves(check, "pressed while the chain is silent"):
                 check("a new press is refused", self.refusal("cut-at-payment-02")[0])
                 self.press(key)
-                self.pays(check, "pressed again", self.over(key), state="unknown", order=told["order"])
+                self.says_nothing_certain(check, "pressed again", self.over(key))
+            [told["order"]] = self.records() - old
             self.line.mend()
             with self.nothing_moves(check, "another press while the first order is not delivered"):
                 check("the first order is named", self.refusal("cut-at-payment-03") == ("same_question", told["order"]))
+            self.same_question(check, told["order"], use_too=False)
             self.press(key)
             said = self.over(key)
             check("the same press goes on with the same order", (said["order"], said["text"]) == (told["order"], TEXT))
@@ -333,14 +364,15 @@ class MarketBySteps(HallRun):
         key, before = "cut-at-allowance-1", self.seen()
         self.line.lose(1, cut=True)
         self.press(key)
-        payment = self.pays(check, "cut", self.over(key), state="unknown")
+        self.broken()
+        self.says_nothing_certain(check, "cut", self.over(key))
         self.line.mend()
         self.none_waits()
         now = self.seen()
         check("only the allowance is there", (now["allowances"], now["payments"], now["runs"], now["balance"]) == (
             CAP, before["payments"], before["runs"], before["balance"]))
         said = self.until(lambda: (row := self.job(key))["payment"]["state"] != "unknown" and row, "certainty about the allowance")
-        self.pays(check, "mended", said, state="authorised_unpaid", allowance=str(CAP), charged="0", order=payment["order"])
+        payment = self.pays(check, "mended", said, state="authorised_unpaid", allowance=str(CAP), charged="0")
         self.restart_hall()
         [left] = self.allowances()
         check("the allowance is in sight after a restart", (left["amount"], left["order"], left["contract"]) == (str(CAP), payment["order"], "market_staged"))
@@ -441,28 +473,19 @@ class MarketFixed(HallRun):
         self.until(received, "answer")
         self.hall(f"orders/{order}/confirm", {"amount": str(PRICE), "agreed": True})
 
-    def refused_beside(self, order: str, code: str, key: str, question: str) -> tuple[bool, bool]:
-        """A second order of either kind. Its quote may take a place for a moment, which must come back."""
-        fixed = self.hall_pay(self.hall_quote("sue", raw=True)).get("error") == code
-        use = self.refusal(key, question) == (code, order)
-        return fixed, use
-
     def cut(self, check, result):
         with self.one_order(check, result, "cut at the payment", PRICE) as told:
             self.line.lose(2, cut=True)
             body, draft = self.pay()
             told["order"], this = body["order"], f"orders/{body['order']}"
-            self.until(lambda: self.line.dead, "break of the line")
+            self.broken()
             with self.nothing_moves(check, "pressed while the chain is silent"):
-                said = self.hall(this, None, None)
-                check("nobody says that it failed", said.get("error") == "unreachable" or said["payment"]["state"] == "unknown")
+                self.says_nothing_certain(check, "cut", self.hall(this, None, None))
                 self.hall(draft + "/pay", body, None)
             self.line.mend()
             said = self.until(lambda: (now := self.hall(this))["payment"]["state"] == "confirmed" and now, "sight of the payment")
             self.pays(check, "mended", said, charged=str(PRICE), final=False)
-            before = self.seen()
-            check("the same question is still with the seller", self.refused_beside(told["order"], "same_question", "fixed-then-use-01", QUESTION) == (True, True))
-            check("no payment, no allowance and no run by that", {**self.seen(), "places": 0} == {**before, "places": 0} and self.sent() == before["transactions"])
+            self.same_question(check, told["order"])
             self.settle(told["order"])
         self.adds_up(check, "settled")
 
@@ -555,7 +578,7 @@ class OwnRun(RetryRun):
             self.under_way(2, before)
             self.own.kill()
             self.own.start()
-            [told["order"]] = {p.stem for p in (self.nodes["ben"] / HOME).rglob("0x*.json")} - {o for _, o in self.paid("ben")}
+            [told["order"]] = self.records() - {o for _, o in self.paid("ben")}
             with self.nothing_moves(check, "again while the payment waits"):
                 check("it says that it does not know", all(self.own("again", order=told["order"]).get("refused") == "Unsure" for _ in range(2)))
             self.let_go()
@@ -647,11 +670,11 @@ class EarlierHome(HallRun):
         now, records = self.where["ben"], self.nodes["ben"] / HOME / "staged"
         self.where["ben"] = now | {"PYTHONPATH": str(source(EARLIER, self.folder / "earlier"))}
         self.start_hall()
-        orders, start = {}, self.seen()
+        orders, start, longer = {}, self.seen(), charge(len(QUESTION) + 2, len(TEXT))
         for number, name in enumerate(("settled", "delivered")):
             self.press(f"earlier-version-{number}", f"{QUESTION} {number}")
             orders[name] = self.over(f"earlier-version-{number}")["order"]
-        self.ends(orders["settled"])
+        self.ends(orders["settled"], cost=longer)
         self.until(lambda: self.plain.market().staged().order(orders["settled"]).state == "Settled", "end of an order")
         before = self.seen()
         self.hold_blocks()
@@ -667,7 +690,7 @@ class EarlierHome(HallRun):
         with self.nothing_moves(check, "looking"):
             rows = {r["order"]: r for r in self.hall("streams")["orders"]}
             check("all orders are there", set(rows) == set(orders.values()))
-            self.pays(check, "settled", rows[orders["settled"]], state="confirmed", final=True)
+            self.pays(check, "settled", rows[orders["settled"]], state="confirmed", charged=str(longer), final=True)
             self.pays(check, "delivered", rows[orders["delivered"]], state="confirmed", final=False)
             self.pays(check, "unknown", rows[orders["unknown"]], state="unknown", about="payment")
             self.pays(check, "asked for by its key", self.job("earlier-version-9"), state="unknown", order=orders["unknown"])
@@ -680,7 +703,7 @@ class EarlierHome(HallRun):
         self.adds_up(check, "open")
         for name, action in (("delivered", "reject"), ("unknown", "confirm")):
             self.ends(orders[name], action)
-        contract, longer = self.plain.market().staged(), charge(len(QUESTION) + 2, len(TEXT))
+        contract = self.plain.market().staged()
         for name, state, gross in (("settled", "Settled", longer), ("delivered", "Rejected", longer), ("unknown", "Settled", COST)):
             self.finished(check, result, "ben", "sue", name, contract, orders[name], gross, state)
         end = self.seen()
@@ -696,8 +719,15 @@ def exercise(timeout: float, only: str = "") -> dict:
     """All of them side by side. Each has a time limit of its own, so that none is left behind."""
     began, chosen = time.monotonic(), [r for r in RUNS if only in r.__name__]
     with ThreadPoolExecutor(len(chosen)) as pool:
-        done = dict(zip((r.title for r in chosen), pool.map(lambda kind: run(timeout, kind), chosen), strict=True))
-    report = {"passed": all(r["passed"] for r in done.values()), "seconds": round(time.monotonic() - began, 1), "parts": done}
+        try:
+            done = dict(zip((r.title for r in chosen), pool.map(lambda kind: run(timeout, kind), chosen), strict=True))
+        except KeyboardInterrupt:
+            for one in RetryRun.all_of_them:  # each cleans up after itself
+                one.stop_at = 0
+            raise
+    ends = [r["cleanup"] for r in done.values() if "cleanup" in r]
+    report = {"passed": all(r["passed"] for r in done.values()), "seconds": round(time.monotonic() - began, 1), "parts": done,
+              "cleanup": {k: all(e[k] for e in ends) if k == "temporary_folder_removed" else sum(e[k] for e in ends) for k in ends[0]}}
     if any(s in json.dumps(report, ensure_ascii=False) for s in (QUESTION, OTHER, TEXT)):
         return {"passed": False, "error": {"category": "private data in the report"}, "parts": {}}
     return report
