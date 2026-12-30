@@ -293,3 +293,18 @@ def test_provider_not_running_or_another_folder(desk, tmp_path):
     desk.console._http, desk.console._home = desk.admin, tmp_path / "other"
     assert desk.http.get("/api/state").json()["error"] == "wrong_folder"
     shutil.rmtree(tmp_path / "other")
+
+
+def test_seller_program_that_broke_is_not_a_refusal(desk):
+    """A refusal says that nothing was done. After an error nobody knows, so the page must not say so."""
+    import httpx
+
+    def answers(status, **body):
+        return httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(status, **body)))
+
+    for status, body, code, shown in ((500, {"text": "Internal Server Error"}, "provider_failed", 502),
+                                      (503, {"json": {"error": "still_paused"}}, "still_paused", 409),
+                                      (409, {"json": {"error": "settings_changed"}}, "settings_changed", 409),
+                                      (418, {"json": {"error": "not known here"}}, "refused", 409)):
+        desk.console._http = answers(status, **body)
+        assert desk.post("pause", {}, shown)["error"] == code

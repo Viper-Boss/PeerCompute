@@ -72,6 +72,7 @@ The commands work like the first trade: a temporary test chain, disposable accou
 | **Listings passed on** between two simulated segments inside the hall, with source, age and unknowns marked. | [Relayed listings](docs/relay.zh-CN.md) |
 | **Streaming, paid by use.** Answers read while they are written, paid up to an agreed limit, and one local API for programs. A trial. | [Streaming](docs/streaming.zh-CN.md) · [confirmed in steps, disputes](docs/metered-disputes.zh-CN.md)<br>`uv run python scripts/streaming_nodes.py` |
 | **Spending limit for answers paid by use.** They stop before they cost more, whatever the seller does. | [Buyer's budget](docs/budget.zh-CN.md) |
+| **After a crash or an older backup.** Both sides compare every order with the chain. What may have run already is given back, not run again. After putting back a whole seller folder, say so with `provider reconcile --restored`. | [Recovery and reconciliation](docs/recovery.zh-CN.md) |
 | **Upgrade and go back** with open orders, tried with the real programs of two earlier versions. | [Upgrades](docs/upgrade-lab.zh-CN.md)<br>`uv run python scripts/upgrade_nodes.py` |
 | **Open format.** A small separate client, and two markets that never mix. We wrote the client ourselves. No third-party implementation exists yet. | [Interoperability](docs/interop.zh-CN.md)<br>`uv run python scripts/interop_nodes.py` |
 

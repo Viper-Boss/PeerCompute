@@ -22,11 +22,12 @@ from .buyer import recorded_orders, stored_purchase
 from .chain import FORMATS, Chain, ChainError, Deployment
 from .local import file_lock, hold_lock, read_private, write_private
 from .metered import StagedStream, Stream
+from .recovery import RESTORED, say_restored
 
 JOURNAL, BACKUPS, DATABASE = "upgrade.json", "backups", "orders.sqlite"
 # Never copied: keys and tokens, which do not change and should exist once only; and the memory of the machines of a
-# fleet, because an old copy of it could promise a seat a second time.
-LEFT_OUT = {"test-key", "admin-token", "api-key", "fleet", BACKUPS, JOURNAL}
+# fleet, because an old copy of it could promise a seat a second time. The count of runs is what an old copy is known by.
+LEFT_OUT = {"test-key", "admin-token", "api-key", "fleet", "orders.runs", RESTORED, BACKUPS, JOURNAL}
 DIFFERENT = "the orders are not the same as before; `upgrade restore` brings back the backup"
 FINAL = ("Settled", "Rejected", "Refunded")
 BY_USE = {"streams": Stream, "staged": StagedStream}  # a table of the seller, a folder of the buyer
@@ -418,6 +419,7 @@ def rollback(home: Path, chain: Chain, deployment: Path, format: int, out: Path)
             db = sqlite3.connect(home / DATABASE, isolation_level=None)
             try:
                 db.execute("PRAGMA user_version=0")
+                _safe_for_earlier(db, home / DATABASE)
             finally:
                 db.close()
         known.save(out, format)
@@ -425,6 +427,19 @@ def rollback(home: Path, chain: Chain, deployment: Path, format: int, out: Path)
             write_private(home / JOURNAL, json.dumps({**said, "step": "taken back", "at": int(time.time())}, indent=2))
         now = account(home, chain)
         return {"deployment": str(out), "now": now["sums"], **counts(now)}
+
+
+def _safe_for_earlier(db: sqlite3.Connection, path: Path) -> None:
+    """Earlier versions open the database as a text file first. Under Windows that cuts a last byte 0x1A off, and an order
+    would have another deadline or a damaged answer. So the file ends with unused pages instead."""
+    with path.open("rb") as file:
+        file.seek(-1, os.SEEK_END)
+        if file.read(1) != b"\x1a":
+            return
+    unused, size = (db.execute(f"PRAGMA {name}").fetchone()[0] for name in ("freelist_count", "page_size"))
+    db.execute("CREATE TABLE padding (zeros BLOB)")
+    db.execute("INSERT INTO padding VALUES (zeroblob(?))", ((unused + 2) * size,))  # more than fits into what is free
+    db.execute("DROP TABLE padding")
 
 
 def stuck(home: Path, chain: Chain, contracts: set[str]) -> list[str]:
@@ -456,6 +471,7 @@ def restore(home: Path, chain: Chain) -> dict:
         shutil.copyfile(made / "home" / DATABASE, temporary)
         if os.name != "nt":
             temporary.chmod(0o600)
+        say_restored(home)  # first: the seller must not run again what this database has forgotten
         os.replace(temporary, path)
         known = {order_id for order_id, *_ in _orders(home)}
         paid = {k for c in [*chain.contracts(), *chain.by_use()]

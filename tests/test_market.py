@@ -123,7 +123,7 @@ def test_repeated_or_shuffled_events_change_nothing(fair, monkeypatch):
 def test_withdrawn_expired_renewed_and_replaced(fair):
     fair.alice.publish(lifetime=60)
     ref, chain = f"{fair.alice.address}/chat", fair.alice.chain
-    fair.advance(61)
+    fair.advance(65)
     assert fair.found() == [] and [e.state for e in fair.board()[0]] == ["expired"]
     with pytest.raises(BuyerError, match="expired"):
         entry(fair, ref)
@@ -250,12 +250,12 @@ def test_every_ending(fair, ending):
     assert "booked" not in locked["orders"][0] and locked["whole_market"]["maintenance_fees_booked"] == 0
     assert fair.balances() == (START - PRICE, 0, 0, 0, PRICE, 0)
     if ending == "refund":
-        fair.advance(61)
+        fair.advance(65)
         fair.alice.service.sweep()
     else:
         assert fair.buyer.collect(purchase, wait=5).ok
         if ending == "claim":
-            fair.advance(61)
+            fair.advance(65)
             fair.alice.service.sweep()
         else:
             fair.buyer.close(ending, i)
@@ -275,7 +275,7 @@ def test_everybody_settles_at_the_same_moment(fair):
     fair.alice.publish()
     purchase = fair.buy(entry(fair, f"{fair.alice.address}/chat"))
     assert fair.buyer.collect(purchase, wait=5).ok
-    fair.advance(61)
+    fair.advance(65)
     parties = [(fair.chain.account, "confirm"), (fair.alice.chain.account, "claim"), (fair.bob.chain.account, "claim")]
 
     def settle(party):

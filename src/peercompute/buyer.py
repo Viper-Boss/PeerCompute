@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import ValidationError
 
+from . import recovery
 from .backends import is_loopback
 from .chain import UNREACHABLE, Chain, ChainError, Order
 from .fleet import SeatProof, check_proof
@@ -119,6 +120,13 @@ class Purchase:
             payment_sent,
             instead_of,
         )
+
+
+def require_all_known(chain: Chain, home: Path, buyer: str) -> None:
+    """Before a new order is written down. Whoever has lost sight of a paid one may be about to pay for the same again."""
+    if missing := recovery.lost(chain, home, buyer):
+        raise BuyerError(f"{len(missing)} paid orders have no record here, for example {min(missing)}: this folder is older than"
+                         " the test chain. Nothing was paid. `buyer reconcile` names them")
 
 
 def check_url(url: str) -> str:
@@ -303,6 +311,7 @@ class BuyerService:
             if guard and self.chain.order(order_id).state == "None":
                 guard(order_id)
             if purchase is None:
+                require_all_known(self.chain, self.home, self.address)
                 if (held := self.chain.balance(self.address)) < offer.quote.amount:
                     raise BuyerError(f"insufficient balance: have {held}, need {offer.quote.amount}")
                 sent = self._sign_request(order_id, prompt, max_tokens, temperature_milli, seed)

@@ -29,10 +29,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import comparison, failover, negotiation, selection
+from . import comparison, failover, negotiation, recovery, selection
 from . import market as trading
 from .budget import GAS
-from .buyer import BuyerError, BuyerService, ProviderRefused, stored_purchase
+from .buyer import BuyerError, BuyerService, ProviderRefused, require_all_known, stored_purchase
 from .chain import UNREACHABLE, ChainError, MarketChain
 from .compat import Incompatible
 from .local import LockedError, hold_lock
@@ -134,7 +134,9 @@ class Requests:
                 continue
             if order.state == "Refunded":
                 return 0, True
-            if buyer:
+            if buyer and order.state in OVER and buyer.record(order_id) is None:
+                cost = order.amount - recovery.closed(chain, order_id)[0]
+            elif buyer:
                 stream = buyer.record(order_id)
                 cost = int(buyer.view(stream)["cost"]) if stream and order.state != "Funded" else cap
             else:
@@ -198,7 +200,7 @@ class Requests:
         if buyer := self.buyers.get(kind):
             stream = buyer.record(order_id)
             if stream is None:
-                return None
+                return self._require_unpaid(kind, order_id)
             if buyer.chain.order(order_id).state == "None":
                 if not stream.payment_sent or failover.passed(stream.offer.quote.expiresAt, buyer.chain.block_time()):
                     return None
@@ -208,7 +210,7 @@ class Requests:
         else:
             purchase = stored_purchase(self.home, order_id)
             if purchase is None:
-                return None
+                return self._require_unpaid(kind, order_id)
             old = failover.standing(self.chain, self.home, order_id)
             if old.code == "never_paid":
                 return None
@@ -220,6 +222,13 @@ class Requests:
         self.jobs[named] = job
         self._pool.submit(self._guarded, job, work)
         return job
+
+    def _require_unpaid(self, kind: str, order_id: str) -> None:
+        """The record of an order is written before it is paid. Without one it was not, or the record was lost since."""
+        buyer = self.buyers.get(kind)
+        contracts = [buyer.chain] if buyer else self.chain.contracts()
+        if any(chain.order(order_id).state != "None" for chain in contracts) or self.chain.sending():
+            raise Problem("record_lost", "这个请求已经付过款，但本机的订单记录丢了，所以不会再付一次。请先运行 buyer reconcile 对账。", 409)
 
     def _guarded(self, job: Job, work: Callable[[], None]) -> None:
         try:
@@ -249,6 +258,7 @@ class Requests:
                 and (wish.model == "auto" or e.listing.terms.model == wish.model) and wish.listing in (None, e.ref)]
 
     def _new(self, job: Job, wish: Wish) -> None:
+        require_all_known(self.chain, self.home, self.chain.account.address)  # before a seller keeps a place for nothing
         offers = self._offers(wish)
         if not offers:
             raise Problem("no_offer", "现在没有能接这个请求的卖家。没有付款。", 503)
@@ -560,8 +570,9 @@ def api_app(requests: Requests, key: str, port: int, most: int) -> FastAPI:
         return said
 
     def finish(job: Job) -> str:
-        limit = job.stream and job.stream.end and FINISH[job.stream.end.receipt.finish] == "limit"
-        return "length" if limit else "stop"
+        """Programs know only this word. An answer that ended for want of a confirmation is cut, too, and must not look whole."""
+        cut = job.stream and job.stream.end and FINISH[job.stream.end.receipt.finish] in ("limit", "unconfirmed")
+        return "length" if cut else "stop"
 
     @app.post("/v1/chat/completions", dependencies=[Depends(authorize)])
     async def chat(wanted: Chat, idempotency_key: Annotated[str | None, Header(max_length=200)] = None):

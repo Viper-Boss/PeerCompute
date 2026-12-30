@@ -19,9 +19,18 @@ from two_nodes import ANSWER, PROMPT, Failed
 from peercompute.procs import interrupt_on_termination, kill_tree
 
 
+def code_of(response: httpx.Response) -> str | None:
+    """Why a page refused, in the one word that it has for it. Nothing else of the answer belongs into a report."""
+    try:
+        code = response.json()["error"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return code if isinstance(code, str) and re.fullmatch("[a-z_]{1,40}", code) else None
+
+
 class Page:
     def __init__(self, run: MarketRun, node: str, *command):
-        self.run, self.port, self.log = run, free_port(), len(run.logs)
+        self.run, self.port, self.log, self.name = run, free_port(), len(run.logs), command[1]
         self.process = run.start(node, *command, "--port", self.port)
         run.pages.append(self)
         run.wait_for(self.process, lambda: is_open(self.port), "page")
@@ -32,7 +41,8 @@ class Page:
     def __call__(self, path: str, body: dict | None = None, status: int | None = 200) -> dict:
         response = self.http.get(path) if body is None else self.http.post(path, json=body)
         if status and response.status_code != status:
-            raise Failed("check failed", "answer of a page", status=response.status_code, expected=status)
+            raise Failed("check failed", "answer of a page", status=response.status_code, expected=status,
+                         page=self.name, asked=path.split("/")[0], code=code_of(response))
         return response.json()
 
 

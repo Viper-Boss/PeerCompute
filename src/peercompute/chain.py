@@ -120,6 +120,7 @@ def _error_names() -> dict[str, str]:
 _ERRORS = _error_names()
 
 
+ENDED = ("Settled", "Rejected", "Refunded")  # nothing is locked any more
 UNREACHABLE = (Web3Exception, OSError)  # their messages may quote the RPC url, which can contain an access key
 
 
