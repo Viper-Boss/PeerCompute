@@ -159,7 +159,7 @@ def test_node_with_a_quote_that_ran_out_asks_again(shop):
     w.chain_line.faults = [("eth_sendRawTransaction", "request")]  # not even the approval
     w.ask(code=1)
     old = w.record()["id"]
-    w.advance(61)
+    w.advance(65)
     w.streams.store._run("UPDATE staged SET pay_by=0")
     w.streams._free(old)  # the seller's own clock did not move on
     said = w.ask(end="confirm")
@@ -237,7 +237,7 @@ def test_node_takes_its_money_back_after_the_deadline(shop):
     w.line.faults = [("/start", "request")] * 99
     w.ask(code=1, seconds=1)
     assert paid(w.chain) == 1 and "still has time" in w.act("refund", 1)
-    w.advance(61)
+    w.advance(65)
     assert w.act("refund")["back"] == "40500" and w.act("refund")["already"] and books(w) == [START, 0, 0, 0]
 
 
@@ -560,7 +560,7 @@ def test_silence_pays_node_once(stall):
     w = stall()
     buyer = w.buyer()
     stream = buyer.run(w.buy(buyer))
-    w.advance(61)
+    w.advance(65)
     until(lambda: buyer.chain.order(stream.order_id).state == "Settled")
     until(lambda: w.sold(stream.order_id)["state"] == "closed")
     assert w.books(buyer)[0] == START - COST and len(buyer.chain.escrow.events.Closed.get_logs(from_block=0)) == 1

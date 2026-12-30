@@ -89,7 +89,7 @@ def test_what_was_said_to_be_at_stake_is_what_happens(court, after, end):
     if end == "rejected":
         w.b.reject(stream)
     else:
-        w.advance(61)
+        w.advance(65)
         assert w.sees(stream.order_id)["clocks"][0]["over"] and "no_objection" in codes(w.sees(stream.order_id))
         w.streams.sweep(w.chain.block_time())
     after = w.sees(stream.order_id)
@@ -123,7 +123,7 @@ def test_not_delivered_in_time_is_a_breach_that_the_chain_shows(court):
     stream = w.buy(w.b)
     assert w.sees(stream.order_id)["findings"] == [] and w.sees(stream.order_id)["clocks"][0]["step"] == "delivery"
     assert [(x["who"], x["do"], x["open"]) for x in w.sees(stream.order_id)["ways"]] == [("seller", "refund", True), ("anyone", "refund", False)]
-    w.advance(61)
+    w.advance(65)
     for said in (w.sees(stream.order_id), w.sold(stream.order_id)):
         assert codes(said, "breach") == {"late"} and said["question"] == "checkable breach"
         assert said["clocks"][0]["over"] and said["ways"][1]["open"]

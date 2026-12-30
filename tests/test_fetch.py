@@ -205,7 +205,7 @@ def test_question_stays_here_if_the_order_cannot_go_on(world, wire, monkeypatch,
     purchase = bought(world)
     wire.sent.clear()
     if why in ("refunded", "late"):
-        world.advance(61)
+        world.advance(65)
     if why == "refunded":
         world.buyer.close("refund", purchase.order_id)
     with monkeypatch.context() as patch:

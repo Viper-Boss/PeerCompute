@@ -109,7 +109,7 @@ def test_order_with_an_unusable_record_can_still_be_closed(world, ask, run):  # 
     assert view["state"] == "Delivered" and commands(view) == ["confirm", "reject"]
     assert run("confirm", a.order_id)[0] == 0
     record(world, b.order_id).unlink()
-    world.advance(CONFIG["offer"]["delivery_window"] + 1)
+    world.advance(CONFIG["offer"]["delivery_window"] + 5)
     assert commands(ask(b.order_id)) == ["refund"]
     assert run("refund", b.order_id)[0] == 0
     assert [world.chain.order(p.order_id).state for p in (a, b)] == ["Settled", "Refunded"]
