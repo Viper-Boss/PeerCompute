@@ -25,9 +25,24 @@ from peercompute import devchain, losslimit
 from peercompute.buyer import ProviderRefused
 from peercompute.chain import Chain
 from peercompute.config import LimitsConfig
-from peercompute.exposure import BuyerLimit, OverLimit, Unknown, of, require_buyer, require_seller
+from peercompute.exposure import (
+    BuyerLimit,
+    OverLimit,
+    Unknown,
+    of,
+    require_buyer,
+    require_seller,
+)
 from peercompute.local import read_private
-from peercompute.protocol import MeteredQuote, Quote, QuoteRequest, SignedQuoteRequest, StagedQuote, new_salt, sign
+from peercompute.protocol import (
+    MeteredQuote,
+    Quote,
+    QuoteRequest,
+    SignedQuoteRequest,
+    StagedQuote,
+    new_salt,
+    sign,
+)
 
 SAMPLES = json.loads(loss_samples.FILE.read_text(encoding="utf-8"))
 QUOTES = {"fixed": Quote, "metered": MeteredQuote, "staged": StagedQuote}
@@ -119,8 +134,9 @@ def test_node_gives_what_the_samples_say():
     assert len(said) == len(asked)
     for (name, one, right), found in zip(wanted, said[:known], strict=True):
         assert found == right, (name, one)
-    for one, found in zip(asked[known:], said[known:], strict=True):
-        assert list(found) == ["error"] and isinstance(found["error"], str), (one, found)
+    first = len(SAMPLES["cannot_be_computed"])
+    for number, (one, found) in enumerate(zip(asked[known:], said[known:], strict=True)):
+        assert list(found) == ["error"] and found["error"].startswith("loss cannot be computed" if number < first else "invalid loss limit"), (one, found)
 
 
 # -- looking ------------------------------------------------------------------------------------------------
@@ -263,7 +279,7 @@ def test_a_record_that_was_never_sent_is_a_new_order(sells):
     before = standing(w, buyer.address)
     assert buyer(loss - 1, 1).startswith("error: over your loss limit")
     until(lambda: w.places() == 0)
-    assert w.line.seen[-1] == "/v0/staged/stop" and standing(w, buyer.address) == before and w.runs() == 0
+    assert w.line.seen[-1] == "/v0/staged/stop" and standing(w, buyer.address) == before and w.runs() == 0 and not buyer.record.exists()
     said = buyer(loss, end="confirm")
     assert said["order"] != first, "what was given back is not paid"
     finished(w, "staged", True, said["order"], WORTH, "Settled")
@@ -295,8 +311,10 @@ def test_a_payment_directly_after_the_limit_was_lowered(sells):
     buyer(loss, 1)
     assert not buyer.kept()["paying"] and paid(w.chain) == 0
     before = standing(w, buyer.address)
+    assert sorted(before["allowed"]) == [0] * 5 + [charge(5, 100, (IN, OUT))], "the approval stays; only this contract could use it, for an order of this buyer"
     assert buyer(loss - 1, 1).startswith("error: over your loss limit") and standing(w, buyer.address) == before
     until(lambda: w.places() == 0)
+    assert not buyer.record.exists() and w.line.seen[-1] == "/v0/staged/stop"
 
 
 @pytest.mark.parametrize("how", ["trade, fixed", "trade, by use", "buy, in steps", "buy, fixed"])
@@ -554,7 +572,8 @@ def test_node_with_an_invalid_limit_finishes_its_orders_and_sells_nothing_new(st
     w.again(max_loss=wrong)
     assert httpx.get(w.url + "/v0/info", trust_env=False).json()["accepting"] is False
     before = standing(w, late.address), len(w.orders())
-    assert raw(w, late, "staged").status_code >= 400 and (standing(w, late.address), len(w.orders())) == before
+    said = raw(w, late, "staged")
+    assert (said.status_code, said.json()["error"]) == (503, "paused") and (standing(w, late.address), len(w.orders())) == before
     streams = [stream, quoted.buy(w.url, offer, "hello")]
     for buyer, one in zip((paid_, quoted), streams, strict=True):
         assert (buyer.run(one).text, one.problems) == (TEXT, [])
@@ -575,7 +594,7 @@ def test_every_other_invalid_limit_of_a_seller(stand):
         if "max_loss" in sample:
             w.again(max_loss=sample["max_loss"])
             assert httpx.get(w.url + "/v0/info", trust_env=False).json()["accepting"] is False, sample["name"]
-            assert raw(w, buyer, "staged").status_code >= 400 and w.orders() == [], sample["name"]
+            assert raw(w, buyer, "staged").json()["error"] == "paused" and w.orders() == [], sample["name"]
     w.config.pop("max_loss")
     w.again()
     assert httpx.get(w.url + "/v0/info", trust_env=False).json()["accepting"] is True and raw(w, buyer, "staged").status_code == 200
@@ -609,6 +628,27 @@ def test_large_prices_of_node_stay_exact(stand, monkeypatch):
     finished(w, "staged", True, stream.order_id, worth, "Settled", offer.cap)
     w.again(max_loss=str(loss - 1))
     assert raw(w, w.buyer("other"), "staged").json()["error"] == "seller_loss_limit"
+
+
+def test_a_listing_that_became_dearer_after_the_quote(stand):
+    """Found on the board of the market. The old quote is not paid any more, and the new one is over the limit."""
+    w = stand(listing="node-made", quote_ttl=30)
+    buyer, loss = Buyer(w, "node", "buy, in steps", listing="node-made"), cost("staged")["silent"]
+    w.line.faults = [("eth_sendRawTransaction", "request")]
+    buyer(loss, 1)
+    first = buyer.kept()["id"]
+    w.again(output_price=OUT + 1000)
+    assert buyer(loss, 1).startswith("error: the listing changed") and paid(w.chain) == 0
+    before = standing(w, buyer.address)
+    w.advance(35)
+    file = w.tmp / "sold" / f"{first}.json"  # the seller's own clock did not move on
+    w.crash()
+    file.write_text(json.dumps(json.loads(file.read_text(encoding="utf-8")) | {"state": "expired"}), encoding="utf-8")
+    w.start()
+    assert buyer(loss, 1).startswith("error: over your loss limit")
+    assert standing(w, buyer.address) == before and w.places() == 0
+    said = buyer(cost("staged", (IN, OUT + 1000))["silent"], end="confirm")
+    finished(w, "staged", True, said["order"], charge(5, 40, (IN, OUT + 1000)), "Settled")
 
 
 # -- both sides for Node ---------------------------------------------------------------------------------------------

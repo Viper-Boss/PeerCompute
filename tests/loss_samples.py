@@ -146,6 +146,7 @@ UNKNOWN = [
     ("less than one unit", "metered", without(GOOD, "step") | {"inputPrice": 1, "outputPrice": 1, "maxInput": 1, "maxOutput": 1}),
     ("an amount of nothing", "fixed", fixed(0)), ("an amount below nothing", "fixed", fixed(-5)), ("an amount too large for its type", "fixed", fixed(WIDEST + 1)),
     ("an amount as text", "fixed", {"amount": "250001"}), ("half a unit", "fixed", {"amount": 250000.5}), ("an amount that is null", "fixed", {"amount": None}),
+    ("a whole number written with a point", "fixed", {"amount": 250000.0}), ("a whole number written with an exponent", "fixed", {"amount": 1e22}),
 ]
 # The same for the amount of a buyer and of a seller.
 NO_AMOUNT = [
