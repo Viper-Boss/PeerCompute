@@ -74,6 +74,7 @@ REFUSALS = {
     "not_metered": "这个卖家不提供按量计费。", "cancelled": "这一单已经取消。如果付过款，会全额退回。", "bad_request": "超过卖家允许的长度或金额，没有付款。",
     "stale": "两台电脑的时间相差太大，请校准时间后再试。", "bad_prompt": "问题与签名不符，或超过约定的长度。", "too_late": "剩余时间不够，卖家正在全额退款。", "unknown_order": "卖家不认识这一单。",
     "needs_market": "这项功能需要用 --market 启动卖家程序。", "not_listed": "没有这个名称的有效挂牌。",
+    "still_blocked": "现在还领不了：币仍被暂停，或你的账户仍被冻结。款项继续由合约替你留着，恢复后再领。",
 }
 # About appeals, see disputes.py. None of these touches the money.
 DISPUTES = {

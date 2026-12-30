@@ -1,0 +1,913 @@
+{
+ "scope": "one computer, loopback only, test tokens, no real model; other networks were not tested",
+ "price": 250001,
+ "fee_percent": 1,
+ "passed": true,
+ "error": null,
+ "books": {
+  "same_for_everybody": true,
+  "add_up": true,
+  "orders": 12,
+  "fees_booked": 9190,
+  "fees_match_the_balance": true,
+  "nothing_left_locked": true,
+  "every_order_as_the_coins_moved": true,
+  "orders_compared": 12,
+  "nothing_kept": true,
+  "own_records_agree": true
+ },
+ "scenarios": [
+  {
+   "name": "listed and quoted",
+   "passed": true,
+   "state": null,
+   "maintenance_fee": 0,
+   "checks": {
+    "both sellers are listed": true,
+    "total, net and fee are shown before": true,
+    "an order was made only if expected": true,
+    "balance changes": true,
+    "nothing lost or made": true,
+    "inferences = 0": true,
+    "payments = 0": true,
+    "buyer_transactions = 0": true
+   },
+   "balance_changes": {
+    "alice": 0,
+    "bob": 0,
+    "direct": 0,
+    "buyer": 0,
+    "maintenance": 0,
+    "market contract": 0,
+    "contract without fee": 0,
+    "dora": 0,
+    "contract by use": 0,
+    "contracts by use without fee": 0,
+    "reviewer": 0
+   },
+   "inferences": 0,
+   "payments": 0,
+   "buyer_transactions": 0,
+   "seconds": 3.5,
+   "buyer_was": "buyer",
+   "kind": "listing",
+   "title": "两家挂牌，买家查看报价和费用",
+   "seller_was": "alice",
+   "balances": {
+    "buyer": [
+     5000000,
+     5000000
+    ],
+    "alice": [
+     0,
+     0
+    ],
+    "maintenance": [
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "name": "bought and accepted",
+   "passed": true,
+   "state": "Settled",
+   "maintenance_fee": 2500,
+   "checks": {
+    "the seller itself says that it is there": true,
+    "the buyer received the checked answer": true,
+    "an order was made only if expected": true,
+    "final state": true,
+    "balance changes": true,
+    "nothing lost or made": true,
+    "inferences = 1": true,
+    "payments = 1": true,
+    "buyer_transactions = 3": true
+   },
+   "balance_changes": {
+    "alice": 247501,
+    "bob": 0,
+    "direct": 0,
+    "buyer": -250001,
+    "maintenance": 2500,
+    "market contract": 0,
+    "contract without fee": 0,
+    "dora": 0,
+    "contract by use": 0,
+    "contracts by use without fee": 0,
+    "reviewer": 0
+   },
+   "inferences": 1,
+   "payments": 1,
+   "buyer_transactions": 3,
+   "seconds": 4.2,
+   "buyer_was": "buyer",
+   "kind": "normal",
+   "title": "固定价成交，买家验收",
+   "seller_was": "alice",
+   "balances": {
+    "buyer": [
+     5000000,
+     4749999
+    ],
+    "alice": [
+     0,
+     247501
+    ],
+    "maintenance": [
+     0,
+     2500
+    ]
+   }
+  },
+  {
+   "name": "paid by use",
+   "passed": true,
+   "state": "Settled",
+   "maintenance_fee": 110,
+   "checks": {
+    "both counted the same": true,
+    "an order was made only if expected": true,
+    "final state": true,
+    "balance changes": true,
+    "nothing lost or made": true,
+    "inferences = 1": true,
+    "payments = 1": true,
+    "buyer_transactions = 3": true
+   },
+   "balance_changes": {
+    "alice": 10890,
+    "bob": 0,
+    "direct": 0,
+    "buyer": -11000,
+    "maintenance": 110,
+    "market contract": 0,
+    "contract without fee": 0,
+    "dora": 0,
+    "contract by use": 0,
+    "contracts by use without fee": 0,
+    "reviewer": 0
+   },
+   "inferences": 1,
+   "payments": 1,
+   "buyer_transactions": 3,
+   "seconds": 1.6,
+   "buyer_was": "buyer",
+   "kind": "normal",
+   "title": "按量成交，双方计数一致",
+   "seller_was": "alice",
+   "balances": {
+    "buyer": [
+     4749999,
+     4738999
+    ],
+    "alice": [
+     247501,
+     258391
+    ],
+    "maintenance": [
+     2500,
+     2610
+    ]
+   }
+  },
+  {
+   "name": "direct, no fee",
+   "passed": true,
+   "state": "Settled",
+   "maintenance_fee": 0,
+   "checks": {
+    "bought directly": true,
+    "an order was made only if expected": true,
+    "final state": true,
+    "balance changes": true,
+    "nothing lost or made": true,
+    "inferences = 1": true,
+    "payments = 1": true,
+    "buyer_transactions = 3": true
+   },
+   "balance_changes": {
+    "alice": 0,
+    "bob": 0,
+    "direct": 250001,
+    "buyer": -250001,
+    "maintenance": 0,
+    "market contract": 0,
+    "contract without fee": 0,
+    "dora": 0,
+    "contract by use": 0,
+    "contracts by use without fee": 0,
+    "reviewer": 0
+   },
+   "inferences": 1,
+   "payments": 1,
+   "buyer_transactions": 3,
+   "seconds": 3.4,
+   "buyer_was": "buyer",
+   "kind": "normal",
+   "title": "直连成交，不收维护费",
+   "seller_was": "direct",
+   "balances": {
+    "buyer": [
+     4738999,
+     4488998
+    ],
+    "direct": [
+     0,
+     250001
+    ],
+    "maintenance": [
+     2610,
+     2610
+    ]
+   }
+  },
+  {
+   "name": "asks more than listed",
+   "passed": true,
+   "state": null,
+   "maintenance_fee": 0,
+   "checks": {
+    "refused, nothing paid": true,
+    "an order was made only if expected": true,
+    "balance changes": true,
+    "nothing lost or made": true,
+    "inferences = 0": true,
+    "payments = 0": true,
+    "buyer_transactions = 0": true
+   },
+   "balance_changes": {
+    "alice": 0,
+    "bob": 0,
+    "direct": 0,
+    "buyer": 0,
+    "maintenance": 0,
+    "market contract": 0,
+    "contract without fee": 0,
+    "dora": 0,
+    "contract by use": 0,
+    "contracts by use without fee": 0,
+    "reviewer": 0
+   },
+   "inferences": 0,
+   "payments": 0,
+   "buyer_transactions": 0,
+   "seconds": 4.2,
+   "buyer_was": "buyer",
+   "kind": "seller",
+   "title": "挂低价、要高价，付款前拒绝",
+   "seller_was": "bob",
+   "balances": {
+    "buyer": [
+     4488998,
+     4488998
+    ],
+    "bob": [
+     0,
+     0
+    ],
+    "maintenance": [
+     2610,
+     2610
+    ]
+   }
+  },
+  {
+   "name": "paid and never delivered",
+   "passed": true,
+   "state": "Refunded",
+   "maintenance_fee": 0,
+   "checks": {
+    "not before the time is over": true,
+    "an order was made only if expected": true,
+    "final state": true,
+    "balance changes": true,
+    "nothing lost or made": true,
+    "inferences = 1": true,
+    "payments = 1": true,
+    "buyer_transactions = 3": true
+   },
+   "balance_changes": {
+    "alice": 0,
+    "bob": 0,
+    "direct": 0,
+    "buyer": 0,
+    "maintenance": 0,
+    "market contract": 0,
+    "contract without fee": 0,
+    "dora": 0,
+    "contract by use": 0,
+    "contracts by use without fee": 0,
+    "reviewer": 0
+   },
+   "inferences": 1,
+   "payments": 1,
+   "buyer_transactions": 3,
+   "seconds": 4.8,
+   "buyer_was": "dora",
+   "kind": "seller",
+   "title": "收款后不交付，到期后买家自己取回全款",
+   "seller_was": "bob",
+   "balances": {
+    "dora": [
+     5000000,
+     5000000
+    ],
+    "bob": [
+     0,
+     0
+    ],
+    "maintenance": [
+     2610,
+     2610
+    ]
+   }
+  },
+  {
+   "name": "silent buyer",
+   "passed": true,
+   "state": "Settled",
+   "maintenance_fee": 2500,
+   "checks": {
+    "the seller collected without the buyer": true,
+    "an order was made only if expected": true,
+    "final state": true,
+    "balance changes": true,
+    "nothing lost or made": true,
+    "inferences = 1": true,
+    "payments = 1": true,
+    "buyer_transactions = 2": true
+   },
+   "balance_changes": {
+    "alice": 247501,
+    "bob": 0,
+    "direct": 0,
+    "buyer": -250001,
+    "maintenance": 2500,
+    "market contract": 0,
+    "contract without fee": 0,
+    "dora": 0,
+    "contract by use": 0,
+    "contracts by use without fee": 0,
+    "reviewer": 0
+   },
+   "inferences": 1,
+   "payments": 1,
+   "buyer_transactions": 2,
+   "seconds": 6.7,
+   "buyer_was": "buyer",
+   "kind": "buyer",
+   "title": "收到后不表态，验收期满卖家自动收款",
+   "seller_was": "alice",
+   "balances": {
+    "buyer": [
+     4488998,
+     4238997
+    ],
+    "alice": [
+     258391,
+     505892
+    ],
+    "maintenance": [
+     2610,
+     5110
+    ]
+   }
+  },
+  {
+   "name": "refused after reading",
+   "passed": true,
+   "state": "Rejected",
+   "maintenance_fee": 110,
+   "checks": {
+    "what was confirmed is paid": true,
+    "an order was made only if expected": true,
+    "final state": true,
+    "balance changes": true,
+    "nothing lost or made": true,
+    "inferences = 1": true,
+    "payments = 1": true,
+    "buyer_transactions = 3": true
+   },
+   "balance_changes": {
+    "alice": 10890,
+    "bob": 0,
+    "direct": 0,
+    "buyer": -11000,
+    "maintenance": 110,
+    "market contract": 0,
+    "contract without fee": 0,
+    "dora": 0,
+    "contract by use": 0,
+    "contracts by use without fee": 0,
+    "reviewer": 0
+   },
+   "inferences": 1,
+   "payments": 1,
+   "buyer_transactions": 3,
+   "seconds": 1.1,
+   "buyer_was": "buyer",
+   "kind": "buyer",
+   "title": "按量单读完再拒收，已确认的照付",
+   "seller_was": "alice",
+   "balances": {
+    "buyer": [
+     4238997,
+     4227997
+    ],
+    "alice": [
+     505892,
+     516782
+    ],
+    "maintenance": [
+     5110,
+     5220
+    ]
+   }
+  },
+  {
+   "name": "refused, split",
+   "passed": true,
+   "state": "Rejected",
+   "maintenance_fee": 1250,
+   "checks": {
+    "an order was made only if expected": true,
+    "final state": true,
+    "balance changes": true,
+    "nothing lost or made": true,
+    "inferences = 1": true,
+    "payments = 1": true,
+    "buyer_transactions = 3": true
+   },
+   "balance_changes": {
+    "alice": 0,
+    "bob": 123750,
+    "direct": 0,
+    "buyer": -125000,
+    "maintenance": 1250,
+    "market contract": 0,
+    "contract without fee": 0,
+    "dora": 0,
+    "contract by use": 0,
+    "contracts by use without fee": 0,
+    "reviewer": 0
+   },
+   "inferences": 1,
+   "payments": 1,
+   "buyer_transactions": 3,
+   "seconds": 6.7,
+   "buyer_was": "buyer",
+   "kind": "buyer",
+   "title": "固定价单拒收，双方各担一半",
+   "seller_was": "bob",
+   "balances": {
+    "buyer": [
+     4227997,
+     4102997
+    ],
+    "bob": [
+     0,
+     123750
+    ],
+    "maintenance": [
+     5220,
+     6470
+    ]
+   }
+  },
+  {
+   "name": "appeal and correction",
+   "passed": true,
+   "state": null,
+   "maintenance_fee": 0,
+   "checks": {
+    "the buyer's evidence holds": true,
+    "a changed answer is found out": true,
+    "everybody sees three entries": true,
+    "an unknown reviewer does not count": true,
+    "put right, the money stays as it was": true,
+    "an order was made only if expected": true,
+    "balance changes": true,
+    "nothing lost or made": true,
+    "inferences = 0": true,
+    "payments = 0": true,
+    "buyer_transactions = 2": true
+   },
+   "balance_changes": {
+    "alice": 0,
+    "bob": 0,
+    "direct": 0,
+    "buyer": 0,
+    "maintenance": 0,
+    "market contract": 0,
+    "contract without fee": 0,
+    "dora": 0,
+    "contract by use": 0,
+    "contracts by use without fee": 0,
+    "reviewer": 0
+   },
+   "inferences": 0,
+   "payments": 0,
+   "buyer_transactions": 2,
+   "seconds": 11.2,
+   "buyer_was": "buyer",
+   "kind": "dispute",
+   "title": "卖家申诉，买家说明并更正，款项不变",
+   "seller_was": "bob",
+   "balances": {
+    "buyer": [
+     4102997,
+     4102997
+    ],
+    "bob": [
+     123750,
+     123750
+    ],
+    "maintenance": [
+     6470,
+     6470
+    ]
+   }
+  },
+  {
+   "name": "buyer cut off",
+   "passed": true,
+   "state": "Settled",
+   "maintenance_fee": 110,
+   "checks": {
+    "the first half came before the end": true,
+    "the rest without a gap": true,
+    "the page knows its orders again": true,
+    "an order was made only if expected": true,
+    "final state": true,
+    "balance changes": true,
+    "nothing lost or made": true,
+    "inferences = 1": true,
+    "payments = 1": true,
+    "buyer_transactions = 3": true
+   },
+   "balance_changes": {
+    "alice": 10890,
+    "bob": 0,
+    "direct": 0,
+    "buyer": -11000,
+    "maintenance": 110,
+    "market contract": 0,
+    "contract without fee": 0,
+    "dora": 0,
+    "contract by use": 0,
+    "contracts by use without fee": 0,
+    "reviewer": 0
+   },
+   "inferences": 1,
+   "payments": 1,
+   "buyer_transactions": 3,
+   "seconds": 4.9,
+   "buyer_was": "buyer",
+   "kind": "cut",
+   "title": "买家中途断线，重连后续读并付款",
+   "seller_was": "alice",
+   "balances": {
+    "buyer": [
+     4102997,
+     4091997
+    ],
+    "alice": [
+     516782,
+     527672
+    ],
+    "maintenance": [
+     6470,
+     6580
+    ]
+   }
+  },
+  {
+   "name": "seller cut off",
+   "passed": true,
+   "state": "Refunded",
+   "maintenance_fee": 0,
+   "checks": {
+    "no second inference": true,
+    "an order was made only if expected": true,
+    "final state": true,
+    "balance changes": true,
+    "nothing lost or made": true,
+    "inferences = 1": true,
+    "payments = 1": true,
+    "buyer_transactions = 2": true
+   },
+   "balance_changes": {
+    "alice": 0,
+    "bob": 0,
+    "direct": 0,
+    "buyer": 0,
+    "maintenance": 0,
+    "market contract": 0,
+    "contract without fee": 0,
+    "dora": 0,
+    "contract by use": 0,
+    "contracts by use without fee": 0,
+    "reviewer": 0
+   },
+   "inferences": 1,
+   "payments": 1,
+   "buyer_transactions": 2,
+   "seconds": 7.8,
+   "buyer_was": "buyer",
+   "kind": "cut",
+   "title": "卖家中途断线，重启后自动退款",
+   "seller_was": "alice",
+   "balances": {
+    "buyer": [
+     4091997,
+     4091997
+    ],
+    "alice": [
+     527672,
+     527672
+    ],
+    "maintenance": [
+     6580,
+     6580
+    ]
+   }
+  },
+  {
+   "name": "cannot deliver",
+   "passed": true,
+   "state": "Refunded",
+   "maintenance_fee": 0,
+   "checks": {
+    "an order was made only if expected": true,
+    "final state": true,
+    "balance changes": true,
+    "nothing lost or made": true,
+    "inferences = 1": true,
+    "payments = 1": true,
+    "buyer_transactions = 2": true
+   },
+   "balance_changes": {
+    "alice": 0,
+    "bob": 0,
+    "direct": 0,
+    "buyer": 0,
+    "maintenance": 0,
+    "market contract": 0,
+    "contract without fee": 0,
+    "dora": 0,
+    "contract by use": 0,
+    "contracts by use without fee": 0,
+    "reviewer": 0
+   },
+   "inferences": 1,
+   "payments": 1,
+   "buyer_transactions": 2,
+   "seconds": 2.6,
+   "buyer_was": "buyer",
+   "kind": "refund",
+   "title": "卖家无法按约定交付，马上全额退款",
+   "seller_was": "alice",
+   "balances": {
+    "buyer": [
+     4091997,
+     4091997
+    ],
+    "alice": [
+     527672,
+     527672
+    ],
+    "maintenance": [
+     6580,
+     6580
+    ]
+   }
+  },
+  {
+   "name": "payee blocked",
+   "passed": true,
+   "state": "Settled",
+   "maintenance_fee": 110,
+   "checks": {
+    "the order ended, and the rest was paid": true,
+    "the part of the seller is kept": true,
+    "collected once, nothing is kept any more": true,
+    "an order was made only if expected": true,
+    "final state": true,
+    "balance changes": true,
+    "nothing lost or made": true,
+    "inferences = 1": true,
+    "payments = 1": true,
+    "buyer_transactions = 3": true
+   },
+   "balance_changes": {
+    "alice": 10890,
+    "bob": 0,
+    "direct": 0,
+    "buyer": -11000,
+    "maintenance": 110,
+    "market contract": 0,
+    "contract without fee": 0,
+    "dora": 0,
+    "contract by use": 0,
+    "contracts by use without fee": 0,
+    "reviewer": 0
+   },
+   "inferences": 1,
+   "payments": 1,
+   "buyer_transactions": 3,
+   "seconds": 11.2,
+   "buyer_was": "buyer",
+   "kind": "kept",
+   "title": "卖家账户被冻结，款项留在合约，解冻后领回",
+   "seller_was": "alice",
+   "balances": {
+    "buyer": [
+     4091997,
+     4080997
+    ],
+    "alice": [
+     527672,
+     538562
+    ],
+    "maintenance": [
+     6580,
+     6690
+    ]
+   }
+  },
+  {
+   "name": "upgraded and restored",
+   "passed": true,
+   "state": "Settled",
+   "maintenance_fee": 2500,
+   "checks": {
+    "one order is open, and counted": true,
+    "backed up, rehearsed, taken over": true,
+    "the answer is still there": true,
+    "an order was made only if expected": true,
+    "final state": true,
+    "balance changes": true,
+    "nothing lost or made": true,
+    "inferences = 1": true,
+    "payments = 1": true,
+    "buyer_transactions = 3": true
+   },
+   "balance_changes": {
+    "alice": 0,
+    "bob": 247501,
+    "direct": 0,
+    "buyer": -250001,
+    "maintenance": 2500,
+    "market contract": 0,
+    "contract without fee": 0,
+    "dora": 0,
+    "contract by use": 0,
+    "contracts by use without fee": 0,
+    "reviewer": 0
+   },
+   "inferences": 1,
+   "payments": 1,
+   "buyer_transactions": 3,
+   "seconds": 12.5,
+   "buyer_was": "buyer",
+   "kind": "recovery",
+   "title": "带着未结订单升级，数据库损坏后恢复",
+   "seller_was": "bob",
+   "balances": {
+    "buyer": [
+     4080997,
+     3830996
+    ],
+    "bob": [
+     123750,
+     371251
+    ],
+    "maintenance": [
+     6690,
+     9190
+    ]
+   }
+  },
+  {
+   "name": "sellers leave",
+   "passed": true,
+   "state": null,
+   "maintenance_fee": 0,
+   "checks": {
+    "nothing is offered any more": true,
+    "no order is left unfinished": true,
+    "an order was made only if expected": true,
+    "balance changes": true,
+    "nothing lost or made": true,
+    "inferences = 0": true,
+    "payments = 0": true,
+    "buyer_transactions = 0": true
+   },
+   "balance_changes": {
+    "alice": 0,
+    "bob": 0,
+    "direct": 0,
+    "buyer": 0,
+    "maintenance": 0,
+    "market contract": 0,
+    "contract without fee": 0,
+    "dora": 0,
+    "contract by use": 0,
+    "contracts by use without fee": 0,
+    "reviewer": 0
+   },
+   "inferences": 0,
+   "payments": 0,
+   "buyer_transactions": 0,
+   "seconds": 9.0,
+   "buyer_was": "buyer",
+   "kind": "leaving",
+   "title": "两个卖家撤牌退出，没有未结订单",
+   "seller_was": "alice",
+   "balances": {
+    "buyer": [
+     3830996,
+     3830996
+    ],
+    "alice": [
+     538562,
+     538562
+    ],
+    "maintenance": [
+     9190,
+     9190
+    ]
+   }
+  }
+ ],
+ "logs_are_clean": true,
+ "listings_are_clean": true,
+ "cleanup": {
+  "programs_that_had_to_be_killed": 0,
+  "ports_still_open": 0,
+  "temporary_folder_removed": true
+ },
+ "totals": {
+  "accounts": {
+   "alice": [
+    0,
+    538562
+   ],
+   "bob": [
+    0,
+    371251
+   ],
+   "direct": [
+    0,
+    250001
+   ],
+   "buyer": [
+    5000000,
+    3830996
+   ],
+   "maintenance": [
+    0,
+    9190
+   ],
+   "market contract": [
+    0,
+    0
+   ],
+   "contract without fee": [
+    0,
+    0
+   ],
+   "dora": [
+    5000000,
+    5000000
+   ],
+   "contract by use": [
+    0,
+    0
+   ],
+   "contracts by use without fee": [
+    0,
+    0
+   ],
+   "reviewer": [
+    0,
+    0
+   ]
+  },
+  "together": [
+   10000000,
+   10000000
+  ]
+ },
+ "simulated": true,
+ "not_proven": {
+  "model": "没有运行真实模型。回答来自替身程序，无法说明卖家真的运行了所说的模型。页面上标为“实测”的速度，也是替身程序的速度。",
+  "quality": "没有评判回答好坏。程序只核对签名、单号、字数和摘要，付款不等于质量合格。",
+  "network": "只有一台电脑，全部走 127.0.0.1。没有验证不同网络、家用路由器、真实延迟或攻击流量。",
+  "money": "只有本机测试链上的模拟 USDC。没有接入真实 USDC、真实钱包、公共测试网或主网。",
+  "contracts": "合约有自动测试，但没有经过独立安全审计。",
+  "count": "这里的程序都如实计数。虚报用量由合约测试和 tests/test_streaming.py 覆盖，本次演练没有演示。",
+  "people": "没有验证真实身份。同一个人可以有许多地址；World ID 只有模拟。"
+ }
+}

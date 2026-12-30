@@ -118,7 +118,7 @@ class ReservationRun(MarketRun):
         return service, url, service.reserve(url, service.request_offer(url, PRICE))
 
     def states(self) -> dict[str, dict]:
-        found = json.loads(self.cli("buyer", "market", "compare", "--probe").stdout)["rows"]
+        found = self.ask_sellers("buyer", "compare", "--probe")["rows"]
         return {row["node"].split("/")[0]: row for row in found}
 
     # -- scenarios ----------------------------------------------------------------------------------

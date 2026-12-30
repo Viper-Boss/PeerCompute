@@ -34,6 +34,7 @@ class NoCenterRun(StreamingRun):
     buyers = ("buyer", "dora")
     readers = ("dora", "bob")
     scenarios = 11
+    hall_of = "dora"
     secret_count = 14  # as in `streaming_nodes.py`, and the key of the second buyer
 
     def set_up(self) -> None:
@@ -47,7 +48,7 @@ class NoCenterRun(StreamingRun):
         self.accounts |= {"contract by use": self.plain.deployment.staged_market, "contracts by use without fee": self.plain.deployment.staged}
         self.by_use = self.market.by_use()
         self.start_api()
-        self.hall = Page(self, "dora", "market", "hall")
+        self.hall = Page(self, self.hall_of, "market", "hall")
 
     def start(self, node: str, *parts):
         process = super().start(node, *parts)
@@ -91,9 +92,13 @@ class NoCenterRun(StreamingRun):
 
     # -- measuring ----------------------------------------------------------------------------------
     def buyer_orders(self) -> dict:
-        fixed, by_use = self.together(lambda: json.loads(self.cli(self.who, "buyer", "orders").stdout),
-                                      lambda: json.loads(self.cli(self.who, "market", "streams").stdout)["orders"])
-        return {o["order"]: o["state"] for o in (*fixed, *by_use)}
+        """From the chain. The buyer's own commands say the same, but take seconds to start; the scenarios try them."""
+        buyer, found = {"buyer": self.parties[self.who]}, {}
+        for contract in (self.market, self.plain, *self.by_use):
+            for paid in contract.escrow.events.Funded.get_logs(from_block=0, argument_filters=buyer):
+                order = "0x" + bytes(paid["args"]["orderId"]).hex()
+                found[order] = contract.order(order).state
+        return found
 
     def measure(self) -> dict:
         sent = self.plain.w3.eth.get_transaction_count(self.parties[self.who]) if "contract by use" in self.accounts else 0
@@ -203,12 +208,10 @@ class NoCenterRun(StreamingRun):
     def with_relays(self, check, new_order) -> None:
         said = self.look("buyer", self.relay_url("relay-3"))["by"]["alice"]
         check("found through a relay", (said["state"], said["heard_from"]) == ("fresh", [self.relay_url("relay-3")]))
+        self.kill_relay("relay-1")  # it was the only one that asked alice, and what it said grows old meanwhile
         self.purchase("alice", check)
 
     def one_stopped(self, check, new_order) -> None:
-        """Relay 1 was the only one that asked alice."""
-        self.kill_relay("relay-1")
-
         def old():
             by = self.look("buyer", *(self.relay_url(f"relay-{n}") for n in (1, 2, 3)))
             return by if by["by"]["alice"]["state"] != "fresh" else None
@@ -251,14 +254,15 @@ class NoCenterRun(StreamingRun):
         check("a changed price is not believed", set(self.why(changed, "changed")) == {"bad signature"})
         check("a listing of a stranger is not shown", self.why(forged, "forged").get("not on the notice board") == 1)
         check("silence hides nobody", withheld["by"]["bob"]["buy_with"] is not None)
-        both = self.look("dora", self.lies["withhold"], honest)
+        lies = [url for way, url in self.lies.items() if way != "honest"]
+        both, everybody, late = self.together(
+            lambda: self.look("dora", self.lies["withhold"], honest), lambda: self.look("buyer", *lies, honest, options=["--direct"])["by"],
+            lambda: self.cli("buyer", *self.order("bob", 1), code=1).stderr)
         check("silence is noticed", both["from"][self.lies["withhold"]]["says_nothing_about"] == [self.ref("bob")]
               and both["by"]["bob"]["heard_from"] == [honest])
         check("nonsense and silence are not reached", not (nonsense["sources"][0]["reached"] or slow["sources"][0]["reached"]))
-        lies = [url for way, url in self.lies.items() if way != "honest"]
-        all_of_them = self.look("buyer", *lies, honest, options=["--direct"])["by"]
-        check("among six liars the truth wins", all((r["state"], r["free"] > 0, r["price"]) == ("fresh", True, prices[n]) for n, r in all_of_them.items()))
-        check("the replaced revision cannot be bought", "the listing changed" in self.cli("buyer", *self.order("bob", 1), code=1).stderr)
+        check("among six liars the truth wins", all((r["state"], r["free"] > 0, r["price"]) == ("fresh", True, prices[n]) for n, r in everybody.items()))
+        check("the replaced revision cannot be bought", "the listing changed" in late)
         self.other_price("bob", PRICE)  # revision 3, as in the beginning
 
     def why(self, found: dict, way: str) -> dict:
@@ -309,7 +313,8 @@ class NoCenterRun(StreamingRun):
 
     def one_seller_gone(self, check, new_order) -> None:
         kill_tree(self.programs["bob"])
-        check("only the other one is offered", set(self.listed()) == {self.ref("alice")})
+        offered, others = self.offers(gone=[self.ref("bob")])
+        check("only the other one is offered", set(offered) == {self.ref("alice")} and others.get(self.ref("bob")) == "unreachable")
         self.cli("dora", *self.order("bob", 3), code=1)
         self.purchase("alice", check)
 
@@ -323,8 +328,13 @@ class NoCenterRun(StreamingRun):
         self.hall = Page(self, "dora", "market", "hall")
         view = self.hall("orders/" + self.of_dora)
         check("the page knows the order again", view["state"] == "Settled" and self.hall(f"orders/{self.of_dora}/answer")["output"] == ANSWER)
-        status = json.loads(self.cli("alice", "provider", "status", "--admin-port", self.ports["alice"][1]).stdout)
-        check("the seller knows its orders again", status["orders"].get("closed", 0) >= 3)
+
+        def finished() -> int:
+            status = json.loads(self.cli("alice", "provider", "status", "--admin-port", self.ports["alice"][1]).stdout)
+            return status["orders"].get("closed", 0) >= 3
+
+        self.until(finished, "the old orders of the seller")
+        check("the seller knows its orders again", True)
         self.purchase("bob", check, revision=3)
 
     def known_seller(self, check, new_order) -> None:

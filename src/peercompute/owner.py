@@ -297,7 +297,12 @@ class Owner:
 
     def collect(self, _wanted: Wanted) -> dict:
         """Payments to this seller that failed when an order ended. They go to its own address, and cost only gas."""
-        return {"collected": settlement.collect(self.service.chain)}
+        try:
+            return {"collected": settlement.collect(self.service.chain)}
+        except ChainError as error:  # the chain answered; it is the coin that refuses
+            if any(word in str(error) for word in ("paused", "blacklisted")):
+                raise Refused(409, "still_blocked", "the coin still refuses this payment") from None
+            raise
 
     # -- changing -----------------------------------------------------------------------------------
     def _change(self, version: str, section: str, changes: dict) -> None:

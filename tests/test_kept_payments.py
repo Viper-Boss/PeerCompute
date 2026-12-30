@@ -1,6 +1,7 @@
 """A payment that failed when an order ended: every other account of the same money has to know it too."""
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from test_settlement import ended, issuer
@@ -10,7 +11,10 @@ from peercompute import casefile, settlement
 from peercompute.chain import Chain, ChainError
 from peercompute.fees import FeeIndex
 from peercompute.income import DAY, Income
+from peercompute.owner import Owner
+from peercompute.provider import Refused
 from peercompute.rebuild import Rebuild
+from peercompute.webui import REFUSALS
 
 
 @pytest.fixture
@@ -56,6 +60,21 @@ def test_income_is_only_what_arrived(paused):
     assert (earned["net"], earned["kept"]) == ("19800", "0") and chain.balance(seller.address) == 19_800
     assert earned["last_day"] == "9900", "it counts for the day on which it came"
     assert earned == Income(chain, seller.address).view()["earned"]
+
+
+@pytest.mark.parametrize("blocked", ["pause", "blacklist"])
+def test_the_console_says_why_it_cannot_be_collected_yet(paused, blocked):
+    chain, seller, _ = paused
+    if blocked == "blacklist":
+        issuer(chain, "unpause")
+        issuer(chain, "blacklist", seller.address)
+    own = SimpleNamespace(service=SimpleNamespace(chain=Chain(chain._rpc_url, replace(chain.deployment, escrow=chain.base_escrow), seller).market()))
+    with pytest.raises(Refused) as refused:
+        Owner.collect(own, None)
+    assert (refused.value.status, refused.value.code) == (409, "still_blocked") and "领不了" in REFUSALS["still_blocked"]
+    assert settlement.waiting(chain, seller.address) != []
+    issuer(chain, *(("unpause",) if blocked == "pause" else ("unBlacklist", seller.address)))
+    assert len(Owner.collect(own, None)["collected"]) == 1 and settlement.waiting(chain, seller.address) == []
 
 
 def test_a_refund_to_the_same_address_is_no_income(paused):
