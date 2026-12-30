@@ -390,35 +390,60 @@ def test_node_sells_over_lost_connections(stall):
 
 def test_repeated_requests_reach_node_once(stall):
     """Quote, start, confirmation and stop, each several times, and none of somebody else."""
-    w = stall()
+    w = stall(patience=15)  # longer than all of this takes on a slow computer; after that the order would be over
     buyer = w.buyer()
+    stranger = w.buyer("stranger").chain.account  # created before the stream starts so faucet txs cannot eat patience
     buyer._received = lambda *a, **k: None  # by hand below
     asked = buyer.quote(w.url, w.seller, 5, 100, 50_000)
     stream = buyer.buy(w.url, asked, "hello")
     assert buyer.buy(w.url, asked, "hello").order_id == stream.order_id and paid(w.chain) == 1
-    call = lambda path, body: httpx.post(w.url + "/v0/staged/" + path, json=body, trust_env=False)  # noqa: E731
-    start = stream.sent.model_dump()
-    assert {call("start", start).json()["state"] for _ in range(3)} == {"running"}
-    other = SignedStream(request=stream.sent.request.model_copy(update={"seed": 1}), prompt="hello", prompt_salt=stream.sent.prompt_salt, signature="0x" + "11" * 65)
-    other = other.model_copy(update={"signature": sign(other.request, buyer.escrow, buyer.chain.account)})
-    assert call("start", other.model_dump()).json()["error"] == "order_used"
+    with httpx.Client(trust_env=False) as http:
+        call = lambda path, body: http.post(w.url + "/v0/staged/" + path, json=body)  # noqa: E731
+        start = stream.sent.model_dump()
+        assert {call("start", start).json()["state"] for _ in range(3)} == {"running"}
+        other = SignedStream(request=stream.sent.request.model_copy(update={"seed": 1}), prompt="hello", prompt_salt=stream.sent.prompt_salt, signature="0x" + "11" * 65)
+        other = other.model_copy(update={"signature": sign(other.request, buyer.escrow, buyer.chain.account)})
+        assert call("start", other.model_dump()).json()["error"] == "order_used"
 
-    def said(length, text=None, who=buyer.chain.account, question=5):
-        progress = Progress(orderId=stream.order_id, inputUnits=question, outputUnits=length,
-                            textDigest=salted_digest(stream.sent.prompt_salt, TEXT[:length] if text is None else text))
-        return call("confirm", SignedProgress(progress=progress, signature=sign(progress, buyer.escrow, who)).model_dump()).json()
+        def said(length, text=None, who=buyer.chain.account, question=5):
+            progress = Progress(orderId=stream.order_id, inputUnits=question, outputUnits=length,
+                                textDigest=salted_digest(stream.sent.prompt_salt, TEXT[:length] if text is None else text))
+            return call("confirm", SignedProgress(progress=progress, signature=sign(progress, buyer.escrow, who)).model_dump()).json()
 
-    until(lambda: said(4).get("confirmed") == 4)
-    assert said(4) == {"confirmed": 4, "over": False} and until(lambda: said(9).get("confirmed") == 9)
-    assert said(4)["confirmed"] == 9, "an older one takes nothing back"
-    stranger = w.buyer("stranger").chain.account
-    assert said(10, who=stranger)["error"] == "bad_signature" and said(10, "0123456789")["error"] == said(10, question=6)["error"] == "other_text"
-    assert said(500, "x" * 500)["error"] == "other_text"
-    assert [buyer.stop(stream)["state"] for _ in range(2)][0] == "running"
-    del buyer._received
-    done = buyer.run(stream)
-    assert done.problems == [] and done.end.receipt.finish == 2 and len(done.text) <= 15 and w.sold(stream.order_id)["runs"] == 1
-    assert said(12)["over"]
+        def wait_for_prompt(expected):
+            read = StreamRead(orderId=stream.order_id, offset=0, issuedAt=int(time.time()))
+            body = {"request": read.model_dump(), "signature": sign(read, buyer.escrow, buyer.chain.account)}
+            with http.stream("POST", w.url + "/v0/staged/read", json=body, timeout=15) as response:
+                assert response.status_code == 200
+                for line in response.iter_lines():
+                    if line and json.loads(line).get("confirm") == expected:
+                        return
+            raise AssertionError(f"did not receive confirm prompt for {expected}")
+
+        until(lambda: said(4).get("confirmed") == 4)
+        assert said(4) == {"confirmed": 4, "over": False} and until(lambda: said(9).get("confirmed") == 9)
+        wait_for_prompt(15)
+        assert said(4) == {"confirmed": 9, "over": False}, "an older one takes nothing back"
+        assert said(10, who=stranger)["error"] == "bad_signature" and said(10, "0123456789")["error"] == said(10, question=6)["error"] == "other_text"
+        assert said(500, "x" * 500)["error"] == "other_text"
+        assert said(4) == {"confirmed": 9, "over": False}
+        assert w.sold(stream.order_id)["state"] == "running"
+        assert w.sold(stream.order_id)["progress"]["progress"]["outputUnits"] == 9
+        stops = [buyer.stop(stream)["state"] for _ in range(2)]
+        assert stops[0] == "running" and stops[1] in ("running", "done")
+        del buyer._received
+        done = buyer.run(stream)
+        assert done.problems == [] and done.end.receipt.finish == 2 and len(done.text) <= 15 and w.sold(stream.order_id)["runs"] == 1
+        final_confirmed = done.confirmed
+        assert final_confirmed == len(done.text)
+        assert w.sold(stream.order_id)["progress"]["progress"]["outputUnits"] == final_confirmed
+        assert buyer.chain.order(stream.order_id).confirmed_output == final_confirmed
+        assert said(12) == {"confirmed": final_confirmed, "over": True}
+        assert said(500, "x" * 500) == {"confirmed": final_confirmed, "over": True}
+        assert said(10, who=stranger)["error"] == "bad_signature"
+        assert w.sold(stream.order_id)["runs"] == 1
+        assert w.sold(stream.order_id)["progress"]["progress"]["outputUnits"] == final_confirmed
+        assert buyer.chain.order(stream.order_id).confirmed_output == final_confirmed
     buyer.chain.close("confirm", stream.order_id)
     assert w.books(buyer)[0] == START - (500_000 + 400_000 * len(done.text)) // 1000
 
