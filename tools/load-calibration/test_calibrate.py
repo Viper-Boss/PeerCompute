@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import math
 import subprocess
@@ -180,6 +181,92 @@ class LoadCalibrationTests(unittest.TestCase):
                 self.assertFalse(json.loads(bad.stdout, parse_constant=_reject_constant)["ok"])
             else:
                 self.assertEqual(bad.stdout, "")
+
+    def test_no_assert_statements_in_calibrate_module(self) -> None:
+        tree = ast.parse((HERE / "calibrate.py").read_text(encoding="utf-8"))
+        asserts = [node for node in ast.walk(tree) if isinstance(node, ast.Assert)]
+        self.assertEqual(asserts, [], "calibrate.py must not rely on assert for state changes or checks")
+
+    def test_normal_and_optimized_python_produce_identical_json(self) -> None:
+        normal = subprocess.run(
+            [sys.executable, str(HERE / "calibrate.py"), "--json"],
+            capture_output=True,
+            text=True,
+        )
+        opt = subprocess.run(
+            [sys.executable, "-O", str(HERE / "calibrate.py"), "--json"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(normal.returncode, 0, normal.stderr)
+        self.assertEqual(opt.returncode, 0, opt.stderr)
+        self.assertEqual(normal.stderr, "")
+        self.assertEqual(opt.stderr, "")
+        self.assertEqual(normal.stdout, opt.stdout)
+
+        parsed = json.loads(opt.stdout, parse_constant=_reject_constant, parse_float=_parse_finite_float)
+        by_name = {s["scenario"]: s for s in parsed["scenarios"]}
+        expected = {
+            "stable": {
+                "available_finish": (6, 0, {"estimated": 6}),
+                "busy_first_retry": (6, 0, {"estimated": 6}),
+                "busy_finish_after_retry": (6, 0, {"estimated": 6}),
+            },
+            "degrading": {
+                "available_finish": (5, 0, {"estimated": 5}),
+                "busy_first_retry": (4, 1, {"descriptive": 1, "estimated": 4}),
+                "busy_finish_after_retry": (4, 1, {"descriptive": 1, "estimated": 4}),
+            },
+            "jitter": {
+                "available_finish": (6, 0, {"estimated": 6}),
+                "busy_first_retry": (6, 0, {"estimated": 6}),
+                "busy_finish_after_retry": (6, 0, {"estimated": 6}),
+            },
+            "insufficient_samples": {
+                "available_finish": (0, 4, {"insufficient": 4}),
+                "busy_first_retry": (0, 4, {"insufficient": 4}),
+                "busy_finish_after_retry": (0, 4, {"insufficient": 4}),
+            },
+            "reserved_unknown": {
+                "available_finish": (0, 4, {"descriptive": 4}),
+                "busy_first_retry": (0, 4, {"descriptive": 4}),
+                "busy_finish_after_retry": (0, 4, {"descriptive": 4}),
+            },
+        }
+        for name, cats in expected.items():
+            sc = by_name[name]
+            self.assertEqual(sc["training_window_s"], [0, 60], name)
+            self.assertLess(sc["training_end_s"], 60, name)
+            self.assertEqual(sc["validation_window_s"], [60, 120], name)
+            self.assertGreaterEqual(sc["validation_span_s"][0], 60, name)
+            self.assertLess(sc["validation_span_s"][1], 120, name)
+            self.assertFalse(sc["future_samples_used"], name)
+            for cat, exp in cats.items():
+                m = sc["metrics"][cat]
+                self.assertEqual((m["valid_predictions"], m["unknown_count"], m["sample_states"]), exp, f"{name}.{cat}")
+
+    def test_invariant_violation_fails_sanitized_even_under_python_O(self) -> None:
+        snippet = (
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "import calibrate; "
+            "calibrate.SCENARIO_SPECS['stable'] = {"
+            "'description_en': 'bad', 'description_zh': 'bad', "
+            "'train_pair_durations_ms': [2000] * 30, 'available_probes_ms': [2000], "
+            "'busy_probes': [], 'hold_reservation': False}; "
+            "raise SystemExit(calibrate.main(['--scenario', 'stable', '--json']))"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-O", "-c", snippet, str(HERE)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stderr, "")
+        payload = json.loads(proc.stdout, parse_constant=_reject_constant)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["errors"], ["training exceeded window 0"])
+        self.assertNotIn("Traceback", proc.stdout)
+        self.assertNotIn(str(HERE), proc.stdout)
 
 
 if __name__ == "__main__":

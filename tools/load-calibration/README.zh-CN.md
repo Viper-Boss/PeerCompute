@@ -11,7 +11,7 @@
   1. `available_finish`：当前可立即接单时的预计完成耗时（`admission=available`、`retry_after_s=null`）。
   2. `busy_first_retry`：满载时预计最早有槽位释放可重试的耗时（`admission=busy`）。
   3. `busy_finish_after_retry`：满载时假设槽位释放瞬间重试立即成功后的总完成耗时（不保证抢到槽位）。
-- **训练与验证严格分离（不用未来样本）**：每个场景的训练样本均在第 0 个 60s 窗口（`[0, 60s)`）完成并在 `t=60s` 冻结发布；验证探测全部位于第 1 个 60s 窗口（`[60s, 120s)`）。代码与测试强制校验验证期 `LoadReport._published` 不发生变化。
+- **训练与验证严格分离及 `-O` 安全**：每个场景的训练样本均在第 0 个 60s 窗口（`[0, 60s)`）完成并在 `t=60s` 冻结发布；验证探测全部位于第 1 个 60s 窗口（`[60s, 120s)`）。所有槽位状态变更与不变量校验均无条件执行（零 `assert`），保证 `python` 与 `python -O` 输出字节级完全一致，校验失败脱敏报错并非零退出。
 - **仅聚合指标与未知语义**：不包含逐单记录、买家/订单号、内部 profile 字符串或本地路径。未知/被抑制的预测（`insufficient`、`descriptive`、疑似超时或存在预留）计入 `unknown_count`，绝不当作零误差；无有效样本时误差与比例输出 `null`。
 
 ## 2. 误差与比例口径
@@ -64,7 +64,7 @@ UV_PYTHON_INSTALL_DIR=<isolated-tools>/uv-python UV_CACHE_DIR=<isolated-tools>/u
 
 说明：`stable` 满载场景的中位 `0.45s` / P95 `0.8s` 误差来自 `LoadReport` 对剩余耗时向上取整到整秒（`ceil(...)`），`exceeded_slow_ratio` 仍为 `0.00%`；`degrading` 第 5 次满载探测的在途作业已运行 `2.2s`（超过典型预期 `2.0s`），`LoadReport` 正确抑制估计并返回 `descriptive`/未知而非给出 `retry_after_s=0`；`reserved_unknown` 满载探测仍输出 `free_within_s` 上限，但全部估计字段保持 `null`。
 
-**单元测试与 CLI 校验**：`.venv/bin/python -m unittest discover -s tools/load-calibration -p "test_*.py" -v` → **`3 / 3` 通过**。
+**单元测试与 CLI 校验**：`.venv/bin/python -m unittest discover -s tools/load-calibration -p "test_*.py" -v` 与 `.venv/bin/python -O -m unittest discover -s tools/load-calibration -p "test_*.py" -v` → **`6 / 6` 通过**（含零 `assert` AST 检查、普通与 `-O` 全场景 JSON 字节级一致及 `-O` 下不变量失败脱敏非零退出）。
 
 ## 5. 局限与边界
 

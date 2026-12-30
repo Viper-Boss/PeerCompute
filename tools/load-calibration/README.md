@@ -11,7 +11,7 @@
   1. `available_finish`: completion time when admitted immediately (`admission=available`, `retry_after_s=null`).
   2. `busy_first_retry`: time until the earliest running slot releases (`admission=busy`).
   3. `busy_finish_after_retry`: total time from snapshot to completion assuming a retry succeeds the instant that slot frees (not guaranteed; another buyer may take the slot).
-- **Strict temporal split (no future samples)**: Every scenario completes training inside window 0 (`[0, 60s)`), freezes the published bucket at `t = 60s`, and runs all predict-then-observe validation probes inside window 1 (`[60s, 120s)`). Tests assert `LoadReport._published` never mutates during validation.
+- **Strict temporal split & `-O` safety**: Every scenario completes training inside window 0 (`[0, 60s)`), freezes the published bucket at `t = 60s`, and runs all predict-then-observe validation probes inside window 1 (`[60s, 120s)`). All slot state transitions and invariants execute unconditionally without Python `assert`, so `python` and `python -O` produce byte-identical JSON and invariant failures exit non-zero with sanitized errors.
 - **Aggregate-only & unknown handling**: Outputs contain no per-request records, buyer/order IDs, profile strings, or local paths. Unknown/suppressed forecasts (`insufficient`, `descriptive`, overdue active job, or active reservation) are counted in `unknown_count` and never treated as zero error; when valid denominator is `0`, errors and ratios are emitted as `null`.
 
 ## 2. Error Formulas
@@ -64,7 +64,7 @@ UV_PYTHON_INSTALL_DIR=<isolated-tools>/uv-python UV_CACHE_DIR=<isolated-tools>/u
 
 Note on `stable` busy error: `0.45s` median / `0.8s` P95 reflects `LoadReport`'s integer-second ceiling rounding (`ceil(...)`) on fractional remaining durations (`1.5s`, `1.2s`, `0.8s`, `0.6s`, `0.4s`), while `exceeded_slow_ratio` stays `0.00%`. In `degrading`, the 5th busy probe intentionally has an active job older than its expected duration (`2.2s >= 2.0s`), confirming `LoadReport` suppresses the forecast as `descriptive`/unknown rather than advertising `retry_after_s = 0`. In `reserved_unknown`, all `busy` probes still report the non-null `free_within_s` upper bound while leaving all estimates `null`.
 
-**Unit & CLI tests**: `.venv/bin/python -m unittest discover -s tools/load-calibration -p "test_*.py" -v` → **`3 / 3` passed**.
+**Unit & CLI tests**: `.venv/bin/python -m unittest discover -s tools/load-calibration -p "test_*.py" -v` and `.venv/bin/python -O -m unittest discover -s tools/load-calibration -p "test_*.py" -v` → **`6 / 6` passed** (including AST zero-`assert` check, byte-identical normal vs `-O` JSON across all 5 scenarios, and sanitized non-zero failure on invariant violation under `-O`).
 
 ## 5. Limitations
 

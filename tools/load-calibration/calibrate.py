@@ -80,6 +80,11 @@ class CalibrationError(ValueError):
     """Sanitized CLI/configuration error safe to print without leaking paths or free text."""
 
 
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise CalibrationError(message)
+
+
 class _SanitizedArgumentParser(argparse.ArgumentParser):
     def error(self, message: str) -> None:  # noqa: ARG002
         raise CalibrationError("invalid command-line arguments")
@@ -163,16 +168,16 @@ def _train_full_load_pairs(
 ) -> int:
     count = 0
     for duration_ms in pair_durations_ms:
-        assert clock.now_ms + duration_ms < WINDOW * 1000, "training exceeded window 0"
+        _require(clock.now_ms + duration_ms < WINDOW * 1000, "training exceeded window 0")
         t1 = slots.acquire(REFERENCE_TOKENS, OPAQUE_PROFILE)
         t2 = slots.acquire(REFERENCE_TOKENS, OPAQUE_PROFILE)
-        assert t1 is not None and t2 is not None
+        _require(t1 is not None and t2 is not None, "failed to acquire training slot pair")
         clock.advance_ms(duration_ms)
         elapsed_s = duration_ms / 1000.0
-        assert slots.completed(t1, elapsed_s, REFERENCE_TOKENS)
-        assert slots.completed(t2, elapsed_s, REFERENCE_TOKENS)
-        assert slots.release(t1)
-        assert slots.release(t2)
+        _require(slots.completed(t1, elapsed_s, REFERENCE_TOKENS), "failed to record training completion")
+        _require(slots.completed(t2, elapsed_s, REFERENCE_TOKENS), "failed to record training completion")
+        _require(slots.release(t1), "failed to release training slot")
+        _require(slots.release(t2), "failed to release training slot")
         count += 2
     return count
 
@@ -194,7 +199,7 @@ def _run_scenario_spec(
     train_end_s = round(clock.now_ms / 1000.0, 3)
 
     # Freeze training bucket into _published at t = 60s before any validation probe runs.
-    assert clock.now_ms < WINDOW * 1000
+    _require(clock.now_ms < WINDOW * 1000, "training ended outside window 0")
     clock.advance_ms(WINDOW * 1000 - clock.now_ms)
     warmup = slots.report(
         profile=OPAQUE_PROFILE,
@@ -204,7 +209,7 @@ def _run_scenario_spec(
         accepting=True,
     )
     published_snapshot = slots._published
-    assert warmup["observed_at"] == BASE_EPOCH + WINDOW
+    _require(warmup["observed_at"] == BASE_EPOCH + WINDOW, "unexpected window freeze timestamp")
     validation_start_ms = clock.now_ms
 
     avail_records: list[dict[str, Any]] = []
@@ -219,14 +224,14 @@ def _run_scenario_spec(
             queued_always_zero = False
         if snap["estimated_wait_s"] is not None:
             estimated_wait_always_null = False
-        assert clock.now_ms < 2 * WINDOW * 1000, f"{name}: validation exceeded window 1"
-        assert slots._published == published_snapshot, f"{name}: published bucket mutated during validation"
+        _require(clock.now_ms < 2 * WINDOW * 1000, "validation exceeded window 1")
+        _require(slots._published == published_snapshot, "published bucket mutated during validation")
 
     # 1. Available-admission completion probes.
     for idx, dur_ms in enumerate(available_probes_ms):
         hold_key = f"avail-hold-{idx}"
         if hold_reservation:
-            assert slots.reserve(hold_key, int(clock.wall()) + 30)
+            _require(slots.reserve(hold_key, int(clock.wall()) + 30), "failed to reserve slot")
         snap = slots.report(
             profile=OPAQUE_PROFILE,
             output_tokens=REFERENCE_TOKENS,
@@ -235,15 +240,18 @@ def _run_scenario_spec(
             accepting=True,
         )
         check_invariants(snap)
-        assert snap["admission"] == "available"
-        assert snap["retry_after_s"] is None and snap["slow_retry_after_s"] is None
+        _require(snap["admission"] == "available", "expected available admission")
+        _require(
+            snap["retry_after_s"] is None and snap["slow_retry_after_s"] is None,
+            "unexpected retry estimate on available admission",
+        )
 
         t_obs_ms = clock.now_ms
         ticket = slots.acquire(REFERENCE_TOKENS, OPAQUE_PROFILE)
-        assert ticket is not None
+        _require(ticket is not None, "failed to acquire available slot")
         clock.advance_ms(dur_ms)
-        assert slots.completed(ticket, dur_ms / 1000.0, REFERENCE_TOKENS)
-        assert slots.release(ticket)
+        _require(slots.completed(ticket, dur_ms / 1000.0, REFERENCE_TOKENS), "failed to complete probe")
+        _require(slots.release(ticket), "failed to release probe slot")
         actual_ms = clock.now_ms - t_obs_ms
 
         avail_records.append({
@@ -260,13 +268,13 @@ def _run_scenario_spec(
     for idx, (age_ms, rem_ms, retry_job_ms) in enumerate(busy_probes):
         hold_key = f"busy-hold-{idx}"
         t1 = slots.acquire(REFERENCE_TOKENS, OPAQUE_PROFILE)
-        assert t1 is not None
+        _require(t1 is not None, "failed to acquire first busy slot")
         if hold_reservation:
-            assert slots.reserve(hold_key, int(clock.wall()) + 30)
+            _require(slots.reserve(hold_key, int(clock.wall()) + 30), "failed to reserve second busy slot")
             t2 = None
         else:
             t2 = slots.acquire(REFERENCE_TOKENS, OPAQUE_PROFILE)
-            assert t2 is not None
+            _require(t2 is not None, "failed to acquire second busy slot")
 
         clock.advance_ms(age_ms)
         snap = slots.report(
@@ -277,16 +285,16 @@ def _run_scenario_spec(
             accepting=True,
         )
         check_invariants(snap)
-        assert snap["admission"] == "busy"
-        assert snap["running"] == (1 if hold_reservation else 2)
-        assert snap["reserved"] == (1 if hold_reservation else 0)
+        _require(snap["admission"] == "busy", "expected busy admission")
+        _require(snap["running"] == (1 if hold_reservation else 2), "unexpected running slot count")
+        _require(snap["reserved"] == (1 if hold_reservation else 0), "unexpected reserved slot count")
 
         t_obs_ms = clock.now_ms
         # Advance to the earliest running slot release.
         clock.advance_ms(rem_ms)
         elapsed_t1_s = (age_ms + rem_ms) / 1000.0
-        assert slots.completed(t1, elapsed_t1_s, REFERENCE_TOKENS)
-        assert slots.release(t1)
+        _require(slots.completed(t1, elapsed_t1_s, REFERENCE_TOKENS), "failed to complete first busy slot")
+        _require(slots.release(t1), "failed to release first busy slot")
         actual_retry_ms = clock.now_ms - t_obs_ms
 
         retry_records.append({
@@ -299,18 +307,21 @@ def _run_scenario_spec(
 
         # Assumed immediate successful retry on the newly freed slot (NOT a real queue).
         retry_ticket = slots.acquire(REFERENCE_TOKENS, OPAQUE_PROFILE)
-        assert retry_ticket is not None
+        _require(retry_ticket is not None, "failed to acquire retry slot")
         t2_extra_ms = 200
         if t2 is not None and t2_extra_ms < retry_job_ms:
             clock.advance_ms(t2_extra_ms)
-            assert slots.completed(t2, (age_ms + rem_ms + t2_extra_ms) / 1000.0, REFERENCE_TOKENS)
-            assert slots.release(t2)
+            _require(
+                slots.completed(t2, (age_ms + rem_ms + t2_extra_ms) / 1000.0, REFERENCE_TOKENS),
+                "failed to complete second busy slot",
+            )
+            _require(slots.release(t2), "failed to release second busy slot")
             t2 = None
             clock.advance_ms(retry_job_ms - t2_extra_ms)
         else:
             clock.advance_ms(retry_job_ms)
-        assert slots.completed(retry_ticket, retry_job_ms / 1000.0, REFERENCE_TOKENS)
-        assert slots.release(retry_ticket)
+        _require(slots.completed(retry_ticket, retry_job_ms / 1000.0, REFERENCE_TOKENS), "failed to complete retry")
+        _require(slots.release(retry_ticket), "failed to release retry slot")
         actual_finish_ms = clock.now_ms - t_obs_ms
 
         busy_finish_records.append({
@@ -323,14 +334,17 @@ def _run_scenario_spec(
 
         if t2 is not None:
             clock.advance_ms(t2_extra_ms)
-            assert slots.completed(t2, (age_ms + rem_ms + retry_job_ms + t2_extra_ms) / 1000.0, REFERENCE_TOKENS)
-            assert slots.release(t2)
+            _require(
+                slots.completed(t2, (age_ms + rem_ms + retry_job_ms + t2_extra_ms) / 1000.0, REFERENCE_TOKENS),
+                "failed to complete second busy slot",
+            )
+            _require(slots.release(t2), "failed to release second busy slot")
         if hold_reservation:
             slots.cancel(hold_key)
 
-    assert clock.now_ms < 2 * WINDOW * 1000, f"{name}: ended outside window 1"
-    assert slots._published == published_snapshot
-    assert slots.used == 0 and slots.reserved == 0
+    _require(clock.now_ms < 2 * WINDOW * 1000, "validation ended outside window 1")
+    _require(slots._published == published_snapshot, "published bucket mutated during validation")
+    _require(slots.used == 0 and slots.reserved == 0, "slots or reservations leaked after validation")
 
     return {
         "scenario": name,
