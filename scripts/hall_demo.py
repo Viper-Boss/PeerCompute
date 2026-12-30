@@ -127,8 +127,9 @@ def main() -> int:
         sellers |= {name: said[:2] for name, said in ONE_CARD.items()}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as name:
         root, processes, halls, changing = Path(name), [], [], threading.RLock()
-        env = {**os.environ, "PEERCOMPUTE_WALLETS": str(root / "wallets"),  # nothing of this in the folder of the user
-               "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1", "PEERCOMPUTE_RPC": f"http://127.0.0.1:{(chain_port := free_port())}"}
+        os.environ["PEERCOMPUTE_WALLETS"] = str(root / "wallets")  # nothing of this in the folder of the user, also not from here
+        env = {**os.environ, "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1",
+               "PEERCOMPUTE_RPC": f"http://127.0.0.1:{(chain_port := free_port())}"}
 
         def start(node, *command, through=None):
             log = root / f"{len(list(root.glob('*.log')))}.log"
