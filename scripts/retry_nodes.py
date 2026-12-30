@@ -308,6 +308,11 @@ class HallRun(RetryRun):
         first, second = (self.hall(name)["allowances"] for name in ("orders", "streams"))
         return first if first == second else [{"contract": "the lists differ", "amount": "-1", "order": None}]
 
+    def in_sight(self, check, contract: str, amount: int, order: str) -> None:
+        self.restart_hall()
+        left = [{k: a[k] for k in ("contract", "amount", "order")} for a in self.allowances()]
+        check("the allowance is in sight after a restart", left == [{"contract": contract, "amount": str(amount), "order": order}])
+
     def adds_up(self, check, what: str) -> None:
         """What the orders are said to have taken is what the wallet lacks, and the allowances are those of the chain."""
         rows, chain = [*self.hall("orders")["orders"], *self.hall("streams")["orders"]], self.seen()
@@ -352,6 +357,8 @@ class MarketBySteps(HallRun):
                 check("a new press is refused", self.refusal("cut-at-payment-02")[0])
                 self.press(key)
                 self.pays(check, "pressed again", self.over(key), state="unknown")
+                listed = self.hall("streams")
+                check("the list claims nothing", listed["allowances"] is None and {o["payment"]["state"] for o in listed["orders"]} == {"unknown"})
             [told["order"]] = self.records() - old
             self.line.mend()
             with self.nothing_moves(check, "another press while the first order is not delivered"):
@@ -429,9 +436,7 @@ class MarketAllowance(HallRun):
             CAP, before["payments"], before["runs"], before["balance"]))
         said = self.until(lambda: (row := self.job(key))["payment"]["state"] != "unknown" and row, "certainty about the allowance")
         payment = self.pays(check, "mended", said, state="authorised_unpaid", allowance=str(CAP), charged="0")
-        self.restart_hall()
-        [left] = self.allowances()
-        check("the allowance is in sight after a restart", (left["amount"], left["order"], left["contract"]) == (str(CAP), payment["order"], "market_staged"))
+        self.in_sight(check, "market_staged", CAP, payment["order"])
         self.adds_up(check, "allowed and not paid")
         self.until(lambda: not self.places("sue"), "end of the place")
         with self.one_order(check, result, "the next one uses the allowance", COST, transactions=2) as told:
@@ -455,9 +460,7 @@ class MarketAllowance(HallRun):
         check("an allowance and nothing else", self.seen() == {**before, "allowances": CAP, "transactions": before["transactions"] + 1, "places": 1})
         with self.nothing_moves(check, "pressed again below the limit"):
             check("refused again", self.refusal("limit-lowered-002")[0] == "over_loss_limit")
-        self.restart_hall()
-        [left] = self.allowances()
-        check("the allowance is in sight after a restart", (left["amount"], left["order"]) == (str(CAP), payment["order"]))
+        self.in_sight(check, "market_staged", CAP, payment["order"])
         self.adds_up(check, "allowed and not paid")
         self.until(lambda: not self.places("sue"), "end of the place")
         self.limit("ben", None)
@@ -542,9 +545,7 @@ class MarketFixed(HallRun):
         self.until(lambda: not self.places("sue"), "end of the place")
         check("an allowance and nothing else", self.seen() == {**before, "allowances": PRICE, "transactions": before["transactions"] + 1})
         self.adds_up(check, "allowed and not paid")
-        self.restart_hall()
-        [left] = self.allowances()
-        check("the allowance is in sight after a restart", (left["amount"], left["order"], left["contract"]) == (str(PRICE), body["order"], "market"))
+        self.in_sight(check, "market", PRICE, body["order"])
         self.limit("ben", None)
         with self.one_order(check, result, "the next one uses the allowance", PRICE, transactions=2) as told:
             body, _ = self.pay()
