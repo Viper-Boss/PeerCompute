@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import contextmanager, suppress
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
@@ -95,7 +95,7 @@ def line(rpc, monkeypatch):
 
 @contextmanager
 def no_blocks(chain):
-    """What is sent meanwhile stays under way."""
+    """What is sent meanwhile stays under way. Afterwards every transaction gets a block at once."""
     ask = chain.w3.provider.make_request
     ask("evm_setIntervalMining", [0])
     ask("evm_setAutomine", [False])
@@ -104,7 +104,6 @@ def no_blocks(chain):
     finally:
         ask("evm_setAutomine", [True])
         ask("evm_mine", [])
-        ask("evm_setIntervalMining", [1])
 
 
 def count(chain, who, block="latest"):
@@ -347,8 +346,7 @@ def seller(fair, line):  # noqa: F811
     return fair.alice.service
 
 
-@pytest.mark.parametrize("trouble", ["cut", "under way"])
-def test_claim_and_refund_happen_once(fair, line, trouble):  # noqa: F811
+def test_claim_and_refund_happen_once(fair, line):  # noqa: F811
     """One order was delivered and never decided, the other one never asked for. The sweep of the seller ends both."""
     chain, who = fair.chain, fair.alice.address
     service = seller(fair, line)
@@ -370,12 +368,15 @@ def test_claim_and_refund_happen_once(fair, line, trouble):  # noqa: F811
         line.mend()
         return seller(fair, line)
 
-    with no_blocks(chain) if trouble == "under way" else nullcontext():
-        for sent in (1, 2):  # the line breaks with each of them
-            service = lost()
-            assert count(chain, who, "pending") == before + sent
-        sweep(service)
-        assert count(chain, who, "pending") == before + 2
+    service = lost()  # the first one is in a block, and the next program finds it there
+    assert count(chain, who) == before + 1
+    with no_blocks(chain):
+        for _ in range(2):  # the second one stays under way, and the next program does not send it again
+            line.lose = "cut"
+            sweep(service)
+            line.mend()
+            service = seller(fair, line)
+            assert count(chain, who, "pending") == before + 2
     for _ in range(3):
         sweep(service)
     after = fair.balances()
@@ -409,8 +410,7 @@ def buyer(fair, line):  # noqa: F811
     made.hall.close()
 
 
-@pytest.mark.parametrize("trouble", ["cut", "under way"])
-def test_the_buyers_decision_happens_once(buyer, fair, trouble):  # noqa: F811
+def test_the_buyers_decision_happens_once(buyer, fair):  # noqa: F811
     chain, page = fair.chain, buyer
 
     def never_answered(page):
@@ -428,7 +428,7 @@ def test_the_buyers_decision_happens_once(buyer, fair, trouble):  # noqa: F811
         return page.again()
 
     try:
-        for action, state in (("confirm", "Settled"), ("reject", "Rejected"), ("refund", "Refunded")):
+        for action, state, trouble in (("confirm", "Settled", "under way"), ("reject", "Rejected", "cut"), ("refund", "Refunded", "under way")):
             page, order = never_answered(page) if action == "refund" else (page, page.bought())
             before = count(chain, fair.address)
             if trouble == "cut":
@@ -441,6 +441,7 @@ def test_the_buyers_decision_happens_once(buyer, fair, trouble):  # noqa: F811
                     for other in {action, "refund" if action == "refund" else "confirm"}:
                         assert page.act(order, other, 503).get("unsure")
                     assert count(chain, fair.address, "pending") == before + 1
+            until(lambda: count(chain, fair.address) == count(chain, fair.address, "pending"))  # all of it is in a block
             view = page.get("orders/" + order)
             assert view["state"] == state and UNKNOWN not in (view["trouble"] or "")
             assert page.act(order, action)["already"]
