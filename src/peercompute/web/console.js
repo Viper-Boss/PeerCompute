@@ -355,4 +355,15 @@ function showListings(o) {
   const row = el("div", "row", null, box), name = field(row, "新挂牌名称（小写字母、数字、连字符）", "", "例如 chat");
   button(row, "挂牌 24 小时", "do", () => { if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(name.value)) throw new Error("名称格式不对。"); return renew(name.value); });
 }
+const navLinks = [...document.querySelectorAll("nav.seller-nav a[href^='#']")];
+function syncNav(hash = location.hash) {
+  const wanted = navLinks.some(a => a.getAttribute("href") === hash) ? hash : (navLinks[0] && navLinks[0].getAttribute("href"));
+  for (const a of navLinks) {
+    if (a.getAttribute("href") === wanted) a.setAttribute("aria-current", "location");
+    else a.removeAttribute("aria-current");
+  }
+}
+for (const a of navLinks) a.addEventListener("click", () => syncNav(a.getAttribute("href")));
+window.addEventListener("hashchange", () => syncNav());
+syncNav();
 refresh(true).then(() => { if (known === null) return loadCases(); });
