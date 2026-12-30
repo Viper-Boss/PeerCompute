@@ -19,6 +19,7 @@ import http.server
 import json
 import os
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -36,8 +37,8 @@ from usage_nodes import UsageRun
 
 from peercompute import devchain
 from peercompute.chain import Chain, Deployment
-from peercompute.local import load_or_create_key
-from peercompute.procs import interrupt_on_termination, kill_tree
+from peercompute.local import load_or_create_key, write_private
+from peercompute.procs import interrupt_on_termination, kill_tree, spawn
 
 QUESTION = "限额演练：你数到几？🧮"
 TEXT = "".join(samples()["mixed"]["clusters"]) * 5  # 95 characters, so the last segment is shorter than a step
@@ -293,10 +294,6 @@ quote_ttl = 20
 
     def start_own(self, node: str):
         """Unlike the others this program is talked to, so its output goes to the drill and not into a log."""
-        import subprocess
-
-        from peercompute.procs import spawn
-
         with self.starting:
             process = spawn([sys.executable, str(Path(__file__).resolve()), "--own-program"], cwd=self.nodes[node], env=self.env,
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -310,15 +307,7 @@ quote_ttl = 20
         if most is None:
             path.unlink(missing_ok=True)
             return
-        self.write(path, json.dumps({"version": 1, "most": str(most), "silent": silent}))
-
-    @staticmethod
-    def write(path: Path, text: str) -> None:
-        new = path.with_name("new-limit.json")
-        new.write_text(text, encoding="utf-8")
-        with suppress(OSError):
-            new.chmod(0o600)
-        os.replace(new, path)
+        write_private(path, json.dumps({"version": 1, "most": str(most), "silent": silent}))
 
     def owner(self, seller: str, method: str, path: str, body: dict | None = None) -> httpx.Response:
         token = next((self.nodes[seller] / ".peercompute/provider").rglob("admin-token")).read_text(encoding="utf-8").strip()
@@ -544,7 +533,7 @@ quote_ttl = 20
             path = self.nodes["amy"] / HOME / "loss-limit.json"
             for what, text in (("half a file", '{"version":1,"most":"9'), ("a later version", '{"version":2,"most":"999999999","silent":true}'),
                                ("a negative number", '{"version":1,"most":"-1","silent":true}'), ("an empty file", "")):
-                self.write(path, text)
+                write_private(path, text)
                 check(f"{what}: named as damaged", self.hall("limit") == {"limit": None, "damaged": True})
                 self.refused(check, what, "amy", "ann", lambda: self.hall_pay(self.hall_quote("ann", raw=True)), "loss_limit_unreadable")
             check("the owner can put it right on the page", set_by_page(cost["silent"]))
@@ -627,7 +616,7 @@ quote_ttl = 20
             self.limit("ben", cost["objects"] - 1, False)
             said = self.refused(check, "one unit lower", "ben", "bob", lambda: self.ask_api(f"limit-{next(numbers)}"), "over_loss_limit")
             check("status 402", said["status"] == 402)
-            self.write(self.nodes["ben"] / HOME / "loss-limit.json", "[]")
+            write_private(self.nodes["ben"] / HOME / "loss-limit.json", "[]")
             said = self.refused(check, "damaged", "ben", "bob", lambda: self.ask_api(f"limit-{next(numbers)}"), "loss_limit_unreadable")
             check("status 409", said["status"] == 409)
 
@@ -786,8 +775,6 @@ quote_ttl = 20
     # -- whoever lies ----------------------------------------------------------------------------------------------------
     def lies(self, buyer: str, seller: str, lie: str, action: str) -> dict:
         """One order of the program of usage_nodes.py, with the limits of this buyer."""
-        import subprocess
-
         market = ["--market"] if self.markets[seller] else []
         done = subprocess.run([sys.executable, str(Path(__file__).with_name("dishonest_buyer.py")), "--orders", lie, "own", *market, "--rpc",
                                self.env["PEERCOMPUTE_RPC"], self.lines[seller].url, self.parties[seller], "question.txt", str(MOST), action],
