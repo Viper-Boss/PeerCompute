@@ -293,7 +293,7 @@ function showCapNow(o) {
   root.replaceChildren();
   if (!kinds.length) { note(root, "现在没有可以出售的方式。"); return; }
   table(root, [{name: "出售方式"}, {name: "最大一单最多损失（" + COIN + "）", right: true}, {name: "按限额"}], kinds.map(([kind, k]) =>
-    [SALES[kind] || "其他", k.seller == null ? "算不出" : money(k.seller), max_loss == null ? "没有限额，都接" : pill(...sellable(k))]));
+    [(SALES[kind] || "其他") + (kind === "fixed" && o.pricing ? "（按封顶价算）" : ""), k.seller == null ? "算不出" : money(k.seller), max_loss == null ? "没有限额，都接" : pill(...sellable(k))]));
   const none = max_loss == null ? [] : kinds.filter(([, k]) => !k.fits && !k.smallest_fits);
   if (none.length === kinds.length) note(root, "按这个限额，现在一单也卖不出去。请提高限额，或降低价格、缩短每段长度。", "red").setAttribute("role", "status");
   else if (none.length) note(root, "按这个限额，" + none.map(([kind]) => SALES[kind]).join("、") + "接不了任何订单。", "amber");

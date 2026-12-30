@@ -120,7 +120,9 @@ max_loss = 50000   # base units. Without this section there is no limit
 
 `0` means only orders without any loss. None of the three rules has such orders, so nothing is sold.
 
-The limit is not published. A buyer who is refused learns only that the order is above the seller's limit. Somebody who tries many lengths can still guess the number roughly.
+The limit is not published. A buyer who is refused learns only that the order is above the seller's limit.
+
+If the price follows the market, the worst loss with a fixed price is computed for the cap. After a change of the limit on the page, [selling while idle](idle.zh-CN.md) needs your consent again.
 
 ## 5. Where it is checked
 
@@ -149,6 +151,10 @@ The check is inside the program, not on the page. The page, the commands, the lo
 | `loss_limit_unreadable` | The file cannot be read, or the loss of this quote cannot be computed | Set the limit again or remove it. If the loss cannot be computed, choose another seller |
 | `seller_loss_limit` | Above the seller's limit | By use: a shorter question or answer. Fixed price: another seller |
 
+Nothing is paid and nothing is run. If the refusal comes after the allowance, the test-coin allowance may remain, and the message says so. An allowance is not a payment.
+
+If an order with a fixed price is refused just before the payment, the seller gets the slot back and that quote cannot be used again. Ask for a new one.
+
 The local API answers the first one with HTTP 402 and the other two with 409.
 
 The page names only what helps by itself, with the number. For the order by use of section 2 with a limit of 50000 that counts silence:
@@ -175,8 +181,10 @@ The results of the exercise with separate programs are still to come.
 - If you count only the loss after an objection and then do not object, you can lose about twice the limit.
 - The limit is per order. The same person can come back with the next one.
 - A lower limit leaves fewer sellers. With a fixed price the whole price may be lost, so a low limit may leave nothing to buy.
+- **The buyer's limit is no rule of the contract.** It binds every PeerCompute program that orders from that folder: the pages, the commands, the local API and direct use of the Python classes. But whoever holds the buyer's key can sign a payment with another program. The two separate Node examples in `interop/` do not read the file.
+- **The seller's limit can be found out roughly.** The program never sends the number. But a buyer who asks for quotes of different sizes sees which ones are refused.
 - A program that can change files on your computer can change the limit, too.
-- The contract knows nothing about limits. A program that sends transactions with the private key itself is not held back.
+- A refusal after the allowance can leave a test-coin allowance, without any payment.
 - Tried on a local test chain only. The contract is unaudited.
 
 ## 9. Earlier orders and versions
