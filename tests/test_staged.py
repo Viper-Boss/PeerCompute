@@ -474,3 +474,13 @@ def test_exposure_is_the_split_of_the_contract(world):
     assert found["after_a_confirmation"] == {"buyer": step // 2, "buyer_silent": step, "seller": step - step // 2}
     assert found["before_first_confirmation"]["buyer_silent"] == charge(quote, 5, SIZE)
     assert fee_on(step, 100) == step // 100
+
+
+def test_nothing_is_started_without_the_owner(world):
+    w = world()
+    buyer = w.buyer()
+    stream = w.buy(buyer)
+    w.service.owner_reachable = lambda: False
+    with pytest.raises(ProviderRefused):
+        buyer._start(stream)
+    assert w.backend.calls == 0 and w.service.paused and books(w, buyer)[0] == START
