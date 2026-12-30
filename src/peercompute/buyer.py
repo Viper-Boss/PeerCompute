@@ -507,6 +507,8 @@ class BuyerService:
                 before_payment()
             self.require_loss_limit(purchase.offer.quote)  # last, because the limit may be lowered at any time
 
+        if self.chain.now() > purchase.offer.quote.expiresAt:  # there may have been others before this one
+            raise ChainError("InvalidQuote: the quote has expired; nothing was authorised or paid")
         check()
         # An earlier attempt may have got as far as the authorisation. Only this buyer can make the escrow
         # use it, and only for the amount of a quote.
