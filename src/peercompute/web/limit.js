@@ -1,7 +1,7 @@
 "use strict";
 // What one order can cost the buyer in a dispute, and the own limit for that. Every number comes from the program behind the
 // page, which also enforces the limit: nothing is computed here, only shown.
-const NO_PROOF = "只限制金额，不能证明用了哪个模型，也不保证质量。没有用但已经确认收到的内容，照样要付款。";
+const NO_PROOF = "只管金额，不能证明用了哪个模型，也不保证质量。没有用但已经确认收到的内容，照样要付款。";
 let own = null, ownOpen = false;  // {limit: {most, silent} or null, damaged}
 
 // Asks when the typing pauses, and once more before a payment. Only the answer to the latest question counts: a late one is thrown away.
@@ -57,13 +57,14 @@ function stakeLines(v) {
   const old = v.at_risk && v.at_risk[done ? "after_a_confirmation" : "before_first_confirmation"];
   return old ? [["争议时最多损失", "按时异议 " + money(old.buyer) + "，没按时异议 " + usd(old.buyer_silent)]] : [];
 }
-// Each way is enough by itself. `here` is what the page can do about it: {asked, steps, answer(n), cheaper(price)}.
+// Each way is enough by itself. `here` is what the page can do about it: {asked, steps, rates, answer(n), cheaper(price)}.
 function waysOf(limit, here) {
+  const few = (list, n) => list && !list.some(x => x && BigInt(x) <= BigInt(n)) ? "，现在列出的都不符合" : "";
   const words = {
     shorter_question: n => ["把问题缩短到 " + n + " 字符以内" + (here.asked ? "，现在是 " + here.asked + " 字符" : "")],
     shorter_answer: n => ["把“回答最多”降到 " + n + " 字符以内", here.answer && ["改成 " + n + " 字符", () => here.answer(n)]],
-    shorter_step: n => ["选每段不超过 " + n + " 字符的卖家" + (here.steps && !here.steps.some(s => s && s <= Number(n)) ? "，现在列出的都不符合" : "")],
-    cheaper: n => here.steps ? ["选输出单价不超过每千字符 " + usd(n) + " 的卖家"] : ["选每次不超过 " + usd(n) + " 的卖家", here.cheaper && ["只看不超过 " + money(n) + " 的", () => here.cheaper(n)]],
+    shorter_step: n => ["选每段不超过 " + n + " 字符的卖家" + few(here.steps, n)],
+    cheaper: n => here.rates ? ["选输出单价不超过每千字符 " + usd(n) + " 的卖家" + few(here.rates, n)] : ["选每次不超过 " + usd(n) + " 的卖家", here.cheaper && ["只看不超过 " + money(n) + " 的", () => here.cheaper(n)]],
     object_in_time: () => ["让限额只算按时异议的损失。你要自己在验收期内处理，断线或忘记时会损失更多", ["去改算法", () => openOwn({most: limit.most, silent: false})]],
     raise_limit: n => ["把限额提高到 " + usd(n), ["去提高限额", () => openOwn({most: n, silent: limit.silent})]]};
   return limit.ways.filter(w => words[w.way]).map(w => words[w.way](w.most));
@@ -97,7 +98,7 @@ function showCost(parent, {exposure, limit, damaged}) {
   else note(parent, "算不出争议时会损失多少。", "amber");
   if (limit && limit.fits) note(parent, "在你的限额内：争议时最多损失 " + usd(limit.loss) + "，限额 " + limitWords(limit) + "。", "green");
   else if (!limit && !damaged) note(parent, "你没有设置每单损失限额，不会因为损失大小拒绝。");
-  el("p", "dim small", NO_PROOF, parent);
+  el("p", "dim small", "这里的数字" + NO_PROOF, parent);
 }
 // Refused by the program behind the page or by the seller, whose words alone say what was paid or given back.
 const REFUSED_FOR = {

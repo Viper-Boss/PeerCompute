@@ -87,7 +87,7 @@ const pause = () => { for (const t of timers.splice(0, timers.length, ...timers.
   let set = null;
   assert.equal(page.blockedBy(box, {exposure: staged, limit: {...over, fits: true}, damaged: false}, {}), null);
   assert.equal(page.blockedBy(box, {exposure: staged, limit: null, damaged: false}, {}), null, "no limit: as before");
-  const said = page.blockedBy(box, {exposure: staged, limit: over, damaged: false}, {asked: 130, steps: [200, null], answer: n => { set = n; }}).textContent;
+  const said = page.blockedBy(box, {exposure: staged, limit: over, damaged: false}, {asked: 130, steps: [200, null], rates: ["80"], answer: n => { set = n; }}).textContent;
   for (const words of ["9007199254740993.000001 模拟 USDC", "你的限额是 0.008 模拟 USDC，算上没按时异议", "把问题缩短到 80 字符以内，现在是 130 字符", "把“回答最多”降到 80 字符以内",
     "选每段不超过 80 字符的卖家，现在列出的都不符合", "选输出单价不超过每千字符 0.00008 模拟 USDC 的卖家", "把限额提高到 9007199254740993.000001 模拟 USDC"]) assert.ok(said.includes(words), words + " in " + said);
   assert.deepEqual(buttons(box), ["改成 80 字符", "去改算法", "去提高限额"]);

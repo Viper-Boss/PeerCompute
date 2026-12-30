@@ -62,7 +62,7 @@ function showStreamForm(sellers) {
     if (!got) return;
     if (got.error) { note(cost, "暂时算不出争议时会损失多少。" + got.error.message, "amber"); return; }
     showCost(cost, got.said);
-    blocked = blockedBy(told, got.said, {asked: count().asked, steps: sellers.map(r => r.metered.step), answer: n => { most.value = n; changed(); most.focus(); }});
+    blocked = blockedBy(told, got.said, {asked: count().asked, steps: sellers.map(r => r.metered.step), rates: sellers.map(r => r.metered.output_price), answer: n => { most.value = n; changed(); most.focus(); }});
   });
   const count = () => {
     const m = chosen().metered, n = /^[1-9]\d{0,8}$/.test(most.value.trim()) ? Number(most.value) : 0, asked = letters(text.value);
@@ -100,13 +100,8 @@ function showStreamForm(sellers) {
     streamKey ||= crypto.randomUUID();  // kept until it worked: a second try finds the same order
     const key = streamKey;
     const start = {key, listing: r.node, prompt: text.value, max_chars: c.n, max_spend: String(c.cap), step: c.m.step || 0, ...(c.stop ? {stop_at: c.stop} : {}), preview: trying, shown: [r.terms, r.metered], agreed: true};
-    try { await change("streams", start, {name: "锁款并开始回答", happened: () => api("streams/request/" + key).then(() => true, e => e.code === "no_record" ? false : null),
-      again: now => now ? show("streams") : null}); } catch (error) {
-      if (!REFUSED_FOR[error.code]) throw error;
-      told.replaceChildren();
-      refusedBy(told, error, true).focus();
-      return;
-    }
+    await change("streams", start, {name: "锁款并开始回答", happened: () => api("streams/request/" + key).then(() => true, e => e.code === "no_record" ? false : null),
+      again: now => now ? show("streams") : null});
     streamKey = null; watching = key;
     $("toast").hidden = true;
     $("s-live").replaceChildren();
@@ -165,7 +160,10 @@ async function watch(key) {
   if (said.text) el("pre", "", said.text, box);
   if (fresh) root.scrollIntoView();  // the answer, its cost and the button to stop, not the form above
   if (cut) note(box, "卖家没有等到你的确认，回答提前结束，可能不完整。只按已写出的部分计费。", "amber");
-  if (said.trouble) note(box, said.trouble, "amber");
+  if (REFUSED_FOR[said.code]) {
+    refusedBy(box, {code: said.code, message: said.trouble}, true).setAttribute("role", "alert");
+    if ($("s-form").again) $("s-form").again();  // the limit may be another one by now
+  } else if (said.trouble) note(box, said.trouble, "amber");
   if (said.over) { watching = null; await Promise.all([loadStreamList(), loadState()]); return; }
   const again = pause => { streamTimer = setTimeout(() => watch(key).catch(e => { toast(e.message, true); if (e.code === "offline") again(3000); }), pause); };
   again(400);

@@ -293,7 +293,7 @@ function showCapNow(o) {
   root.replaceChildren();
   if (!kinds.length) { note(root, "现在没有可以出售的方式。"); return; }
   table(root, [{name: "出售方式"}, {name: "最大一单最多损失（" + COIN + "）", right: true}, {name: "按限额"}], kinds.map(([kind, k]) =>
-    [SALES[kind] || "其他", money(k.seller), max_loss == null ? "没有限额，都接" : pill(...sellable(k))]));
+    [SALES[kind] || "其他", k.seller == null ? "算不出" : money(k.seller), max_loss == null ? "没有限额，都接" : pill(...sellable(k))]));
   const none = max_loss == null ? [] : kinds.filter(([, k]) => !k.fits && !k.smallest_fits);
   if (none.length === kinds.length) note(root, "按这个限额，现在一单也卖不出去。请提高限额，或降低价格、缩短每段长度。", "red").setAttribute("role", "status");
   else if (none.length) note(root, "按这个限额，" + none.map(([kind]) => SALES[kind]).join("、") + "接不了任何订单。", "amber");
@@ -315,7 +315,7 @@ function showCap(o) {
   note(box, "限额不会公开，买家只会知道这一单超过了。已付款的订单不受影响，照常完成和结算。限额只管钱，不能证明买家说的是真话。");
   const row = el("div", "row", null, box), save = async max_loss => {
     if (!await ask({title: max_loss == null ? "移除损失限额" : "修改损失限额", lines: [["新限额", max_loss == null ? "不限制" : usd(max_loss)], ["原限额", old == null ? "没有设置" : usd(old)],
-      ...(max_loss == null ? [] : Object.entries(o.limits.now).map(([kind, k]) => [SALES[kind] || "其他", "最大一单 " + money(k.seller) + (BigInt(k.seller) <= BigInt(max_loss) ? "，在限额内" : "，超过限额")]))],
+      ...(max_loss == null ? [] : Object.entries(o.limits.now).map(([kind, k]) => [SALES[kind] || "其他", k.seller == null ? "算不出，不接" : "最大一单 " + money(k.seller) + (BigInt(k.seller) <= BigInt(max_loss) ? "，在限额内" : "，超过限额")]))],
       yes: max_loss == null ? "移除限额" : "保存限额", agree: "我同意从现在起按这个限额接受新订单。",
       warn: "会写入配置文件。已付款的订单不受影响。" + (o.idle && o.idle.enabled ? "闲时授权会失效，需要重新授权。" : "")})) return;
     await send("limits", {version, max_loss}); await refresh(true); toast(max_loss == null ? "限额已移除。" : "限额已保存，只管新订单。");

@@ -18,7 +18,7 @@ const rpc = (method, ...params) => fetch(urls.chain, {method: "POST", headers: {
     const open = async url => {
       const context = await browser.newContext({viewport: {width, height: 900}, deviceScaleFactor: 2, locale: "zh-CN", reducedMotion: "reduce"}), page = await context.newPage();
       page.on("pageerror", e => seen.push("error " + e.message));
-      page.on("console", m => { if (m.type() === "error" && !/409/.test(m.text())) seen.push("console " + m.text()); });
+      page.on("console", m => { if (m.type() === "error" && !/402|409/.test(m.text())) seen.push("console " + m.text()); });
       page.on("request", r => { if (!r.url().startsWith("http://127.0.0.1:")) seen.push("outside " + r.url()); });
       await page.goto(url);
       return page;
@@ -98,10 +98,6 @@ const rpc = (method, ...params) => fetch(urls.chain, {method: "POST", headers: {
     await no.getByRole("button", {name: "去提高限额"}).click();
     assert.equal(await page.locator("#l-most").inputValue(), "0.25");
     await own.getByRole("button", {name: "保存限额"}).click();
-    if (!await quote.getByRole("button", {name: "预留名额"}).isVisible().catch(() => false)) {
-      await page.waitForTimeout(500);
-      if (!await quote.getByRole("button", {name: "预留名额"}).count()) await offer.getByRole("button", {name: "获取报价"}).click();
-    }
     await quote.getByText("在你的限额内：争议时最多损失 0.25").waitFor();
     await quote.getByRole("button", {name: "预留名额"}).click();
     await page.locator("#prompt").fill("示例问题");
@@ -109,12 +105,11 @@ const rpc = (method, ...params) => fetch(urls.chain, {method: "POST", headers: {
     fs.writeFileSync(file, JSON.stringify({version: 1, most: "100000", silent: true}));
     await quote.getByRole("button", {name: "核对并锁款"}).click();
     await agree(page, "确认锁款");
-    await no.getByText(/损失/).first().waitFor();
+    await no.getByText("这份报价已经作废").waitFor();
     assert.deepEqual(await chain(), before);
     await good(page, "refused at the payment");
     await save("0.25");
-    await quote.getByRole("button", {name: "取消"}).click().catch(() => {});
-    await offer.getByRole("button", {name: "获取报价"}).click();
+    await quote.getByRole("button", {name: "重新获取报价"}).click();
     await quote.getByRole("button", {name: "预留名额"}).click();
     await page.locator("#prompt").fill("示例问题");
     await quote.getByRole("button", {name: "核对并锁款"}).click();
@@ -139,6 +134,7 @@ const rpc = (method, ...params) => fetch(urls.chain, {method: "POST", headers: {
     assert.deepEqual([await row(cost, "第一次确认前"), await row(cost, "确认过之后")], [["0.0405", "0.081"], ["0.04", "0.08"]]);
     assert.equal(await told.getAttribute("aria-live"), "polite");
     for (const way of ["把“回答最多”降到 122 字符以内", "选每段不超过 122 字符的卖家", "选输出单价不超过每千字符 0.245004 模拟 USDC 的卖家", "只算按时异议的损失", "把限额提高到 0.081 模拟 USDC"]) await told.getByText(way).waitFor();
+    await told.getByText("0.245004 模拟 USDC 的卖家，现在列出的都不符合").waitFor();
     assert.equal(await told.getByText("把问题缩短").count(), 0, "that would not help");
     const still = await chain();
     await go.click();
@@ -213,9 +209,10 @@ const rpc = (method, ...params) => fetch(urls.chain, {method: "POST", headers: {
     await cost.getByText("你没有设置每单损失限额").waitFor();
     await go.click();
     await agree(page, "付款并开始");
-    await told.getByText("超过卖家自己的损失限额").waitFor({timeout: 15000});
-    await told.getByText("改短").waitFor();
-    assert.doesNotMatch(await told.textContent(), /0\.\d/, "the seller's number is not told");
+    const live = page.locator("#s-live .refused");
+    await live.getByText("超过卖家自己的损失限额").waitFor({timeout: 15000});
+    for (const words of ["没有付款", "改短", "具体数字不公开"]) await live.getByText(words).first().waitFor();
+    assert.doesNotMatch(await live.textContent(), /\d/, "the seller's number is not told");
     await good(page, "refused by the seller");
     await page.getByRole("tab", {name: "找算力"}).click();
     await offer.getByRole("button", {name: "获取报价"}).click();

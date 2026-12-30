@@ -254,11 +254,15 @@ async function refusedDraft(error) {
 async function limitChanged() {
   if ($("s-form").again) $("s-form").again();
   if (!draft) return;
-  draft = await api("quotes/" + draft.id).catch(() => null);
+  const old = draft, root = $("quote");
+  draft = await api("quotes/" + old.id).catch(() => null);
   if (draft && ["quoted", "reserved"].includes(draft.state)) return showQuote();
   draft = null;
   clearInterval(quoteTimer);
-  $("quote").replaceChildren();
+  root.replaceChildren();
+  const r = rows.find(r => r.node === old.listing), box = el("div", "panel stack", null, root);
+  note(box, "之前的报价已经作废，没有付款。").setAttribute("role", "status");
+  if (r) button(el("div", "row", null, box), "重新获取报价", "do", () => getQuote(r));
 }
 function showQuote() {
   clearInterval(quoteTimer);
@@ -300,6 +304,8 @@ function showQuote() {
   const blocked = blockedBy(box, d, {cheaper: async n => { $("f-budget").value = money(n); await dropQuote(true); await loadMarket(false); if (!$("wish").classList.contains("all")) $("f-more").click(); $("wish").scrollIntoView(); }});
   if (blocked) {
     blocked.setAttribute("role", "alert");
+    timer.hidden = d.state === "failed";
+    if (timer.hidden) el("p", "", "这份报价已经作废。调整之后，请重新获取报价。", blocked);
     button(el("div", "row", null, box), "取消（不付款）", "plain", () => dropQuote());
   } else if (!reserved) {
     const row = el("div", "row", null, box);
