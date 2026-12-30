@@ -7,13 +7,14 @@ import re
 import shutil
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 import httpx
 from chain_line import ChainLine
 from conftest import START
 from demo import CLI, free_port, is_open
-from metered_world import METERED, make_world
+from metered_world import METERED, Writer, make_world
 from test_api import publish
 
 from peercompute import devchain
@@ -45,14 +46,20 @@ class Program:
         self.start()
 
     def start(self):
-        port = free_port()
+        """Without waiting, so that several of them begin at the same time."""
+        self.port, self._http = free_port(), None
         with open(self.log, "w", encoding="utf-8") as out:
-            self.process = spawn([*CLI, "market", "hall", "--port", str(port), "--home", str(self.home), "--deployment", str(self.world.places),
+            self.process = spawn([*CLI, "market", "hall", "--port", str(self.port), "--home", str(self.home), "--deployment", str(self.world.places),
                                   "--wallet" if self.wallet else "--no-wallet"], cwd=self.world.tmp, env=self.env, stdout=out, stderr=subprocess.STDOUT)
-        until(lambda: is_open(port) or self.process.poll() is not None, what="the page")
-        assert self.process.poll() is None, self.log.read_text(encoding="utf-8")
-        key = re.search(r"#key=(\S+)", self.log.read_text(encoding="utf-8"))[1]
-        self.http = httpx.Client(base_url=f"http://127.0.0.1:{port}/api/", trust_env=False, timeout=60, headers={"x-peercompute-key": key})
+
+    @property
+    def http(self):
+        if self._http is None:
+            until(lambda: is_open(self.port) or self.process.poll() is not None, what="the page")
+            assert self.process.poll() is None, self.log.read_text(encoding="utf-8")
+            key = re.search(r"#key=(\S+)", self.log.read_text(encoding="utf-8"))[1]
+            self._http = httpx.Client(base_url=f"http://127.0.0.1:{self.port}/api/", trust_env=False, timeout=60, headers={"x-peercompute-key": key})
+        return self._http
 
     def end(self, kill=False):
         kill_tree(self.process) if kill else stop(self.process)
@@ -102,6 +109,14 @@ class Program:
         return until(lambda: (now := self.said("orders/" + order))["payment"]["next"] != "wait" and now, seconds, "the end of an order with a fixed price")
 
 
+class Counting(Writer):
+    """Counts the answers in one piece as well."""
+
+    def generate(self, *asked):
+        self.calls += 1
+        return super().generate(*asked)
+
+
 class TwoWorld:
     """Two sellers, one wallet of a buyer, and as many programs as a test wants. Two sellers, because each of them keeps
     only one place at a time for a buyer who has not paid."""
@@ -111,7 +126,7 @@ class TwoWorld:
         self.shops = []
         for name in ("shop", "other shop"):
             (tmp_path / name).mkdir()
-            self.shops.append(make_world(rpc, tmp_path / name, self.deployment, staged=True,
+            self.shops.append(make_world(rpc, tmp_path / name, self.deployment, staged=True, backend=Counting("你好，", "世界", "🙂!"),
                                          metered={**METERED, "step_chars": 6, "confirm_wait": 20}, **{"max_concurrency": 4, **offer}))
             publish(self.shops[-1])
         self.price = self.shops[0].config.offer.price
@@ -135,8 +150,8 @@ class TwoWorld:
         return Program(self, home, desk=self.tmp / desk, wallet=wallet)
 
     def close(self):
-        for program in self.programs:
-            program.close()
+        with ThreadPoolExecutor(4) as pool:
+            list(pool.map(Program.close, self.programs))
         for shop in self.shops:
             shop.close()
 

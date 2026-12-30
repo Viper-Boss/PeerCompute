@@ -208,8 +208,9 @@ def test_different_orders_at_the_same_moment(two, folder, contract):
     assert other.line.state()["sent"] == 0, "it waits"
     one.line.release()
     first = is_paid(one.over("first"))
-    if told and "error" in told:  # the same list of orders is in use: a no at once, before a seller was asked. The same press works now
-        assert (told["error"], folder) == ("locked", "one")
+    if folder == "one" and told:  # only one program at a time orders by use over one folder: a no at once, before a seller was asked
+        assert told["error"] == "locked"
+        one.end()
         assert "error" not in press()
     second = is_paid(other.fixed_over(order) if order else other.over("second"))
     facts(t, "both paid", second)
@@ -264,3 +265,32 @@ def test_a_folder_of_its_own_stops_at_orders_it_does_not_know(two):
     assert said["code"] == "older_records" and t.sent() == before and t.kept()[1] == 0
     one.ask("third", "third", shop=1)
     is_paid(one.over("third"))
+
+
+@pytest.mark.parametrize("at", ["number", "allowance"])
+def test_the_first_program_is_killed(two, at):
+    """While it holds the number and has not sent, or between its allowance and its payment. Whoever waits goes on at once."""
+    t = two()
+    one, other = t.program(), t.program("copy")
+    if at == "number":
+        one.line.hold()
+    else:
+        one.line.hold(method="eth_getTransactionReceipt", what="answer")
+    one.ask("first")
+    one.held()
+    other.ask("second", "other", shop=1)
+    time.sleep(1)
+    assert not other.look("second")["over"] and other.line.state()["sent"] == 0, "it waits"
+    began = time.monotonic()
+    one.end(kill=True)
+    second = is_paid(other.over("second"))
+    took = time.monotonic() - began
+    print(f"\nkilled with its {at}: the second one was done after {took:.2f} s")
+    assert took < 10
+    one.line.release()  # what was held gets to the chain only now, after the death of its program
+    one.start()
+    said = one.over("first")
+    facts(t, "after the restart", said)
+    assert said["payment"]["charged"] == "0" and "价格核对" not in (said["trouble"] or "")
+    assert t.paid() == [second["order"]] and t.missing() == CAP and t.by_use.allowance() == 0
+    assert t.sent() == 2, "one allowance and one payment"
