@@ -90,6 +90,7 @@ class Live:
         self.waited = 0.0  # seconds for the buyer, which are not the model's
         # Characters the buyer has confirmed, and up to where a confirmation is needed now.
         self.confirmed, self.wanted, self.salt, self.news = 0, 0, "", threading.Condition()
+        self.repeated = 0  # times that the buyer confirmed the same once more after the end was written
 
     def add(self, piece: str) -> None:
         self.last = time.monotonic()
@@ -725,8 +726,12 @@ class StagedStreams(Streams):
                 live.confirmed = said.outputUnits
                 live.news.notify_all()
             elif said.outputUnits == live.confirmed and (live.stop.is_set() or order_id in self.ending):
-                live.wanted = live.confirmed  # nothing more is written and the buyer repeats itself: that was its last word
-                live.news.notify_all()
+                # Nothing more is written and the buyer repeats itself: that was its last word. Once may only mean that the
+                # reply was lost, and that the buyer has not read the end yet. Whoever has nothing to add is asked again.
+                live.repeated += 1
+                if live.stop.is_set() or live.repeated > 1:
+                    live.wanted = live.confirmed
+                    live.news.notify_all()
             return {"confirmed": live.confirmed, "over": False}
 
     def _question(self, order_id: str, at: int) -> int | None:
