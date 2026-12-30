@@ -174,6 +174,30 @@ def test_the_same_key_after_a_restart(desk):
     assert d.funded() == d.w.backend.calls == 1
 
 
+def test_answer_that_was_cut_does_not_look_complete(rpc, tmp_path, monkeypatch):
+    """The confirmations never arrive, so the seller stops after its patience. Whoever reads only the usual fields must
+    see that something is missing, streamed or not."""
+    from test_staged import PIECES, SIZE, STEP, Writer
+    from test_staged import TEXT as WHOLE
+
+    from peercompute.metered import StagedBuyer
+
+    w = make_world(rpc, tmp_path, devchain.deploy(rpc), backend=Writer(*PIECES), staged=True, metered={**STEP, "confirm_wait": 1})
+    publish(w)
+    d = Desk(w)
+    try:
+        assert d.ask("whole").json()["choices"][0] == {"index": 0, "message": {"role": "assistant", "content": WHOLE}, "finish_reason": "stop"}
+        monkeypatch.setattr(StagedBuyer, "_confirm", lambda *_, **__: None)
+        said = d.ask("cut").json()
+        assert said["choices"][0]["message"]["content"] == WHOLE[:SIZE] and said["peercompute"]["finish"] == "unconfirmed"
+        assert said["choices"][0]["finish_reason"] == "length"
+        text, last = d.stream("cut, too")
+        assert (text, last["choices"][0]["finish_reason"]) == (WHOLE[:SIZE], "length")
+    finally:
+        d.close()
+        w.close()
+
+
 def test_payment_with_an_unknown_end_is_never_repeated(desk, monkeypatch):
     from peercompute.metered import MeteredBuyer
 
@@ -190,7 +214,7 @@ def test_payment_with_an_unknown_end_is_never_repeated(desk, monkeypatch):
     d.close()
     d.open()
     assert d.ask().json()["error"]["code"] == "maybe_paid" and d.requests.used()["held"] == "40500"
-    d.w.advance(61)
+    d.w.advance(65)
     d.w.service.sweep()
     assert d.ask().json()["choices"][0]["message"]["content"] == TEXT and d.funded() == 1
 
