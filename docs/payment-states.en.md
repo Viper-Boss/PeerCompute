@@ -184,7 +184,7 @@ uv run python scripts/hall_demo.py --line --wallet --json urls.json
 node tests/shared_browser.cjs urls.json
 ```
 
-- `shared_browser.cjs`: the hall and its wallet are killed while a payment waits for its block, and started again. Then the first order is looked up and its answer read. With `--second same` two halls order at the same moment, and both orders are completed. With `--apart` as well, they get the same number: one order is paid and the other one says why it was not. With `--second copy` a folder stops new orders after the other one has paid.
+- `shared_browser.cjs`: the hall and its wallet are killed while a payment waits for its block, and started again. Then the first order is looked up and its answer read. In another case the payment is in a block but its answer is lost, and the chain is still out of reach after the start. Once the line is mended, "Look up this order" finds the payment. With `--second same` two halls order at the same moment, and both orders are completed. With `--apart` as well, they get the same number: one order is paid and the other one says why it was not. With `--second copy` a folder stops new orders after the other one has paid.
 
 All three check the number of transactions and the balance against the test chain. Start the demonstration anew for each run, with a new `urls.json`.
 
