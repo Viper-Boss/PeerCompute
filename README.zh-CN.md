@@ -80,6 +80,7 @@ uv run python scripts/demo.py config/provider.simulated.toml
 | **买方预算保护。** 按量订单到额就停，不受卖家影响。 | [买方预算保护](docs/budget.zh-CN.md) |
 | **先看一段再决定。** 只按看到的条件付款，出问题时有办法退出。 | [先看一段与退出方法](docs/buyer-shield.zh-CN.md) |
 | **卖家防骗。** 付款在正确的合约上并且足够深才开工。买家确认过的部分，即使买家拖延、拒收或失联也照付，前提是卖家按时交付。 | [卖家防骗](docs/seller-shield.zh-CN.md) |
+| **虚报用量能占多少便宜。** 12 单由独立进程成交，其中有人多报或少认。两个独立程序重新计数并核对收支。不证明用的是哪个模型。 | [虚报用量演练](docs/usage-fraud.zh-CN.md)<br>`uv run python scripts/usage_nodes.py --judge` |
 | **争议中心。** 买卖双方看同一份记录：时间线、倒计时、超时后的退路和双方最坏损失。可核实的违约与质量分歧分开，质量不由程序判定。平台、维护费地址和复核方都不能动款项。 | [争议中心](docs/dispute-centre.zh-CN.md) |
 | **一条命令走完整个交易。** 挂牌、付款、双方违约、断线、退款、争议、恢复和退出，逐步列出买家、卖家和维护费账户的前后余额。回答来自替身程序，只用模拟 USDC，只在一台电脑上。 | [联合验收](docs/acceptance.zh-CN.md) · [从零走一遍](docs/walkthrough.zh-CN.md)<br>`uv run python scripts/acceptance.py` |
 | **故障恢复与对账。** 双方逐单与链上核对，可能已经推理过的订单退款，不再重做。放回整个卖家文件夹后，请先运行 `provider reconcile --restored`。 | [故障恢复与对账](docs/recovery.zh-CN.md) |

@@ -44,8 +44,7 @@ def test_one_lost_reply_is_not_the_last_word(rpc, tmp_path, monkeypatch):
 
 def test_usage_run(tmp_path, tmp_path_factory):
     out, script = tmp_path_factory.mktemp("evidence"), Path(usage_nodes.__file__)
-    judge = f'python "{(script.parent / "recount.py").as_posix()}" {{out}} --json'
-    report = finish(start(tmp_path, script, "--timeout", 550, "--out", out, "--then", judge, "--json"), tmp_path, 600)
+    report = finish(start(tmp_path, script, "--timeout", 550, "--out", out, "--judge", "--json"), tmp_path, 600)
     assert report["passed"], json.dumps(report, indent=2)
     by_name = {s["name"]: s for s in report["scenarios"]}
     assert len(by_name) == usage_nodes.UsageRun.scenarios == 12
@@ -62,6 +61,10 @@ def test_usage_run(tmp_path, tmp_path_factory):
     assert [bool(s["case"]) for s in shown] == [s["scenario"] == "buyer counts fewer" for s in shown]
     kinds = [f.get("kind") for side in shown[5]["case"].values() for f in side["files"]]
     assert "appeal" in kinds and "rejection-withdrawal" in kinds
+    recount, ledger = report["judges"]
+    assert (recount["name"], ledger["name"]) == ("recount.py", "usage_ledger.py")
+    losses = [o["losses"][side] for o in ledger["report"]["orders"] for side in ("buyer", "seller")]
+    assert len(losses) == 24 and all(0 <= one["lost"] <= one["most in this order"] for one in losses)
     judged = report["judges"][0]["report"]["orders"].values()
     assert [j["verdict"] for j in judged] == [
         "both counted right" if s["lie"] is None or s["lie"]["what"].startswith("read all") else f"{s['lie']['by']} wrong" for s in shown]

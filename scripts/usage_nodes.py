@@ -1,7 +1,7 @@
 """Buyers and sellers as separate programs that count dishonestly, and what that gains them.
 买卖双方各自独立运行，其中一方故意数错字数，看钱怎么分。
 
-  uv run python scripts/usage_nodes.py [--out FOLDER] [--keep] [--then "python scripts/JUDGE.py {out}"] [--json]
+  uv run python scripts/usage_nodes.py --judge [--out FOLDER] [--keep] [--then "python scripts/JUDGE.py {out}"] [--json]
 
 SIMULATED: a new local test chain, worthless tokens, a fixed text and no model. Every program has a folder and a key of
 its own, and they meet only over HTTP on 127.0.0.1 and on the chain. Whoever lies is the normal program with one number
@@ -10,7 +10,9 @@ changed: see dishonest_seller.py and dishonest_buyer.py. Everybody else runs the
 For each order the folder of the run gets a folder of its own with two files. order.json holds what may be shown: what was
 signed, what both sides counted, and the transactions. private.json holds the question, the texts and their salts, for whoever
 wants to count again; it is deleted at the end unless you say --keep. The chain ends with the run, so whoever wants to read it
-joins with --then: this command runs before that, once for each time you say it.
+joins with --then: this command runs before that, once for each time you say it. --judge does so with the two judges that belong
+here, which share no code with the programs of buyer and seller: recount.py counts the texts again, and usage_ledger.py checks the
+signatures, the exits, the money and the largest loss of each side against the chain.
 
 The report names no order, no question and no answer; what a --then command says stands in it as it is. It exits with 0 only if every order ended as it should.
 """
@@ -56,6 +58,7 @@ SELLERS = {  # node: (in the market, its lies for one order after the other, how
     "dan": (False, None, "codepoints"),
     "erin": (False, "step", "bytes")}
 BUYERS = {"buyer": "honest", "ben": "fewer:9,unconfirmed,other-text,unconfirmed"}
+JUDGES = [f'python "{(HERE / name).as_posix()}" {{out}} --json' for name in ("recount.py", "usage_ledger.py")]
 WORDS = {"appeal": "made-up: everything arrived, and the last characters were read", "correction": "made-up: I miscounted"}
 
 
@@ -453,7 +456,7 @@ confirm_wait = {PATIENCE}
             said = json.loads(done.stdout)
         except ValueError:
             said = None  # what it prints is not repeated, as it could show a text
-        self.judges.append({"number": number, "exit_code": done.returncode, "report": said})
+        self.judges.append({"number": number, "name": Path(words[1]).name if len(words) > 1 else None, "exit_code": done.returncode, "report": said})
 
     # -- afterwards -----------------------------------------------------------------------------------------
     def secrets(self) -> list[str]:
@@ -494,6 +497,11 @@ def table(report: dict) -> str:
         shown = [r["reported"], r["confirmed"]]
         lines.append(f"{r['name']:58} {r['state']:9} {r['arrived']:5} {shown[0] if shown[0] is not None else '-':>6} {shown[1] if shown[1] is not None else '-':>5}"
                      f" {r['price_of_what_arrived']:7} {-money[r['buyer']]:10} {money[r['seller']]:11} {r['maintenance_fee']:5}")
+    for judge in report.get("judges", []):
+        lines.append(f"judge {judge['name']}: " + ("agrees" if judge["exit_code"] == 0 else "DOES NOT AGREE"))
+        lost = [o["losses"] for o in (judge["report"] or {}).get("orders", ()) if isinstance(o, dict) and o.get("losses")]
+        lines += [f"    most that a {side} lost by what the other side said: {max(o[side]['lost'] for o in lost)}, and never more than the rule allows"
+                  for side in ("buyer", "seller") if lost and judge["exit_code"] == 0]
     return "\n".join([*lines, "passed" if report["passed"] else "FAILED: " + json.dumps(report["error"])])
 
 
@@ -502,6 +510,7 @@ def main() -> int:
     parser.add_argument("--out", type=Path, help="new or empty folder for the evidence; without it nothing is kept")
     parser.add_argument("--keep", action="store_true", help="also keep the private files with the question and the texts")
     parser.add_argument("--then", action="append", default=[], metavar="COMMAND", help="run this on the evidence while the chain is still there; {out} is the folder")
+    parser.add_argument("--judge", action="store_true", help="have both independent judges look at the evidence, as --then does")
     parser.add_argument("--json", action="store_true", help="the whole report instead of a table")
     parser.add_argument("--timeout", type=float, default=300, help="seconds until the run is abandoned")
     options = parser.parse_args()
@@ -511,7 +520,7 @@ def main() -> int:
         if any(out.iterdir()):
             parser.error("--out is not empty")
         try:
-            report = exercise(out, options.timeout, options.then)
+            report = exercise(out, options.timeout, JUDGES * options.judge + options.then)
         except (Exception, KeyboardInterrupt) as error:
             report = {"passed": False, "error": describe(error), "scenarios": []}
         finally:
