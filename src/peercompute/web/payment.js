@@ -109,14 +109,13 @@ function paymentCard(parent, payment) {
   if (clock) { clock.dataset.ends = endOf(p.order, until); countDown(clock); }
   return card;
 }
-// A new order was refused because of an earlier one, or because another program was using the wallet. The order is named, and the button only looks at it.
+// A new order was refused because of an earlier one. That one is named, and the button only looks at it.
 const LOOK = "查询原单 Look up this order";
 function originalOrder(parent, error) {
   return kept(parent, "original", [error.code, error.order], root => {
     root.classList.add("payment");
     root.setAttribute("role", "alert");
-    both(root, SHARED[error.code] ? [error.message, STOPPED[error.code][1] + " This order was not paid."] : [error.message, "No new order was made and nothing was paid now. An earlier order comes first."]);
-    if (SHARED[error.code]) both(root, AFTER_SHARED.map((words, i) => words + "。."[i]));
+    both(root, [error.message, "No new order was made and nothing was paid now. An earlier order comes first."]);
     const row = el("div", "row", null, root);
     orderNumber(row, error.order);
     button(row, LOOK, "do", () => findOrder(error.order));
