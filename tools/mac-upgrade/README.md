@@ -25,8 +25,12 @@
   - `scripts/upgrade_nodes.py` (real multi-process drill against archived historical code via `git archive`).
 - **Identified gap**: `tests/test_upgrade_nodes.py` only asserts `report["passed"]`. It does not independently re-verify a saved JSON report against required buyer×seller pairs, duplicate-payment guards, exact integer balance conservation, locked contract balances, or cleanup/log flags if `passed` were forged or a check key omitted.
 - **Added in `tools/mac-upgrade/`**:
-  - [check_upgrade_report.py](check_upgrade_report.py) — zero-dependency stdlib validator checking all 5 scenario names/order, 63+ strict `True` check keys, exact `payments == inferences` counts, integer-only zero-sum `balance_changes` matching `price` & `1%` floor rules, `contracts == 0`, `logs_are_clean`, and `cleanup`.
-  - [test_check_upgrade_report.py](test_check_upgrade_report.py) — 9 `unittest` cases including synthetic counterexamples proving that missing pair checks, failed checks with forged `passed: true`, missing scenarios, duplicate payments/re-execution, broken totals, non-zero locked contracts, float/bool deltas, dirty cleanup/logs, and version mismatches all fail with exit code `1`.
+  - [check_upgrade_report.py](check_upgrade_report.py) — zero-dependency stdlib validator checking:
+    - All 5 scenario names/order, 63+ strict `True` check keys, exact `payments == inferences` counts, integer-only zero-sum `balance_changes` matching `price` & `1%` floor rules, `contracts == 0`, and `logs_are_clean`.
+    - Type checks **before** dictionary/set lookups so unhashable `earlier_version` or scenario `name` values (lists/objects) never crash the checker.
+    - Strict per-key `cleanup` validation distinguishing `bool`, `int`, and `float` (`programs_that_had_to_be_killed` / `ports_still_open` must be strict `int` `0`; `temporary_folder_removed` must be strict `bool` `True`; rejects `False`/`0.0`/`1`/`1.0`, missing keys, extra keys, or non-object values).
+    - Sanitized read/parse handling (`--json` always emits structured `{"ok": false, "errors": [...], "summary": {}}` and exits `1` on missing/unreadable files, invalid UTF-8, invalid JSON syntax, non-finite constants `NaN`/`Infinity`, or integers exceeding `100` digits — never printing tracebacks, raw private values, or local file paths).
+  - [test_check_upgrade_report.py](test_check_upgrade_report.py) — 12 `unittest` cases (API + CLI) covering valid `709e59c` and `af4d387` reports plus synthetic counterexamples: missing pair checks, failed checks with forged `passed: true`, missing scenarios, duplicate payments/re-execution, broken totals, non-zero locked contracts, float/bool deltas, unhashable `earlier_version`/scenario `name`, strict `cleanup` type coercion, private sentinel non-leakage, missing file, invalid UTF-8, malformed JSON, `NaN`, 5,000-digit integer, dirty logs, and version mismatch.
 
 ## 3. Reproducible Commands
 
@@ -88,12 +92,13 @@ UV_PYTHON_INSTALL_DIR=<isolated-tools>/uv-python UV_CACHE_DIR=<isolated-tools>/u
   - `cleanup`: `programs_that_had_to_be_killed: 0`, `ports_still_open: 0`, `temporary_folder_removed: true`
   - `ps` filtered to the isolated repo directory: empty (no residual processes); isolated `TMPDIR` retained only `uv`'s own single lock file (`uv-*.lock`); repo working tree clean.
 
-### 4.3 Checker & Reference Report Validation
+### 4.3 Evidence Separation: Live Run vs Historical Samples vs Synthetic Counterexamples
 
-- `tools/mac-upgrade/test_check_upgrade_report.py`: **`9 / 9` passed** on both host `Python 3.9.6` (`0.039 s`) and venv `CPython 3.15.3` (`0.036 s`).
-- Upstream reference JSONs checked read-only:
+- **Live macOS execution (this task)**: `scripts/upgrade_nodes.py` default `709e59c` vs `9afab84b` (executed live on `macOS 27.3.1 arm64`, exit `0`, `45 s`, re-validated by hardened `check_upgrade_report.py`: `ok: true`, `errors: []`, `payments=15`, `buyer_spend=2897000`, `seller_net=2878030`, `maintenance=18970`, `diff=0`).
+- **Upstream historical samples (read-only checker validation only; NOT live-executed here)**:
   - `docs/results/upgrade.709e59c.json`: PASS (`payments=15`, `buyer_spend=2897000`, `seller_net=2878030`, `maintenance=18970`, `diff=0`)
   - `docs/results/upgrade.af4d387.json`: PASS (`payments=17`, `buyer_spend=3397000`, `seller_net=3373030`, `maintenance=23970`, `diff=0`)
+- **Synthetic counterexamples & API/CLI unit tests**: `tools/mac-upgrade/test_check_upgrade_report.py` — **`12 / 12` passed** on both host `Python 3.9.6` (`0.166 s`) and venv `CPython 3.15.3` (`0.157 s`).
 
 ## 5. Limitations & Unexecuted Items
 

@@ -25,8 +25,12 @@
   - `scripts/upgrade_nodes.py`（通过 `git archive` 取出历史真实旧程序进行多进程实跑）。
 - **缺口**：`tests/test_upgrade_nodes.py` 仅断言 `report["passed"]`，不会独立复核 JSON 报告中的四种买卖组合、重复付款/重复结算防线、精确整数守恒、合约锁仓清零以及日志/清理状态（若某项缺失或顶层 `passed` 被伪造，单看布尔值无法发现）。
 - **`tools/mac-upgrade/` 新增**：
-  - [check_upgrade_report.py](check_upgrade_report.py) — 零依赖纯标准库检查器，独立校验 5 个场景名与顺序、63+ 必需严格 `True` 检查项、精确 `payments == inferences`、纯整数零和 `balance_changes`（对齐 `price` 与 1% 向下取整规则）、`contracts == 0`、`logs_are_clean` 与 `cleanup`。
-  - [test_check_upgrade_report.py](test_check_upgrade_report.py) — 9 个 `unittest` 用例，含合成反例验证：漏组合、伪造 `passed: true` 但子项为 `false`、缺场景、重复付款/中断重跑、错误总额（破坏零和或等额篡改）、非零锁仓、浮点/布尔差额、未清理端口/脏日志及版本不匹配均返回退出码 `1`。
+  - [check_upgrade_report.py](check_upgrade_report.py) — 零依赖纯标准库检查器：
+    - 独立校验 5 个场景名与顺序、63+ 必需严格 `True` 检查项、精确 `payments == inferences`、纯整数零和 `balance_changes`（对齐 `price` 与 1% 向下取整规则）、`contracts == 0` 与 `logs_are_clean`。
+    - 在字典/集合查询**前**先验证类型，确保 `earlier_version` 或场景 `name` 为数组/对象时不会崩溃。
+    - `cleanup` 逐键严格区分布尔、整数与浮点（`programs_that_had_to_be_killed` / `ports_still_open` 必须为严格 `int` `0`，`temporary_folder_removed` 必须为严格 `bool` `True`；拒绝 `False`/`0.0`/`1`/`1.0`、缺键、多键或非对象）。
+    - 脱敏读取与解析：遇到文件不存在/不可读、非法 UTF-8、无效 JSON、非有限常量（`NaN`/`Infinity`）或超过 `100` 位超长整数时，`--json` 输出结构化 `{"ok": false, "errors": [...], "summary": {}}` 并返回退出码 `1`，不输出堆栈、原始私有值或本地路径。
+  - [test_check_upgrade_report.py](test_check_upgrade_report.py) — 12 个 `unittest` 用例（覆盖 API 与 CLI），验证两版正常报告仍通过，以及以下合成反例均返回退出码 `1`：漏组合、伪造 `passed: true` 但子项为 `false`、缺场景、重复付款/中断重跑、错误总额、非零锁仓、浮点/布尔差额、不可哈希 `earlier_version`/场景 `name`、`cleanup` 类型混淆、私有哨兵值防泄露、文件缺失、非法 UTF-8、无效 JSON、`NaN`、5,000 位超长整数、脏日志及版本不匹配。
 
 ## 3. 可复现命令
 
@@ -88,12 +92,13 @@ UV_PYTHON_INSTALL_DIR=<isolated-tools>/uv-python UV_CACHE_DIR=<isolated-tools>/u
   - `cleanup`：`programs_that_had_to_be_killed: 0`、`ports_still_open: 0`、`temporary_folder_removed: true`
   - 按本次独立工作目录过滤 `ps` 为空（无残留进程）；隔离 `TMPDIR` 仅留存 `uv` 自身的单一锁文件（`uv-*.lock`）；仓库工作树干净。
 
-### 4.3 检查器与参考报告校验
+### 4.3 证据区分：本次实跑 vs 历史样本 vs 合成反例
 
-- `tools/mac-upgrade/test_check_upgrade_report.py`：在宿主机 `Python 3.9.6`（`0.039 s`）与 venv `CPython 3.15.3`（`0.036 s`）均为 **`9 / 9` 通过**。
-- 上游参考 JSON 只读复核：
+- **本次 macOS 实跑**：`scripts/upgrade_nodes.py` 默认旧版 `709e59c` 对 `9afab84b`（在 `macOS 27.3.1 arm64` 实跑，退出码 `0`，耗时 `45 s`，经加固后 `check_upgrade_report.py` 复核：`ok: true`、`errors: []`、`payments=15`、`buyer_spend=2897000`、`seller_net=2878030`、`maintenance=18970`、`diff=0`）。
+- **上游历史样本（仅只读校验，本次未实跑）**：
   - `docs/results/upgrade.709e59c.json`：通过（`payments=15`、`buyer_spend=2897000`、`seller_net=2878030`、`maintenance=18970`、`diff=0`）
   - `docs/results/upgrade.af4d387.json`：通过（`payments=17`、`buyer_spend=3397000`、`seller_net=3373030`、`maintenance=23970`、`diff=0`）
+- **合成反例与 API/CLI 单元测试**：`tools/mac-upgrade/test_check_upgrade_report.py` 在宿主机 `Python 3.9.6`（`0.166 s`）与 venv `CPython 3.15.3`（`0.157 s`）均为 **`12 / 12` 通过**。
 
 ## 5. 局限与未执行项
 
