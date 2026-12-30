@@ -247,7 +247,8 @@ export class Chain {
       this.rpc("eth_getBlockByNumber", "latest", false), this.rpc("eth_estimateGas", { from: this.me, to, data })]);
     // Not from `eth_gasPrice`: it follows what was paid lately, so that raising it raises the next answer as well.
     const gasPrice = BigInt(block.baseFeePerGas) * 2n + 10n ** 9n;
-    const raw = transaction(this.key, { nonce, gasPrice, gas: (BigInt(gas) * 13n) / 10n, to, data }, FORMAT.domain.chainId);
+    // More than estimated: a balance that others empty before this is mined costs 17,100 more to write, three of them at an end.
+    const raw = transaction(this.key, { nonce, gasPrice, gas: (BigInt(gas) * 13n) / 10n + 30_000n, to, data }, FORMAT.domain.chainId);
     const id = await this.rpc("eth_sendRawTransaction", raw);
     for (let i = 0; i < 300; i++) {
       const mined = await this.rpc("eth_getTransactionReceipt", id);
