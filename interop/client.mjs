@@ -647,7 +647,7 @@ export async function run(url, commands) {
     const done = await commands[command]((strict) => parse(readFileSync(0, "utf8"), strict));
     if (done) console.log(write(done, 1));
   } catch (error) {
-    console.error("error: " + error.message);
+    console.error("error: " + error.message + (error.cause?.code ? ` (${error.cause.code})` : "")); // else a broken connection says only "fetch failed"
     process.exitCode = 1;
   }
 }
