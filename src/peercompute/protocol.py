@@ -509,9 +509,10 @@ def exposure(quote: StagedQuote) -> dict[str, dict[str, int]]:
 
     buyer: pays more than for what arrived, although it objects in time. buyer_silent: the same without an objection.
     seller: gets less than for what it wrote. Before the first confirmation the question is at stake, too."""
-    found = {}
-    for name, worth in (("before_first_confirmation", charge(quote, quote.maxInput, quote.step)),
-                        ("after_a_confirmation", -(-quote.outputPrice * quote.step // PRICED_UNITS))):
+    found, step = {}, min(quote.step, quote.maxOutput)  # no answer is longer than agreed, however long a step may be
+    # Rounding down once for both parts can make the last step one unit dearer than it is by itself: so it is rounded up.
+    for name, worth in (("before_first_confirmation", charge(quote, quote.maxInput, step)),
+                        ("after_a_confirmation", -(-quote.outputPrice * step // PRICED_UNITS))):
         worth = min(worth, charge(quote, quote.maxInput, quote.maxOutput))
         found[name] = {"buyer": worth // 2, "buyer_silent": worth, "seller": worth - worth // 2}
     return found
