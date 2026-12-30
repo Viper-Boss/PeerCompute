@@ -1,12 +1,17 @@
-"""A line between one program and the test chain that loses what a test tells it to. For the simulated chain only.
+"""A line between one program and the test chain that loses or holds what a test tells it to. For the simulated chain only.
 
 Lost is either the answer to a transaction, so that it is on the chain and the program does not know, or the transaction itself.
 With `cut` nothing gets through from then on, until `mend`. Another process says so to the small control address:
 
-  GET                                                  {"sent": 2, "lost": 1, "dead": false, "waiting": []}
+  GET                                                  {"sent": 2, "lost": 1, "held": 0, "dead": false, "waiting": []}
   POST {"do": "lose", "nth": 2, "cut": true}           the answer to the second transaction from now on, and all that follows
   POST {"do": "lose", "what": "request"}               the next transaction never gets to the chain
   POST {"do": "cut"} or {"do": "mend"}
+  POST {"do": "hold"} and {"do": "release"}            the next transaction waits here, before it gets to the chain
+  POST {"do": "hold", "method": "eth_getTransactionCount", "what": "answer"}    the chain has answered, and the program waits for it
+
+With two programs, each on a line of its own, a hold decides who is first: "held" says that one of them has come so far. A program
+gives up after ten seconds. What it sent is still held then, and gets to the chain with the release: late, as it can happen.
 
 Whoever makes the line may add more words, as hall_demo.py does with "restart". Blocks are held back at the chain itself:
 evm_setAutomine and evm_setIntervalMining.
@@ -23,7 +28,7 @@ class ChainLine:
         """target: the address of the chain. more: words for the control address and what they do with the rest of the message."""
         self.target, self.more = target.removeprefix("http://"), more or {}
         self.sent = self.lost = 0  # transactions that got through to the chain, and those of which something was lost
-        self.dead, self._waiting, self._lock = False, [], threading.Lock()
+        self.dead, self._waiting, self._holds, self._lock = False, [], [], threading.Lock()
         self._servers = [self._serve(self._passes()), self._serve(self._controls())]
         self.url, self.control = (f"http://127.0.0.1:{s.server_port}" for s in self._servers)
 
@@ -34,19 +39,35 @@ class ChainLine:
         with self._lock:
             self._waiting.append({"nth": nth, "cut": cut, "what": what})
 
+    def hold(self, nth: int = 1, *, method: str = "eth_sendRawTransaction", what: str = "request") -> None:
+        """The nth call of this method from now on waits until `release`: before it gets to the chain, or its answer."""
+        if what not in ("answer", "request") or type(nth) is not int or nth < 1 or type(method) is not str:
+            raise ValueError("what: answer or request; nth: 1 or more; method: a name")
+        with self._lock:
+            self._holds.append({"nth": nth, "method": method, "what": what, "here": False, "go": threading.Event()})
+
+    def release(self) -> None:
+        with self._lock:
+            holds, self._holds = self._holds, []
+        for one in holds:
+            one["go"].set()
+
     def cut(self) -> None:
         self.dead = True
 
     def mend(self) -> None:
-        """Everything gets through again, and nothing more is lost."""
+        """Everything gets through again, and nothing more is lost or held."""
         with self._lock:
             self.dead, self._waiting = False, []
+        self.release()
 
     def state(self) -> dict:
         with self._lock:
-            return {"sent": self.sent, "lost": self.lost, "dead": self.dead, "waiting": [dict(w) for w in self._waiting]}
+            return {"sent": self.sent, "lost": self.lost, "held": sum(h["here"] for h in self._holds), "dead": self.dead,
+                    "waiting": [dict(w) for w in self._waiting]}
 
     def close(self) -> None:
+        self.release()
         for server in self._servers:
             server.shutdown()
             server.server_close()
@@ -69,6 +90,22 @@ class ChainLine:
             self.lost += bool(now)
             return now[0] if now else None
 
+    def _stays(self, methods: list) -> dict | None:
+        """The hold that is meant for this call. Counted once, when the call comes."""
+        with self._lock:
+            for one in self._holds:
+                if not one["here"] and one["method"] in methods:
+                    one["nth"] -= 1
+                    if not one["nth"]:
+                        return one
+        return None
+
+    def _wait(self, hold: dict | None, what: str) -> None:
+        if hold and hold["what"] == what:
+            with self._lock:
+                hold["here"] = True
+            hold["go"].wait()
+
     def _passes(self):
         line = self
 
@@ -78,8 +115,10 @@ class ChainLine:
                 if line.dead:
                     return  # the connection ends without an answer
                 asked = json.loads(said)
-                sends = any(a.get("method") == "eth_sendRawTransaction" for a in (asked if isinstance(asked, list) else [asked]))
+                methods = [a.get("method") for a in (asked if isinstance(asked, list) else [asked])]
+                sends, hold = "eth_sendRawTransaction" in methods, line._stays(methods)
                 fault = line._next() if sends else None
+                line._wait(hold, "request")
                 if fault and fault["what"] == "request":
                     line.dead = line.dead or fault["cut"]
                     return
@@ -97,6 +136,7 @@ class ChainLine:
                 if fault:
                     line.dead = line.dead or fault["cut"]
                     return
+                line._wait(hold, "answer")
                 self.answer(answer)
 
         return Handler
@@ -113,7 +153,8 @@ class ChainLine:
                     if self.headers.get("content-type") != "application/json":  # no page of another site can send this unasked
                         raise ValueError("send application/json")
                     said = json.loads(self.body())
-                    words = {"lose": line.lose, "cut": line.cut, "mend": line.mend, **line.more}
+                    words = {"lose": line.lose, "cut": line.cut, "mend": line.mend, "hold": line.hold, "release": line.release,
+                             **line.more}
                     done = words[said.pop("do")](**said)
                 except (KeyError, TypeError, ValueError, AttributeError) as error:
                     return self.answer(json.dumps({"error": repr(error)}).encode(), 400)
