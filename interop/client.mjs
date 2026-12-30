@@ -22,12 +22,19 @@ import { fileURLToPath } from "node:url";
 export const FORMAT = JSON.parse(readFileSync(fileURLToPath(new URL("format.json", import.meta.url)), "utf8"));
 
 // -- whole numbers in JSON ---------------------------------------------------------------------------
+/** Whether 2.50e1 or 25.0 is a whole number as it is written, before anything was rounded. */
+const isWhole = (source) => {
+  const [, left, right = "", power = "0"] = /^-?(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(source), digits = left + right;
+  let last = digits.length;
+  while (last && digits[last - 1] === "0") last--;
+  return !last || last <= left.length + Number(power);
+};
 /** A number that JavaScript cannot hold exactly is read as a BigInt, never as its neighbour; all others as ever. One that would be
  *  rounded because it is written in another way becomes NaN, which nothing here takes for an amount. `strict`: digits only. */
 export const parse = (text, strict = false) => JSON.parse(text, (_, value, { source }) => {
   if (typeof value !== "number") return value;
   if (/^-?\d+$/.test(source)) return Number.isSafeInteger(value) ? value : BigInt(source);
-  const kept = Number.isInteger(value) ? Number.isSafeInteger(value) && /^-?\d+(\.0+|e\+?\d+)$/i.test(source) : Number.isFinite(value);
+  const kept = Number.isInteger(value) ? Number.isSafeInteger(value) && isWhole(source) : Number.isFinite(value);
   return kept && !strict ? value : NaN;
 });
 export const write = (value, space) => JSON.stringify(value, (_, v) => (typeof v === "bigint" ? JSON.rawJSON(String(v)) : v), space);
@@ -446,8 +453,19 @@ export async function fromBoard(chain, { listings, contract, name }) {
   return found[0];
 }
 
-export const LOOKS = 10; // half a second apart
-export const unsure = (id) => new Error(`payment unknown: whether order ${id} was paid is not known yet. It was not paid again, and nothing was given back. Look at this order before you buy anew`);
+/** Looks for a payment of unknown outcome: true if it is there, false once it is certain that it never will be. */
+export async function arrived(chain, contract, id, kind, expiresAt) {
+  const there = async () => (await chain.order(contract, id, kind)).state !== "None", until = Date.now() + 20_000;
+  for (let i = 0; i < 10 && Date.now() < until; i++) {
+    if (i) await wait(500);
+    try {
+      if (await there()) return true;
+      const { timestamp } = await chain.rpc("eth_getBlockByNumber", "latest", false);
+      if (Number(timestamp) > expiresAt) return await there(); // looked up after the last moment to pay, or one just paid would be missed
+    } catch {} // a chain that does not answer leaves it unknown
+  }
+  throw new Error(`payment unknown: whether order ${id} was paid is not known yet. It was not paid again, and nothing was given back. Look at this order before you buy anew`);
+}
 
 /**
  * options: rpc, key (file, made on first use), deployment (file), way "direct" | "market", metered, url and seller or listing (a name on
@@ -503,10 +521,7 @@ async function trade(o) {
     await chain.send(contract, call(FORMAT.contracts[kind].fund, fields.map(([, t]) => t), fields.map(([n]) => offer.quote[n]), offer.signature));
   } catch (error) {
     if (!limit || error.unpaid) throw error;
-    for (let i = 1; (await chain.order(contract, id, kind).catch(() => null) ?? { state: "None" }).state === "None"; i++) {
-      if (i === LOOKS) throw unsure(id);
-      await wait(500);
-    }
+    if (!(await arrived(chain, contract, id, kind, offer.quote.expiresAt))) throw new Error("the quote is over; nothing was paid");
   }
 
   const promptSalt = salt(), promptDigest = saltedDigest(promptSalt, o.prompt);
