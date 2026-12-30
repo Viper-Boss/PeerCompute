@@ -8,6 +8,10 @@ const path = require("node:path");
 function playwright() {
   try { return require("playwright"); } catch { return require(path.join(execSync("npm root -g", {encoding: "utf8"}).trim(), "playwright")); }
 }
+if (process.argv[2] === "--check") {  // before a long run: can a picture be taken here at all
+  Promise.resolve().then(() => playwright().chromium.launch()).then(b => b.close()).catch(() => process.exit(1));
+  return;
+}
 const {piece} = require("./browser_help.cjs");
 const plan = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 

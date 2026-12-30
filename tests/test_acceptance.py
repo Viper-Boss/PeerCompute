@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import acceptance
 from test_two_nodes import finish, start
@@ -47,5 +48,9 @@ def test_says_what_is_missing(monkeypatch):
     assert acceptance.missing(False) is None
     monkeypatch.setattr(acceptance.shutil, "which", lambda name: None)
     assert "--pictures" in acceptance.missing(True)
+    monkeypatch.setattr(acceptance.shutil, "which", lambda name: name)
+    for code in (1, 0):  # Node.js alone is not enough: found out now, not after the whole run
+        monkeypatch.setattr(acceptance.subprocess, "run", lambda *_, **__: SimpleNamespace(returncode=code))
+        assert ("playwright install" in (acceptance.missing(True) or "")) == bool(code)
     monkeypatch.setattr(acceptance, "find_anvil", none)
     assert "npm ci" in acceptance.missing(False)

@@ -249,7 +249,7 @@ uv run peercompute market withdraw chat
 uv run peercompute upgrade check .peercompute/provider
 ```
 
-最后在终端 1 按 Ctrl+C 关掉测试链，再删除 `.peercompute` 文件夹。**里面有测试密钥和订单记录，删掉就找不回来了**，未结束的单也无法再操作。
+最后在终端 1 按 Ctrl+C 关掉测试链，再删除 `.peercompute` 文件夹，以及 `deployment.json`、`deployment-old.json`、`question.txt`、`reason.txt` 和 `reply.txt`。**`.peercompute` 里有测试密钥和订单记录，删掉就找不回来了**，未结束的单也无法再操作。
 
 ## 8. 这份指南没有证明什么
 
