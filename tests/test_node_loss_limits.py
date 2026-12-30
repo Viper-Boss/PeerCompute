@@ -183,7 +183,7 @@ class Buyer:
         self.record, self.folder = w.tmp / f"{name}.json", w.tmp
         base = w.options if self.shop else {"rpc": w.config["rpc"], "deployment": w.config["deployment"]}
         self.options = {**base, "key": str(w.tmp / f"{name}-wallet"), "record": str(self.record), "way": "market" if market else "direct", "url": w.line.url if self.shop else w.url,
-                        "seller": w.seller, "prompt": "hello", "maxOutput": 100, "maxSpend": str(coins), **options, **more}
+                        "seller": w.seller, "prompt": "hello", "maxOutput": 100, "maxSpend": str(coins), "end": "none", **options, **more}
         small = node(self.program, self.command, self.options | {"address": True})[1]["address"]
         devchain.faucet(w.chain.w3.provider.endpoint_uri, w.deployment, small, coins)
         self.address = w.chain.w3.to_checksum_address(small)
