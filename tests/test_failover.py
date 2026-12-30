@@ -221,7 +221,7 @@ def test_new_price_is_a_new_decision(two, fair):
 # -- nobody knows whether the first one was paid ----------------------------------------------------
 def test_a_payment_without_an_answer_blocks_every_other_one(two, fair, monkeypatch):
     """The payment was sent and nothing more was heard. It could still be mined."""
-    draft = two.reserved(two, "alice")
+    draft, early = two.reserved(two, "alice"), two.reserved(two)
     fund = type(fair.chain).fund_offer
     monkeypatch.setattr(type(fair.chain), "fund_offer", lambda self, offer: (_ for _ in ()).throw(ChainError("timeout")))
     order = two.pay(two, draft)["order"]
@@ -230,9 +230,10 @@ def test_a_payment_without_an_answer_blocks_every_other_one(two, fair, monkeypat
     for page in (two, Page(fair)):  # and after a restart
         said = page.get(f"orders/{order}/switch")
         assert (said["allowed"], said["code"]) == (False, "maybe_paid") and 0 < said["wait"] <= 62
-        other = two.reserved(page)
-        assert two.pay(page, other, prompt="a new question", status=409)["error"] == "maybe_paid"
-        page.post(f"quotes/{other['id']}/cancel")
+        said = two.quote_(page, status=409)  # before a place is taken, and also if one was taken before
+        assert (said["error"], said["order"]) == ("maybe_paid", order)
+    assert two.pay(two, early, prompt="a new question", status=409)["error"] == "maybe_paid"
+    two.post(f"quotes/{early['id']}/cancel")
     # It arrives late. Only one was ever paid.
     fund(fair.chain, stored_purchase(fair.home, order).offer)
     assert two.get(f"orders/{order}/switch")["code"] == "not_delivered" and fund_attempts(fair) == (1, 0, 0)
@@ -279,7 +280,7 @@ def test_authorisation_without_an_answer(two, fair, monkeypatch):
     monkeypatch.undo()
     assert stored_purchase(fair.home, order) is not None, "the record of an unclear authorisation is kept"
     assert two.get(f"orders/{order}/switch")["code"] == "maybe_paid"
-    assert two.pay(two, two.reserved(two), status=409)["error"] == "maybe_paid"
+    assert two.quote_(two, status=409)["error"] == "maybe_paid"
     rpc("evm_mine", [])
     rpc("evm_setAutomine", [True])
     assert two.get(f"orders/{order}/switch")["code"] == "never_paid" and payments(fair) == 0
@@ -298,7 +299,7 @@ def test_chain_or_record_cannot_be_read(two, fair, monkeypatch):
     assert two.get(f"orders/{order}/switch")["code"] == "not_delivered", "the chain still knows it"
     lost = fair.home / "orders" / f"0x{'2' * 64}.json"
     lost.write_text("{", encoding="utf-8")
-    assert two.pay(two, two.reserved(two), prompt="new", status=409)["error"] == "unreadable"
+    assert two.quote_(two, status=409)["error"] == "unreadable"
     lost.unlink()
     path.write_text(whole, encoding="utf-8")
     assert two.get(f"orders/0x{'3' * 64}/switch", 409)["error"] == "no_record"
