@@ -76,7 +76,7 @@ class CertifiedRun(MarketRun):
 
     def offered(self, *options) -> list[tuple[str, str]]:
         """Seller and state of the check, in the order in which the buyer sees them."""
-        found = json.loads(self.cli("buyer", "market", "list", *options).stdout)["listings"]
+        found = self.market_list("buyer", *options)["listings"]
         names = {self.ref(name): name for name in SELLERS}
         return [(names[e["listing"]], e["operator_check"]["status"].split(" (")[0]) for e in found]
 

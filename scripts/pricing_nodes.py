@@ -110,7 +110,7 @@ class PricingRun(ReservationRun):
 
     # -- scenarios ----------------------------------------------------------------------------------
     def no_market(self, check):
-        listed = self.json("buyer", "market", "list")
+        listed = self.market_list("buyer")
         prices = {e["listing"]: e["price"] for e in listed["listings"]}
         check("the anchor has a price, the follower none",
               prices.get(self.ref("anchored")) == ANCHOR and prices.get(self.ref("follower")) is None)

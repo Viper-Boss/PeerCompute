@@ -78,7 +78,7 @@ class MarketRun(Run):
         return f"{self.parties[name]}/chat"
 
     def listed(self) -> dict[str, int]:
-        found = json.loads(self.cli("buyer", "market", "list", "--available").stdout)["listings"]
+        found = self.market_list("buyer", "--available")["listings"]
         return {e["listing"]: e["revision"] for e in found}
 
     def order(self, seller: str, revision: int = 1, *options) -> list:

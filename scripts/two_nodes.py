@@ -127,6 +127,14 @@ class Run:
             raise Failed("wrong exit code", name, exit_code=done.returncode, expected=code)
         return done
 
+    def market_list(self, node: str, *options, tries: int = 4) -> dict:
+        """What `market list` finds. A seller that says nothing for three seconds is left out, which on a busy computer happens
+        to one that is well. So it is asked again, but not for ever: some scenarios have a seller that is gone."""
+        for left in reversed(range(tries)):
+            found = json.loads(self.cli(node, "market", "list", *options).stdout)
+            if not left or not any(e["now"] == "unreachable" for e in found["not_taking_orders"]):
+                return found
+
     def start(self, node: str, *parts) -> subprocess.Popen:
         path = self.folder / f"{len(self.logs)}-{node}.log"
         self.logs.append(path)

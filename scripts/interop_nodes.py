@@ -221,7 +221,7 @@ class InteropRun(Run):
         check("no order is in both", not ids[0] & ids[1] and (len(ids[0]), len(ids[1])) == (5, 2))
         # A client that raises the price which the chain suggests raises the next suggestion with it.
         check("the client's price for gas does not climb", max(self.gas_prices()) <= 3 * 10**9)
-        lists = self.together(*(lambda n=n: json.loads(self.cli(f"seller-{n}", "market", "list").stdout)["listings"] for n in "ab"))
+        lists = self.together(*(lambda n=n: self.market_list(f"seller-{n}")["listings"] for n in "ab"))
         check("each market lists its own sellers", [sorted(e["listing"] for e in found) for found in lists] == [
             sorted([f"{self.parties['seller-a']}/chat", f"{self.parties['node-seller']}/node-made"]), [f"{self.parties['seller-b']}/chat"]])
 
