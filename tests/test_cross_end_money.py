@@ -6,7 +6,7 @@ in the block before its end, in the block of the end and many blocks later, and 
 """
 
 from collections import Counter
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 
 import httpx
 import pytest
@@ -83,7 +83,7 @@ class Due:
     locked: int
     state: str
     earned: int = 0  # before the fee
-    kept: frozenset = field(default=frozenset())  # whose payment failed at the end and was collected later
+    kept: frozenset = frozenset()  # whose payment failed at the end and was collected later
 
     @property
     def fee(self) -> int:
@@ -253,9 +253,9 @@ def test_each_order_ends_once_and_the_same_for_everybody(watch, fields):
     """Before, at and long after its end. One order of each contract ends, that block is taken back, and it ends otherwise."""
     done = []
 
-    def finish(begun, how):
+    def finish(begun, how, taken_back=False):
         order, field, before = begun[:3]
-        watch.agree(order, field, before, ("seller",))
+        watch.agree(order, field, before, ("seller",), rebuilt=taken_back)
         due = watch.end(begun, how)
         [end] = [e for e in raw(watch.w3) if e.name == "Closed" and e.words[0] == due.order]
         address = getattr(watch.deployment, field)
@@ -263,7 +263,7 @@ def test_each_order_ends_once_and_the_same_for_everybody(watch, fields):
         watch.agree(order, field, due)
         if due.kept:
             watch.collect(field)
-            watch.agree(order, field, due, ("seller",))  # the end is the same, whenever its payment arrives
+            watch.agree(order, field, due, ("seller",), rebuilt=False)  # the end is the same, whenever its payment arrives
         done.append((order, field, due))
 
     late = [(watch.begin(field, deliver), how) for field in fields for deliver, how in ((True, "claim"), (False, "late refund"))]
@@ -275,7 +275,7 @@ def test_each_order_ends_once_and_the_same_for_everybody(watch, fields):
         gone = watch.end(begun, "confirm")
         watch.agree(*begun[:2], gone, ("buyer",))
         assert ask(watch.w3, "evm_revert", mark)
-        finish(begun, "reject")  # it says first that everybody takes the order for open again
+        finish(begun, "reject", taken_back=True)  # it says first that everybody takes the order for open again
     watch.later(605)
     for begun, how in late:
         finish(begun, how)
