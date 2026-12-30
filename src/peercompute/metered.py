@@ -17,10 +17,11 @@ import httpx
 from pydantic import ValidationError
 
 from . import budget as limits
-from . import losslimit
+from . import losslimit, payment
 from .buyer import (
     ORDER_ID,
     RETRY,
+    Blocked,
     BuyerError,
     BuyerService,
     ProviderRefused,
@@ -30,7 +31,7 @@ from .buyer import (
     require_all_known,
     require_loss_limit,
 )
-from .chain import UNREACHABLE, ChainError, MeteredChain, NotSigned
+from .chain import UNREACHABLE, ChainError, MeteredChain, NotSigned, Refused, Unsure
 from .compat import Incompatible, agree
 from .fleet import SeatProof, check_proof
 from .local import file_lock, read_private, write_private
@@ -395,12 +396,13 @@ class MeteredBuyer:
                 sent = SignedStream(request=request, prompt=prompt, prompt_salt=salt,
                                     signature=sign(request, self.escrow, self.chain.account))
                 stream = self.stream_type(check_url(url), offer, sent, key, listing)
-                if budget is not None or preview:
-                    try:
+                try:
+                    if budget is not None or preview:
                         self._limit(stream, budget, preview)
-                    except BuyerError:
-                        self._forget(stream)  # the seller need not keep the slot
-                        raise
+                    payment.require_certain(self.chain, self.home, Blocked, self.folder, wait=60)
+                except (BuyerError, ChainError, *UNREACHABLE):
+                    self._forget(stream)  # the seller need not keep the slot
+                    raise
                 self._save(stream)  # before any money moves
             elif (stream.sent.prompt, stream.offer) != (prompt, offer):
                 raise BuyerError(f"order {order_id} already has a different request; it was left unchanged")
@@ -410,6 +412,8 @@ class MeteredBuyer:
                 self._save(stream)
                 return stream
             self.chain.require_quiet(order_id)  # an earlier attempt may have sent the payment already
+            if stream.payment_sent and self._sending():  # in the next block it may come too late, but it is still under way
+                raise Unsure("a transaction that was sent is under way")
             try:
                 if self.chain.block_time() > quote.expiresAt:
                     raise ChainError("InvalidQuote: the quote has expired; nothing was authorised or paid")
@@ -418,6 +422,7 @@ class MeteredBuyer:
                 self.chain.require_gas(sum(limits.GAS.values()))  # also for the decision at the end
                 self.require_loss_limit(quote)  # before the allowance
                 if self.chain.allowance() < offer.cap:
+                    payment.note(self.home, self.chain, order_id, offer.cap)
                     self.chain.approve(offer.cap)
                 if seats:
                     self._check_seat(stream, seats)
@@ -429,16 +434,27 @@ class MeteredBuyer:
                 if not stream.payment_sent and not self._sending():
                     self._forget(stream)
                 raise
-            stream.payment_sent = True
+            first, stream.payment_sent = not stream.payment_sent, True
             self._save(stream)
             try:
                 stream.fund_tx = self.chain.fund_offer(offer)
-            except NotSigned:  # the wallet refused, so nothing was sent, unless something earlier is under way
-                if not self._sending():
+            except Refused as error:  # by the wallet or the contract, so nothing was paid, unless something earlier is under way
+                if first:
+                    self._refused(stream)
+                elif isinstance(error, NotSigned) and not self._sending():
                     self._forget(stream)
                 raise
             self._save(stream)
         return stream
+
+    def _refused(self, stream: Stream) -> None:
+        with suppress(ChainError, *UNREACHABLE):
+            if self.chain.order(stream.order_id).state != "None":
+                return
+            stream.payment_sent = False
+            self._save(stream)
+            if not self._sending():
+                self._forget(stream)
 
     def _sending(self) -> bool:
         try:
@@ -601,10 +617,10 @@ class MeteredBuyer:
         return self.chain.dispute(stream.order_id, *(counted or stream.counted))
 
     # -- for people ---------------------------------------------------------------------------------
-    def view(self, stream: Stream) -> dict:
-        """How it stands, without the question and the answer. Amounts as text."""
+    def view(self, stream: Stream, seen: tuple | None = None) -> dict:
+        """How it stands, without the question and the answer. Amounts as text. seen: the order and the time of the chain, if just read."""
         quote, bps = stream.offer.quote, self.chain.fee_bps
-        order, now = self.chain.order(stream.order_id), self.chain.block_time()
+        order, now = seen or (self.chain.order(stream.order_id), self.chain.block_time())
         delivered = order.state in ("Delivered", "Settled", "Rejected")
         counted, whole = stream.counted, stream.end is not None
         reported = (order.input_units, order.output_units) if delivered else None
