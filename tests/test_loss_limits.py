@@ -7,6 +7,7 @@ import re
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import httpx
@@ -27,6 +28,7 @@ from test_pricing import ANCHOR, FOLLOW, exchange  # noqa: F401
 from typer.testing import CliRunner
 
 from peercompute import cli, devchain, idle, losslimit, negotiation, webui
+from peercompute.api import Requests, Shown, Wish
 from peercompute.buyer import BuyerError, BuyerService, LossUnknown, OverLossLimit, ProviderRefused
 from peercompute.chain import Unsure
 from peercompute.config import ProviderConfig
@@ -437,8 +439,6 @@ def test_a_program_with_a_fixed_price_and_over_the_limit(program):
 
 def test_another_seller_is_asked_if_the_first_does_not_fit(fair, monkeypatch):
     """The dearer one is over the limit. More of them than are asked in turn do not hide the one that fits."""
-    from peercompute.api import Requests, Wish
-
     fair.alice.publish()
     fair.bob.publish()  # one less
     requests = Requests(fair.chain, fair.home, client=fair.router)
@@ -482,6 +482,47 @@ def test_what_is_at_stake_by_use_is_said_before_anything_is_asked(hall):
     assert hall.http.post("/api/streams/exposure", json={**wanted, "output": 1001}).status_code == 400
     assert hall.http.post("/api/streams/exposure", json={**wanted, "input": -1}).status_code == 422
     assert slots(hall.w) == 0 and hall.w.service.store.open_count() == 0
+
+
+def test_typing_does_not_use_up_what_a_seller_answers(hall, monkeypatch):
+    """It answers 60 requests a minute, for all buyers together."""
+    asked, info = [], hall.w.service.info
+    monkeypatch.setattr(hall.w.service, "info", lambda: asked.append(1) or info())
+    [row] = hall.http.post("/api/pick", json={}).json()["rows"]
+    wanted, before = {"listing": row["node"], "revision": row["revision"], "input": 5, "output": 100}, len(asked)
+    with ThreadPoolExecutor(8) as pool:
+        said = list(pool.map(lambda n: hall.http.post("/api/streams/exposure", json={**wanted, "output": n + 1}).status_code, range(100)))
+    assert set(said) == {200} and len(asked) - before <= 3
+    limit(hall.home, 1)
+    assert hall.http.post("/api/streams/exposure", json=wanted).json()["limit"]["fits"] is False, "the own limit is read each time"
+    limit(hall.home, None)
+    order = hall.hall.streams.begin("0123456789abcdef", Wish("hello", max_spend=40_500, max_chars=100))
+    assert order.done.wait(20) and order.trouble is None, order.trouble
+    # Another revision is not hidden by what was kept.
+    publish(hall.w)
+    assert hall.http.post("/api/streams/exposure", json=wanted).json()["error"] == "listing_changed"
+    before = len(asked)
+    assert hall.http.post("/api/streams/exposure", json={**wanted, "revision": row["revision"] + 1}).status_code == 200
+    assert len(asked) == before + 1
+
+
+def test_a_seller_that_did_not_answer_is_asked_again():
+    shown, asked = Shown(), []
+
+    def ask():
+        asked.append(1)
+        if len(asked) == 1:
+            raise ConnectionError("gone")
+        return "a tariff"
+
+    with pytest.raises(ConnectionError):
+        shown.get(("a", 1), ask)
+    assert [shown.get(("a", 1), ask) for _ in range(3)] == ["a tariff"] * 3 and len(asked) == 2
+    for n in range(200):
+        shown.get(("b", n), lambda: None)
+    assert len(shown._kept) == shown.MOST
+    shown._kept["b", 199].until = 0
+    assert shown.get(("b", 199), lambda: "new") == "new"
 
 
 def test_page_by_use_is_refused_and_later_served(hall):

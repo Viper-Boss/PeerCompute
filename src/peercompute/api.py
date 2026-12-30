@@ -17,6 +17,7 @@ import os
 import sqlite3
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -92,6 +93,28 @@ class Job:
         self.text += piece
 
 
+class Shown:
+    """Tariffs kept for some seconds, only to show what an order could cost while somebody types. A seller answers a limited
+    number of requests, for all its buyers together. Whatever leads to a payment asks anew and checks the signed quote."""
+
+    SECONDS, MOST = 10, 50
+
+    def __init__(self):
+        self._lock, self._kept = threading.Lock(), OrderedDict()
+
+    def get(self, key: tuple, ask: Callable[[], Tariff | None]) -> Tariff | None:
+        with self._lock:
+            kept = self._kept.setdefault(key, SimpleNamespace(lock=threading.Lock(), until=0.0, tariff=None))
+            self._kept.move_to_end(key)
+            while len(self._kept) > self.MOST:
+                self._kept.popitem(last=False)
+        with kept.lock:  # who comes meanwhile waits for the same answer
+            if time.monotonic() >= kept.until:
+                kept.tariff = ask()  # after a failure the next one asks again
+                kept.until = time.monotonic() + self.SECONDS
+            return kept.tariff
+
+
 class Requests:
     def __init__(self, chain: MarketChain, home: Path, *, budget: int | None = None, client=None, trust=None, evidence=(), workers: int = 4,
                  relay=None):
@@ -103,7 +126,7 @@ class Requests:
         self.buyers = {kind.name: kind(contract, home, client) for kind, contract in kinds if contract}
         self._lock, self._order_locks = threading.RLock(), {}
         self._pool = ThreadPoolExecutor(workers, thread_name_prefix="api")
-        self._only = None
+        self._only, self._shown = None, Shown()
         home.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(home / "requests.sqlite", check_same_thread=False, isolation_level=None)
         # `cap`: the most it can cost. `cost`: what it did cost, once that is final. No question is kept here.
@@ -164,10 +187,14 @@ class Requests:
                 "left": None if self.budget is None else str(max(0, self.budget - spent - held))}
 
     def at_stake(self, listing: str, revision: int, most_in: int, most_out: int) -> dict:
-        """What an order paid by use could cost by the prices announced now. Asks for no quote and takes no place."""
-        entry = trading.at_revision(self.chain, listing, revision)
-        info = BuyerService(self.chain, self.home, client=self.client).info(entry.listing.url, timeout=3)
-        tariff = Tariff.best(info, self.chain.deployment) if self.buyers else None
+        """What an order paid by use could cost by the prices announced some seconds ago at most. Asks for no quote and takes no
+        place. Only to look at: nothing is decided by it."""
+        entry = trading.at_revision(self.chain, listing, revision)  # another revision is noticed at once
+
+        def ask() -> Tariff | None:
+            return Tariff.best(BuyerService(self.chain, self.home, client=self.client).info(entry.listing.url, timeout=3), self.chain.deployment)
+
+        tariff = self._shown.get((entry.ref, entry.revision), ask) if self.buyers else None
         if tariff is None:
             raise Problem("not_metered", "这个卖家不提供按量计费。", 409)
         if most_in > tariff.max_input or most_out > tariff.max_output:
