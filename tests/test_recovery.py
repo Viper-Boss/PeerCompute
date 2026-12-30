@@ -3,6 +3,9 @@
 import contextlib
 import json
 import shutil
+import threading
+import time
+from types import SimpleNamespace
 
 import pytest
 from conftest import PRICE, START, URL
@@ -13,10 +16,11 @@ from web3.exceptions import BlockNotFound
 
 import recovery_lab
 
-from peercompute import cli, devchain, reconcile, recovery
+from peercompute import buyer, cli, devchain, reconcile, recovery
 from peercompute.buyer import BuyerError, BuyerService, ProviderRefused
 from peercompute.metered import StagedStream, TooLow
 from peercompute.protocol import charge, units
+from peercompute.provider import Refused
 from peercompute.webui import explain
 
 
@@ -198,12 +202,31 @@ def test_nothing_is_promised_or_run_before_the_first_comparison(world, monkeypat
         broken.setattr(recovery, "paid", lambda *_, **__: (_ for _ in ()).throw(OSError("no chain")))
         w.restart()
         assert w.provider.recovery.view() == {"checked": False, "holds_new_orders": True, "waiting": {}}
+        busy_seen = threading.Event()
+        orig_infer = w.provider.infer
+
+        def watch_infer(*args, **kwargs):
+            try:
+                return orig_infer(*args, **kwargs)
+            except Refused as error:
+                if error.code == "busy":
+                    busy_seen.set()
+                raise
+
+        real_monotonic = time.monotonic
+        broken.setattr(w.provider, "infer", watch_infer)
+        broken.setattr(buyer, "time", SimpleNamespace(
+            time=time.time,
+            sleep=time.sleep,
+            monotonic=lambda: real_monotonic() + (20 if busy_seen.is_set() else 0),
+        ))
         with pytest.raises(ProviderRefused, match="busy"):
-            w.buyer.collect(order, wait=2)
+            w.buyer.collect(order, wait=15)
+        assert busy_seen.is_set() and w.backend.calls == 0
         with pytest.raises(ProviderRefused, match="paused"):
             w.buyer.request_offer(URL, PRICE)
     w.provider.sweep()
-    w.buyer.collect(order, wait=5)
+    w.buyer.collect(order, wait=10)
     assert w.backend.calls == 1 and w.provider.takes_orders()
 
 

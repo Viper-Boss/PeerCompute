@@ -15,14 +15,49 @@ from peercompute.load_report import LoadReport
 from peercompute.performance import Performance
 
 
-def test_waiting_is_measured_on_both_sides(world):
+def test_waiting_is_measured_on_both_sides(world, monkeypatch):
     """Somebody else's work holds the only slot for a while after the payment."""
     order = world.buy()
-    ticket = world.provider._slots.acquire()
-    threading.Timer(1.2, world.provider._slots.release, (ticket,)).start()
+    slots = world.provider._slots
+    ticket = slots.acquire()
+    assert ticket is not None
+    orig_acquire = slots.acquire
+    refusals = 0
+    release_ready = threading.Event()
+    released = threading.Event()
+    release_lock = threading.Lock()
+
+    def release_once():
+        with release_lock:
+            if not released.is_set():
+                slots.release(ticket)
+                released.set()
+
+    def watched_acquire(*args, **kwargs):
+        nonlocal refusals
+        got = orig_acquire(*args, **kwargs)
+        if got is None and not released.is_set():
+            refusals += 1
+            if refusals >= 2:
+                release_ready.set()
+        return got
+
+    def hold():
+        release_ready.wait(timeout=10)
+        release_once()
+
+    monkeypatch.setattr(slots, "acquire", watched_acquire)
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
     began = time.monotonic()
-    assert world.buyer.collect(order, wait=10).ok
+    try:
+        assert world.buyer.collect(order, wait=15).ok
+    finally:
+        release_ready.set()
+        release_once()
+        holder.join(timeout=5)
     whole = time.monotonic() - began
+    assert not holder.is_alive() and refusals >= 2
     assert 1 <= order.busy_seconds <= whole
     times = world.buyer.seller_times(order)
     assert 1 <= times["waited_s"] <= times["end_to_end_s"] <= whole + 0.1
