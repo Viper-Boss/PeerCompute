@@ -4,6 +4,7 @@ import json
 import re
 import threading
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
 from functools import cached_property
@@ -264,9 +265,21 @@ class Chain:
         return {self.deployment.market: self.market, self.deployment.node_market: self.node_market}.get(
             escrow, lambda: None)()
 
+    # Whoever has to know that the chain went back sets this: called with the number and the hash of each block that something
+    # was read from or written to.
+    witness: Callable[[int, bytes], None] | None = None
+
+    def _saw(self, *found) -> None:
+        if self.witness:
+            for entry in found:
+                self.witness(entry["blockNumber"], bytes(entry["blockHash"]))
+
     def block_time(self) -> int:
         """Time of the latest block. A deadline has passed for the contract only once this is beyond it."""
-        return self.w3.eth.get_block("latest")["timestamp"]
+        latest = self.w3.eth.get_block("latest")
+        if self.witness:
+            self.witness(latest["number"], bytes(latest["hash"]))
+        return latest["timestamp"]
 
     def now(self) -> int:
         """Cautious clock for "is there still time?": the later of this computer's and the chain's."""
@@ -351,6 +364,7 @@ class Chain:
                 if raw is None:
                     raise ChainError(explain(error)) from error
                 mined = self._became(raw, error)
+        self._saw(mined)
         if mined["status"] != 1:
             raise ChainError("transaction reverted")
         return "0x" + bytes(mined["transactionHash"]).hex()
@@ -419,6 +433,7 @@ class Chain:
         logs = self.escrow.events.Funded.get_logs(
             argument_filters={"seller": self.account.address}, from_block=first, to_block=last
         )
+        self._saw(*logs[-1:])  # those before it belong to the same chain
         return {"0x" + bytes(entry["args"]["orderId"]).hex(): entry["args"]["deliverBy"] for entry in logs}
 
     def paid_until(self, block: int) -> set[str]:
