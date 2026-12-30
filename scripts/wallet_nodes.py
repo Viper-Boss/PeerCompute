@@ -63,7 +63,8 @@ class Way:
     """Between one program and the chain. It says what was sent, however often, and changes only the fee that is offered."""
 
     def __init__(self, target: str):
-        self.target, self.sent, self.plans, self.dead, self.dear, self._lock = target.removeprefix("http://"), [], [], False, False, threading.Lock()
+        self.target, self.sent, self.plans, self.dead, self._lock = target.removeprefix("http://"), [], [], False, threading.Lock()
+        self.fee = 0  # what this program is told that a unit of gas costs, or 0: as it is
         self.server = ChainLine._serve(self._handler())
         self.url = f"http://127.0.0.1:{self.server.server_port}"
 
@@ -74,7 +75,7 @@ class Way:
 
     def mend(self) -> None:
         self.plans.clear()
-        self.dead = self.dear = False
+        self.dead, self.fee = False, 0
 
     def close(self) -> None:
         self.server.shutdown()
@@ -87,14 +88,13 @@ class Way:
                 self.plans.remove(found)
             return found
 
-    def _dearer(self, answer: bytes) -> bytes:
-        """What a program sees that asks when a unit of gas costs three times as much."""
+    def _costs(self, answer: bytes) -> bytes:
         said = json.loads(answer)
         found = said.get("result")
         if isinstance(found, dict) and found.get("baseFeePerGas"):
-            found["baseFeePerGas"] = hex(int(found["baseFeePerGas"], 16) * 3 + 10**10)
+            found["baseFeePerGas"] = hex(self.fee)
         elif isinstance(found, str):
-            said["result"] = hex(int(found, 16) * 3 + 10**10)
+            said["result"] = hex(self.fee)
         return json.dumps(said).encode()
 
     def _handler(self):
@@ -133,8 +133,8 @@ class Way:
                 if plan and plan.cut:
                     way.dead = True
                     return
-                if way.dear and asked["method"] in ("eth_getBlockByNumber", "eth_maxPriorityFeePerGas", "eth_gasPrice"):
-                    answer = way._dearer(answer)
+                if way.fee and asked["method"] in ("eth_getBlockByNumber", "eth_maxPriorityFeePerGas", "eth_gasPrice"):
+                    answer = way._costs(answer)
                 self.answer(answer)
 
         return Handler
@@ -170,19 +170,20 @@ class Hall:
     def __init__(self, nodes: "WalletRun", name: str, seller: str):
         self.nodes, self.name, self.seller = nodes, name, seller
         self.way = nodes.lines["way of " + name] = Way(nodes.env["PEERCOMPUTE_RPC"])  # closed with the others
+        self.version = {}
         self.start()
 
-    def start(self, **more) -> None:
-        self.nodes.where[self.name] = {"PEERCOMPUTE_RPC": self.way.url, "PEERCOMPUTE_WALLETS": str(self.nodes.desk(self.name))} | more
+    def start(self) -> None:
+        self.nodes.where[self.name] = {"PEERCOMPUTE_RPC": self.way.url, "PEERCOMPUTE_WALLETS": str(self.nodes.desk(self.name))} | self.version
         self.page = Page(self.nodes.beside(), self.name, "market", "hall", "--no-wallet")
 
     def kill(self) -> None:
         kill_tree(self.page.process)
         self.page.process.wait(10)
 
-    def restart(self, **more) -> None:
+    def restart(self) -> None:
         self.kill()
-        self.start(**more)
+        self.start()
 
     def order(self, kind: str, number: int) -> "Order":
         return Order(self, kind, number)
@@ -415,8 +416,24 @@ class WalletRun(RetryRun):
         check(f"{what}: together what the wallet lacks", sum(map(int, charged)) == START - self.plain.balance(self.parties["ben"]))
 
     def known_to_all(self, but: str = "") -> None:
-        """A folder that does not know an order of its wallet makes no new one, until its owner has looked at the list."""
-        self.together(*(lambda n=n: self.cli(n, "buyer", "reconcile", "--accept") for n in self.programs_of_buyer if n not in self.same and n != but))
+        """A folder that does not know an order of its wallet makes no new one, until its owner has closed the program and looked at the list."""
+        paid = {o for _, o in self.paid("ben")}
+
+        def look(name: str) -> None:
+            file, hall = self.nodes[name] / HOME / "accepted-orders.json", self.halls.get(name)
+            if name in self.same or name == but or paid <= self.written(name) | set(json.loads(read_private(file)) if file.exists() else ()):
+                return
+            if hall:
+                hall.kill()
+            self.cli(name, "buyer", "reconcile", "--accept")
+            if hall:
+                hall.start()
+
+        self.together(*(lambda n=n: look(n) for n in self.programs_of_buyer))
+
+    def written(self, name: str) -> set[str]:
+        """Orders that this folder has a record of."""
+        return {p.stem for p in (self.nodes[name] / HOME).rglob("0x*.json") if len(p.stem) == 66}
 
     def certainly_not(self, check, what: str, order: Order, said: dict, codes: tuple[str, ...], left: int = 0) -> None:
         """This order was not paid, and it says so, for this reason."""
@@ -466,9 +483,6 @@ class TwoFolders(WalletRun):
             said = orders[1].hall.order("use", 8).end()
             check("a later order: refused until the owner of the folder has looked at the orders of the other", said["code"] == "older_records")
         self.known_to_all()
-
-    def written(self, name: str) -> set[str]:
-        return {p.stem for p in (self.nodes[name] / HOME).rglob("0x*.json") if len(p.stem) == 66}
 
     def contracts(self, check, result):
         self.go(check, result, (self.halls["ben"], "use", 0), (self.halls["bea"], "fixed", 1))
@@ -549,8 +563,10 @@ class Apart(WalletRun):
         self.once_more(check, result, second)
 
     def identical(self, check, result):
-        """The same sum for the same contract with the same number: that is one transaction, whoever sends it. One allowance, for one payment."""
+        """The same sum for the same contract with the same number: that is one transaction, whoever sends it. One allowance, for one payment.
+        Nobody can know that before the second payment, which fails without taking anything."""
         ben, bea = self.halls["ben"], self.halls["bea"]
+        ben.way.fee = bea.way.fee = 10**10
         meeting = Meeting((ben.way, "approve"), (bea.way, "approve"), patience=CERTAIN)
         orders, ends, before = self.ordered(result, (ben, "fixed", 6), (bea, "fixed", 7))
         result["met"] = meeting.met
@@ -560,7 +576,11 @@ class Apart(WalletRun):
         yes, no = paid.index(True), paid.index(False)
         self.certainly_not(check, "the other one", orders[no], ends[no], ("number_taken", "wallet_busy", "chain_refused"))
         self.until(lambda: not self.places(orders[no].hall.seller), "place given back")
-        self.complete(check, result, "the paid one", [orders[yes]], before)
+        failed = self.seen()["reverted"] - before["reverted"]
+        check("at most one payment that failed", failed <= 1)
+        orders[yes].finish()
+        self.finished(check, result, "ben", orders[yes].hall.seller, "the paid one", self.contract_of(orders[yes].id), orders[yes].id, PRICE, "Settled")
+        check("one payment, and no allowance left", (len(self.seen()["payments"] - before["payments"]), self.seen()["allowances"]) == (1, {}))
         self.once_more(check, result, orders[no])
 
     def displaced(self, check, result):
@@ -572,7 +592,7 @@ class Apart(WalletRun):
         meeting = Meeting((ben.way, "other"), (bea.way, "approve"), when_first=lambda: (self.hold_blocks(), begun.set()), patience=CERTAIN)
         first = ben.order("use", 2)
         begun.wait(20)
-        bea.way.dear = True
+        bea.way.fee = 10**11
         second = bea.order("fixed", 3)
         self.until(lambda: len(bea.way.sent) == 1 and len(ben.way.sent) == 2, "both transactions")
         time.sleep(0.5)
@@ -689,9 +709,9 @@ class Earlier(WalletRun):
 
     def run_all(self) -> None:
         self.set_up()
-        old = {"PYTHONPATH": str(source(self.revision, self.folder / "earlier"))}
         self.open_halls()
-        self.halls["ben"].restart(**old)
+        self.halls["ben"].version = {"PYTHONPATH": str(source(self.revision, self.folder / "earlier"))}
+        self.halls["ben"].restart()
         self.part("next to this version at the same moment", self.beside_it)
         self.part("its orders are read and settled by this version", self.moved)
 
@@ -721,6 +741,7 @@ class Earlier(WalletRun):
         ben.kill()
         files = {p: p.read_bytes() for p in (self.nodes["ben"] / HOME / "staged").glob("0x*.json")}
         [second.id] = {p.stem for p in files} - {first.id}
+        ben.version = {}
         ben.start()
         rows = {r["order"]: r["payment"] for r in ben.rows()}
         check("both orders are there", set(rows) == {first.id, second.id})
