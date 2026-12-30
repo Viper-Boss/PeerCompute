@@ -62,7 +62,7 @@ JOURNAL_STATES = ("quoted", "running", "done", "closed", "failed", "refunded")
 class Failed(Exception):
     """Carries only words written in these scripts or in the program, so that it can be reported as it is.
 
-    Categories: check failed, timeout, program ended early, wrong exit code. Besides these the report knows
+    Categories: check failed, timeout, program ended early, wrong exit code, seller unreachable. Besides these the report knows
     "interrupted" and "unexpected error"."""
 
     def __init__(self, category: str, step: str, **more: int | str | None):
@@ -127,6 +127,20 @@ class Run:
             raise Failed("wrong exit code", name, exit_code=done.returncode, expected=code)
         return done
 
+    def ask_sellers(self, node: str, *parts, gone=(), tries: int = 4) -> dict:
+        """The answer of `market list` or `market compare --probe`, once every seller except `gone` has said something.
+
+        One that is silent for three seconds is shown as unreachable, which on a busy computer happens to one that is well. So it is
+        asked again, a few times. If it stays silent, that is an error of its own: it must not pass for a seller that is paused,
+        withdrawn or no longer certified. All of that stands in the first answer, and nothing is asked again because of it."""
+        for _ in range(tries):
+            found = json.loads(self.cli(node, "market", *parts).stdout)
+            silent = {e["listing"] for e in found.get("not_taking_orders", ()) if e["now"] == "unreachable"}
+            silent |= {r["node"] for r in found.get("rows", ()) if r["state"] == "unreachable"}
+            if silent <= set(gone):
+                return found
+        raise Failed("seller unreachable", f"market {parts[0]}", asked=tries)
+
     def start(self, node: str, *parts) -> subprocess.Popen:
         path = self.folder / f"{len(self.logs)}-{node}.log"
         self.logs.append(path)
@@ -164,7 +178,8 @@ class Run:
 
     def start_seller(self) -> None:
         self.provider = self.start("seller", "provider", "run", "provider.toml")
-        self.wait_for(self.provider, lambda: answers(self.url + "/v0/info"), "seller")
+        # The owner's port opens in a thread of its own, sometimes after the public one.
+        self.wait_for(self.provider, lambda: answers(self.url + "/v0/info") and is_open(self.admin), "seller")
 
     def buy(self, *options) -> list:
         return ["buyer", "buy", self.url, "--prompt-file", "prompt.txt", "--max-tokens", 32, "--yes",
