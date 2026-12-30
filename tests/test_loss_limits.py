@@ -29,11 +29,11 @@ from typer.testing import CliRunner
 
 from peercompute import cli, devchain, idle, losslimit, negotiation, streaming, webui
 from peercompute.api import Requests, Shown, Wish
-from peercompute.buyer import BuyerError, BuyerService, LossUnknown, OverLossLimit, ProviderRefused
+from peercompute.buyer import BuyerError, BuyerService, LossUnknown, OverLossLimit, ProviderRefused, stored_purchase
 from peercompute.chain import Unsure
 from peercompute.config import ProviderConfig
 from peercompute.exposure import BuyerLimit, of
-from peercompute.hall import Hall, hall_app
+from peercompute.hall import Hall, Job, hall_app
 from peercompute.local import private_home
 from peercompute.metered import Tariff
 from peercompute.protocol import digest
@@ -397,6 +397,21 @@ def test_limit_lowered_by_another_window_while_the_page_pays(page, fair, monkeyp
     assert now["trouble"]["error"] == "over_loss_limit" and now["may_be_paid"] is False
     assert fair.alice.service.status()["capacity"]["inference"]["reserved"] == 0
     nothing_paid(fair.chain, fair.address, fair.home / "orders")
+
+
+def test_page_asks_for_an_order_while_its_record_is_removed(page, monkeypatch):
+    """A refusal before the payment removes the record. Who asks at that moment is told of the refusal, not of an error."""
+    order, read = page.bought(), stored_purchase
+
+    def read_and_removed(home, wanted):
+        found = read(home, wanted)
+        (home / "orders" / f"{wanted}.json").unlink()
+        return found
+
+    page.hall.jobs[order] = Job("failed", webui.Problem("over_loss_limit", "refused", 402), {"amount": "1"})
+    monkeypatch.setattr("peercompute.hall.stored_purchase", read_and_removed)
+    now = page.get(f"orders/{order}")
+    assert (now["phase"], now["trouble"], now["state"]) == ("failed", "refused", "unpaid")
 
 
 def test_orders_of_the_page_from_before_the_limit_stay_open_to_decisions(page, fair):

@@ -566,7 +566,12 @@ class Hall:
         if contract is None:
             raise Problem("other_chain", "这笔订单属于另一条测试链。")
         service = self._service(contract)
-        return service.load(order_id), service
+        try:
+            return service.load(order_id), service
+        except UnusableRecord:
+            raise
+        except BuyerError:  # removed since the look above, because the payment was refused
+            raise Problem("no_record", "本机没有这笔订单的记录。", 404) from None
 
     # -- another seller, after the first order has ended ---------------------------------------------
     def _standing(self, order_id: str) -> failover.Standing:
