@@ -377,7 +377,8 @@ export const agreed = (info, name) => { // the newest version that both sides kn
   return Math.max(...both);
 };
 export const now = () => Math.floor(Date.now() / 1000);
-/** For an order that is certainly not paid: the seller need not keep the slot until the quote is over. `signed` as in `trade`. */
+/** For an order that is certainly not paid: the seller need not keep the slot until the quote is over. `signed` as in `trade`.
+ *  Only for an offer that passed every check: anybody could answer with the quote of another order, which this would then stop. */
 export async function giveBack(url, rule, offer, contract, signed) {
   for (let i = 0; i < 3; i++) {
     try {
@@ -460,28 +461,24 @@ async function trade(o) {
   const signed = (name, value) => sign(chain.key, digestOf(name, value, contract));
   const salt = () => hex(randomBytes(32));
 
-  let offer, asked;
+  let offer;
   if (o.metered) {
     if (limit) requireBuyer(limit, kind, announced(info, kind, units(o.prompt), o.maxOutput));
     const request = { buyer: chain.me, maxInput: units(o.prompt), maxOutput: o.maxOutput, issuedAt: now(), nonce: salt() };
     offer = await ask(url + "/v0/metered/quotes", { request, signature: signed("QuoteRequest", request) });
-    asked = request;
+    if (offer.quote.maxInput !== request.maxInput || offer.quote.maxOutput !== request.maxOutput) throw new Error("the offer does not fit: limits");
   } else offer = await ask(`${url}/v0/quotes/${chain.me}`, null);
+  const { id, cap } = checkOffer(offer, { contract, token: places.token, buyer: chain.me, seller, maxSpend: o.maxSpend, kind });
   let reserved = o.metered; // there the quote brings a slot with it
-  const within = async (check) => {
+  const within = async () => {
     try {
-      const checked = check?.();
       requireBuyer(limit, kind, offer.quote);
-      return checked;
     } catch (error) {
-      if (limit && reserved) await giveBack(url, kind, offer, contract, signed);
+      if (reserved) await giveBack(url, kind, offer, contract, signed);
       throw error;
     }
   };
-  const { id, cap } = await within(() => {
-    if (asked && (offer.quote.maxInput !== asked.maxInput || offer.quote.maxOutput !== asked.maxOutput)) throw new Error("the offer does not fit: limits");
-    return checkOffer(offer, { contract, token: places.token, buyer: chain.me, seller, maxSpend: o.maxSpend, kind });
-  });
+  await within();
   if (o.quoteOnly) return { order: id, paid: false };
   if (!o.metered && agreed(info, "reservation")) {
     const request = { orderId: id, release: 0, issuedAt: now() };

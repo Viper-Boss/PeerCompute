@@ -375,23 +375,21 @@ async function quote(chain, places, o, wish, placed, limit) {
   if (!contract) throw new Error(`this test chain has no contract for the rule ${rule}`);
   if (info.fleet) throw new Error("this client does not buy from several machines that share their seats");
   const signed = (name, value) => sign(chain.key, digestOf(name, value, contract));
-  let offer, wanted;
+  let offer;
   if (rule === "fixed") offer = await ask(`${url}/v0/quotes/${chain.me}`, null);
   else {
     if (limit) requireBuyer(limit, rule, announced(info, rule, units(o.prompt), o.maxOutput)); // no slot is taken for nothing
     const request = { buyer: chain.me, maxInput: units(o.prompt), maxOutput: o.maxOutput, issuedAt: now(), nonce: salt() };
     offer = await ask(`${url}/v0/${rule}/quotes`, { request, signature: signed("QuoteRequest", request) });
-    wanted = request;
-  }
-  let id, cap;
-  try {
-    if (wanted && (offer.quote.maxInput !== wanted.maxInput || offer.quote.maxOutput !== wanted.maxOutput)) throw new Error("the offer does not fit: limits");
+    if (offer.quote.maxInput !== request.maxInput || offer.quote.maxOutput !== request.maxOutput) throw new Error("the offer does not fit: limits");
     if (rule === "staged" && offer.quote.step > info.staged.step) throw new Error("the offer does not fit: a larger step than announced");
-    ({ id, cap } = checkOffer(offer, { contract, token: places.token, buyer: chain.me, seller, maxSpend: o.maxSpend, kind: rule }));
-    if (terms && write(Object.entries(terms).sort()) !== write(Object.entries(offer.terms).sort())) throw new Error("the offer does not fit: listing");
+  }
+  const { id, cap } = checkOffer(offer, { contract, token: places.token, buyer: chain.me, seller, maxSpend: o.maxSpend, kind: rule });
+  if (terms && write(Object.entries(terms).sort()) !== write(Object.entries(offer.terms).sort())) throw new Error("the offer does not fit: listing");
+  try {
     requireBuyer(limit, rule, offer.quote);
   } catch (error) {
-    if (limit && wanted) await giveBack(url, rule, offer, contract, signed); // its slot came with the quote
+    if (rule !== "fixed") await giveBack(url, rule, offer, contract, signed); // its slot came with the quote
     throw error;
   }
   if (rule === "fixed" && agreed(info, "reservation")) {
