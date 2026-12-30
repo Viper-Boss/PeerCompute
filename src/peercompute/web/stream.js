@@ -295,7 +295,11 @@ function showStreamList({offered, orders, used, allowances}) {
     top.append(pill(...(v.writing ? ["正在接收", "amber"] : DONE[v.state] || DONE.unknown)));
     const look = v.payment && v.payment.next === "look" && !v.writing ? parent => button(parent, "查询原单 Look up this order", "do", () => checkOrder(v)) : () => {};
     paymentCard(card, v.payment);
-    if (!v.counted) { note(card, v.trouble, "red"); look(card); continue; }
+    if (!v.counted) {  // the card says it already if it is only the chain that does not answer
+      if (!v.payment || v.payment.code !== "unreachable") note(card, v.trouble, "red");
+      look(card);
+      continue;
+    }
     const track = steps(card, streamSteps(v));
     const none = v.payment && v.state === "None";  // the chain knows nothing of it: no sum is locked, used or given back
     if (!none) meters(card, v);
