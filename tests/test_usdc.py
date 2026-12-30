@@ -197,7 +197,7 @@ def test_transactions_do_what_they_say(pair, field):
     order = chain.order(offer.id)
     assert (order.state, order.amount, order.seller) == ("Funded", amount, seller.address)
 
-    chain.w3.provider.make_request("evm_increaseTime", [61])
+    chain.w3.provider.make_request("evm_increaseTime", [65])
     chain.w3.provider.make_request("evm_mine", [])
     said = wallet.read(tx := wallet.build(chain, "refund", offer.id), chain.deployment)
     assert (said.action, said.contract, said.order_id, said.amount) == ("refund", field, offer.id, None)
