@@ -20,6 +20,7 @@ from test_api import Desk as Program
 from test_api import earlier, publish
 from test_console import CONFIGS, Desk
 from test_cross_end_seller import no_blocks
+from test_files import check_private, open_to_everyone
 from test_fleet import pair  # noqa: F401
 from test_hall import Page
 from test_market import fair  # noqa: F401
@@ -82,10 +83,13 @@ def test_other_things_of_that_name_are_no_missing_limit_either(tmp_path):
 
 
 def test_the_file_is_private_and_exactly_as_agreed(tmp_path):
-    limit(tmp_path, 8000)
-    path = tmp_path / losslimit.FILE
-    assert json.loads(path.read_text()) == {"version": 1, "most": "8000", "silent": True} and path.stat().st_mode & 0o077 == 0
-    assert [p.name for p in tmp_path.iterdir()] == [losslimit.FILE]
+    open_to_everyone(tmp_path)  # so that inheriting from the parent would be noticed
+    home = private_home(tmp_path / "home")  # as every program of a buyer makes it
+    limit(home, 8000)
+    path = home / losslimit.FILE
+    assert json.loads(path.read_text()) == {"version": 1, "most": "8000", "silent": True}
+    check_private(path)
+    assert [p.name for p in home.iterdir()] == [losslimit.FILE]
 
 
 # -- fixed price, direct use of the classes ----------------------------------------------------------------

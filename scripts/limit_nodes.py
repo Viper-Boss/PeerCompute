@@ -763,9 +763,10 @@ quote_ttl = 20
             self.limit("kim", staged["silent"])
             self.goes_through(check, result, "a following order that fits", "kim", "dan", lambda: own_kim("buy", "staged", "dan", then="confirm"), whole, "Settled")
 
-        for name, action in (("direct: refused while the connection breaks", lost_refusal), ("direct: by command, and a dearer quote", by_command),
-                             ("direct: by use, limits of both", by_use), ("direct: paid before the limits were lowered", paid_before),
-                             ("direct: the lost place", last)):
+        # The lost place last: it ends by itself, and on a slow computer that would fall into a comparison of another part.
+        for name, action in (("direct: by command, and a dearer quote", by_command), ("direct: by use, limits of both", by_use),
+                             ("direct: paid before the limits were lowered", paid_before),
+                             ("direct: refused while the connection breaks", lost_refusal), ("direct: the lost place", last)):
             self.part(name, "dan", action)
 
     def owner_price(self, seller: str, price: int) -> None:
