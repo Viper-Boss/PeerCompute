@@ -69,7 +69,8 @@ An order can stop after the allowance, for example because the seller just went 
 ![The note above the list with allowances that were not used](images/payment-allowance-wide.png)
 
 - The next order with the same contract uses it or sets a new amount.
-- Market and direct trades have separate contracts, and so have orders by use and orders confirmed in steps. An allowance for one is no use to another.
+- If the next order costs less, it may use only a part. What is left stays in the list.
+- Market and direct trades use different contracts. So do fixed prices, fixed prices bound to machines, orders by use and orders confirmed in steps. An allowance for one is no use to another.
 - The card has no button to pay or to change an allowance. It only shows.
 
 ## 4. What the card says
@@ -102,7 +103,18 @@ The local interface of the buyer's hall gives each order a `payment`. It can be 
 
 While a payment is unknown, a new order gets 409 `maybe_paid`, and `order` is the number of the first order. Treat amounts as integers, never as floating point.
 
-## 6. What this shows and what it does not
+## 6. Try it yourself
+
+`--line` puts a line that can be cut between the buyer's program and the test chain, for the local simulation only:
+
+```bash
+uv run python scripts/hall_demo.py --line --json urls.json
+node tests/payment_browser.cjs urls.json   # needs Playwright
+```
+
+The second command goes through all of it in a real browser, 1280 pixels wide and narrow at 390 and 320: a payment gets lost, the order is looked up, the page is reloaded, a new order is refused, the quote ends, and another order is paid. At the end it checks the number of transactions and the balance against the test chain.
+
+## 7. What this shows and what it does not
 
 - The state comes from the records on this computer and the test chain it is connected to. Without the chain it says "unknown".
 - "Confirmed" only says that the payment is in a block. It does not prove which model was used, and promises nothing about the quality.

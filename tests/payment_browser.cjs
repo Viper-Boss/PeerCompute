@@ -151,6 +151,22 @@ async function main() {
     if (size === "wide") assert.equal(units(before[1]) - units((await state()).balance), taken, "what all orders took is what is missing");
     assert.equal((await chain())[0], before[0] + 4, "two allowances, one payment, one decision");
     await fine("closed");
+
+    // -- the page alone hears no answer: the quote that ends meanwhile says nothing about the payment
+    if (size === "wide") {
+      const where = u => u.pathname.endsWith("/pay");
+      await page.route(where, async route => { await route.fetch(); await route.abort(); });
+      await pay("示例问题，没有回应", paid);
+      await page.locator(".doubt").getByText("待核实").waitFor();
+      await page.evaluate(() => { const real = Date.now; Date.now = () => real() + 600000; });
+      await page.locator("#quote").getByText("报价或预留已过期").waitFor();
+      assert.match(await page.locator("#quote .note", {hasText: "报价或预留已过期"}).innerText(), /是否已经付款还不知道/);
+      await page.unroute(where);
+      await page.waitForFunction(() => api("orders").then(s => s.orders[0].state === "Delivered"), null, {timeout: 30000});
+      await page.locator(".doubt").getByRole("button", {name: "去核实"}).click();
+      await page.locator("#toast").getByText("已经生效，没有重复操作").waitFor();
+      assert.equal(Number(await rpc("eth_getTransactionCount", who, "latest")), before[0] + 6, "one more allowance and payment");
+    }
     await context.close();
   }
   assert.deepEqual(seen, []);
