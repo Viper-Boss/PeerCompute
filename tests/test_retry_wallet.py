@@ -219,7 +219,7 @@ def test_a_no_after_the_allowance(purse, kind, how, monkeypatch):
 
 
 @each
-@pytest.mark.parametrize("later", [True], ids=["agreed to later"])
+@pytest.mark.parametrize("later", [False, True], ids=["agreed to at once", "agreed to later"])
 def test_the_taking_back_is_unknown(purse, kind, later, silent):  # noqa: F811
     """An allowance of earlier goes before the next order, and nothing is heard of it. It is no longer one that this order can use:
     a payment behind it in the same block would fail, and stay unknown until the end of the quote."""
