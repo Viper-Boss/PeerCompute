@@ -189,6 +189,7 @@ async function watch(key) {
     remember(null);
     if (doubts.has("streams")) doubts.get("streams").over();
   }
+  if (said.over && said.code === "maybe_paid" && said.blocked_by && !unsettled) remember(said.blocked_by);  // that one first
   if (fresh) {  // the button stays the same one, so that it can be clicked while words arrive
     const panel = el("div", "panel stack", null, root);
     el("div", "stack", null, panel);
@@ -221,7 +222,7 @@ async function watch(key) {
   limit.hidden = halt.hidden || !choice.hidden || !said.view.if_ended_now;
   box.replaceChildren();
   paymentCard(card, said.payment);
-  const unsure = said.payment && said.payment.state === "unknown", unread = said.over && paid === true && said.view && said.view.answer == null && said.view.actions.includes("fetch");
+  const unsure = said.payment && said.payment.state === "unknown", unread = said.over && paid === true && said.payment.next === "read";
   if (paid === true && said.code === "unsure") said.trouble = null;  // it was not known then, and is now
   const top = el("div", "row spread", null, box), cut = said.over && said.view && said.view.finish === "unconfirmed";
   el("h2", "", "这次回答", top);
@@ -235,7 +236,7 @@ async function watch(key) {
     if ($("s-form").again) $("s-form").again();  // the limit may be another one by now
   } else if (said.trouble) note(box, said.trouble, "amber");
   if (unread) note(box, "付款已经确认，没有重复付款。回答还没有读完：请在下面的订单点“接着读取”，不再付款。", "amber");
-  if (said.over && unsettled === key) doubtful();
+  if (said.over && unsettled) doubtful();
   if (said.over) { watching = null; await Promise.all([loadStreamList(), loadState()]); return; }
   again(400);
 }

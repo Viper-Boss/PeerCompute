@@ -1,0 +1,301 @@
+// A payment by use of which nobody knows whether it worked, and the original buttons pressed again: the page, the line to the chain, the
+// block or the program is what fails. After each case the chain says how often was paid. Against a running demonstration with a line that can be cut.
+// Not part of CI: needs Playwright.
+//   uv run python scripts/hall_demo.py --line --json urls.json
+//   node tests/retry_browser.cjs urls.json [folder for pictures] [--old-button]
+// --old-button puts the fault of an earlier version back into the script on its way to the browser: "去核实" drew the form anew instead of
+// going to the order. The test has to fail then.
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const {DatabaseSync} = require("node:sqlite");
+const {chromium} = require("playwright");
+const {contrast} = require("./browser_help.cjs");
+const oldButton = process.argv.includes("--old-button"), [file, folder] = process.argv.slice(2).filter(a => !a.startsWith("--")), only = process.env.ONLY;  // a part of the name of one case
+const urls = JSON.parse(fs.readFileSync(file, "utf8")), PRICE = 0.25;  // of the seller who is paid by use as well
+const START = "核对并开始";
+
+async function main() {
+  const {hex, keccak, utf8} = await import("../interop/client.mjs"), buyerFolder = path.resolve(urls.home, "..", ".."), root = path.dirname(buyerFolder);
+  const places = JSON.parse(fs.readFileSync(path.join(buyerFolder, "deployment.json"), "utf8"));
+  const post = async (url, said) => (await fetch(url, {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(said)})).json();
+  const rpc = async (method, ...params) => { const said = await post(urls.chain, {jsonrpc: "2.0", id: 1, method, params}); assert.ok(!said.error, method + JSON.stringify(said.error)); return said.result; };
+  const line = (word, more = {}) => post(urls.line, {do: word, ...more}).then(said => { assert.ok(!said.error, said.error); return said; });
+  const blocks = async on => { await rpc("evm_setAutomine", on); await rpc("evm_setIntervalMining", on ? 1 : 0); if (on) await rpc("evm_mine"); };
+  const pause = ms => new Promise(go => setTimeout(go, ms));
+
+  const browser = await chromium.launch(), errors = [];
+  async function open(width = 1280) {
+    const page = await (await browser.newContext({viewport: {width, height: 900}, deviceScaleFactor: 2, locale: "zh-CN"})).newPage();
+    page.on("pageerror", e => errors.push("error " + e.message));
+    page.on("request", r => { if (!r.url().startsWith("http://127.0.0.1:")) errors.push("outside " + r.url()); });
+    page.asked = [];  // whatever has an effect
+    page.on("request", r => { if (r.method() === "POST" && !/\/(pick|exposure)$/.test(r.url())) page.asked.push(new URL(r.url()).pathname); });
+    if (oldButton) await page.route("**/static/stream.js", async route => {
+      const answer = await route.fetch(), text = await answer.text(), at = "  root.again = () => {";
+      assert.ok(text.includes(at) && text.includes('again: now => now ? show("streams")'));
+      await route.fulfill({response: answer, body: text.replace(at, "  const show = () => draw();\n" + at)});
+    });
+    await page.goto(urls.hall);
+    await page.locator('.offer[data-price="' + PRICE + '"]').first().getByRole("button", {name: "流式提问（按量）"}).click();
+    await page.locator("#s-text").waitFor();
+    return page;
+  }
+
+  // -- what the chain and the seller say, not the page ------------------------------------------------------
+  const first = await open(), buyer = await first.evaluate(() => api("state").then(s => s.address)), who = buyer.slice(2).toLowerCase().padStart(64, "0");
+  const contracts = [places.staged_market, places.metered_market, places.market, places.escrow, places.staged, places.metered].filter(Boolean);
+  const FUNDED = hex(keccak(utf8("Funded(bytes32,address,address,uint256,uint64)")));
+  const seller = () => {
+    const db = new DatabaseSync(path.join(root, "alice", ".peercompute", "provider", STORE), {readOnly: true});
+    try { return Number(db.prepare("SELECT COUNT(*) n FROM staged WHERE request_digest IS NOT NULL").get().n); } finally { db.close(); }
+  };
+  const STORE = fs.readdirSync(path.join(root, "alice", ".peercompute", "provider")).find(n => n.endsWith(".sqlite"));
+  const ask = (to, data) => rpc("eth_call", {to, data}, "latest").then(BigInt);
+  async function books() {
+    const paid = await rpc("eth_getLogs", {fromBlock: "0x0", address: contracts, topics: [FUNDED, null, "0x" + who]});
+    return {sent: Number(await rpc("eth_getTransactionCount", buyer, "pending")), paid: paid.map(p => p.topics[1]), runs: seller(),
+      balance: await ask(places.token, "0x70a08231" + who), allowed: await ask(places.token, "0xdd62ed3e" + who + places.staged_market.slice(2).toLowerCase().padStart(64, "0"))};
+  }
+  // The difference since `before`: transactions, payments, answers that were written.
+  async function since(before, sent, paid, runs, what) {
+    const now = await books();
+    assert.deepEqual([now.sent - before.sent, now.paid.length - before.paid.length, now.runs - before.runs], [sent, paid, runs], what + ": transactions, payments, answers");
+    if (paid) assert.ok(now.balance < before.balance, what); else assert.equal(now.balance, before.balance, what);
+    return now;
+  }
+
+  // -- what a person does -------------------------------------------------------------------------------------
+  const live = page => page.locator("#s-live"), list = page => page.locator("#s-list article"), told = page => page.locator("#toast"), box = page => page.locator(".doubt");
+  let questions = 0;
+  async function press(page, question = "示例问题 " + ++questions) {
+    if (question) await page.locator("#s-text").fill(question);
+    await page.locator("#s-most").fill("40");
+    await page.getByRole("button", {name: START}).click();
+    const dialog = page.locator("dialog");
+    await dialog.getByRole("checkbox").check();
+    await dialog.getByRole("button", {name: "付款并开始"}).dblclick();
+  }
+  // The same button while nobody knows: no dialog, nothing sent, no new order.
+  async function again(page, words = /仍待核实|还在付款/) {
+    const before = page.asked.length;
+    await page.getByRole("button", {name: START}).click();
+    await told(page).getByText(words).waitFor({timeout: 30000});
+    assert.equal(await page.locator("dialog").count(), 0);
+    assert.equal(page.asked.length, before, "pressed again, and something was sent");
+  }
+  async function look(page) {
+    const before = page.asked.length;
+    for (let i = 0; i < 40 && await box(page).count(); i++) {
+      await box(page).getByRole("button", {name: "去核实"}).click();
+      await told(page).getByText(/已核实|仍待核实/).waitFor();
+      if (await box(page).count()) await pause(500);
+    }
+    assert.equal(await box(page).count(), 0, "still not known");
+    assert.equal(page.asked.length, before, "looking it up sent something");
+    return told(page).textContent();
+  }
+  async function unknown(page) {
+    await box(page).getByText("待核实").waitFor({timeout: 90000});
+    await live(page).locator(".payment[data-state=unknown]").waitFor();
+    const words = await page.locator("#streams").textContent() + await box(page).textContent() + await told(page).textContent();
+    assert.doesNotMatch(words, /失败|没有完成|没有付款/, "not known, and yet told as a no");
+    assert.match(await live(page).locator(".payment").textContent(), /实扣.*未知/);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "too wide");
+  }
+  async function restart(page, kill) {
+    urls.hall = (await line("restart", {kill})).hall;
+    await page.goto(urls.hall);  // the address that the terminal shows now, in the same tab
+  }
+  async function readOn(page) {
+    const card = list(page).first();
+    await card.getByRole("button", {name: "接着读取（不再付款）"}).click();
+    await card.getByText("已交付，待你决定").first().waitFor({timeout: 30000});
+  }
+  const picture = async (page, name) => { if (folder) await page.screenshot({path: path.join(folder, "retry-" + name + ".png"), fullPage: true}); };
+  const cases = {
+    async "the answer of the page is lost"() {
+      const page = await open(390), before = await books(), where = u => u.pathname === "/api/streams";
+      let sent = 0;
+      const cut = async route => { if (route.request().method() !== "POST") return route.continue(); sent++; await route.fetch(); await route.abort(); };
+      await page.route(where, cut);
+      await press(page);
+      await box(page).getByText("待核实").waitFor({timeout: 20000});
+      await picture(page, "page");
+      assert.deepEqual((await contrast(page, ".doubt")).found, [], "hard to read");
+      assert.match(await look(page), /已经生效，没有重复操作/);
+      await live(page).locator(".payment[data-state=confirmed]").waitFor({timeout: 5000}).catch(() => { throw new Error("looked up, but the order there is does not come into sight"); });
+      await live(page).getByText("已收完").waitFor({timeout: 30000});
+      assert.equal(sent, 1);
+      await since(before, 2, 1, 1, "page");
+      await page.context().close();
+    },
+    async "the answer about the payment is lost once"() {  // the program finds out by itself, and the page hears of no doubt
+      const page = await open(), before = await books();
+      await line("lose", {nth: 2});
+      await press(page);
+      await live(page).getByText("已收完").waitFor({timeout: 40000});
+      assert.equal(await box(page).count(), 0);
+      assert.equal((await line("mend")).lost, 1);
+      await since(before, 2, 1, 1, "payment once");
+      await page.context().close();
+    },
+    async "the line is cut right after the payment"() {
+      const page = await open(390), before = await books();
+      await line("lose", {nth: 2, cut: true});
+      await press(page);
+      await unknown(page);
+      await picture(page, "payment");
+      const [key] = page.asked.slice(-1);
+      assert.equal(key, "/api/streams");
+      await again(page);
+      await page.locator("#s-text").fill("另一个示例问题");  // not another order, either
+      await again(page);
+      await page.reload();
+      await box(page).getByText("待核实").waitFor({timeout: 30000});
+      assert.doesNotMatch(await page.evaluate(() => JSON.stringify({...sessionStorage})), /示例/, "the question is not kept");
+      await since(before, 2, 1, 0, "cut after the payment");
+      await line("mend");
+      await page.getByRole("tab", {name: "流式按量"}).click();
+      assert.match(await look(page), /已经生效，没有重复操作/);
+      await live(page).getByText("没有重复付款").waitFor({timeout: 20000});
+      await picture(page, "found");
+      await readOn(page);
+      await since(before, 2, 1, 1, "cut and mended");
+      await page.context().close();
+    },
+    async "the program is killed while nobody knows"() {
+      const page = await open(), before = await books();
+      await line("lose", {nth: 2, cut: true});
+      await press(page);
+      await unknown(page);
+      await line("mend");  // it does not start without a chain
+      await restart(page, true);
+      await live(page).or(told(page)).getByText("没有重复付款").or(told(page).getByText("没有重复操作")).first().waitFor({timeout: 30000});
+      await since(before, 2, 1, 0, "killed");
+      await page.getByRole("tab", {name: "流式按量"}).click();
+      await readOn(page);
+      await since(before, 2, 1, 1, "killed and started again");
+      await page.context().close();
+    },
+    async "the line is cut right after the allowance"() {
+      const page = await open(), before = await books();
+      await line("lose", {nth: 1, cut: true});
+      await press(page);
+      await unknown(page);
+      await picture(page, "allowance");
+      await again(page);
+      const now = await since(before, 1, 0, 0, "allowance");
+      assert.ok(now.allowed > 0n, "it is there, but nothing was paid");
+      await line("mend");
+      const words = await look(page);
+      assert.match(words, /没有生效。.*没有付款/);
+      await page.locator("#s-list .allowances").waitFor({timeout: 20000});
+      await picture(page, "left");
+      assert.deepEqual(await books(), now, "looking changes no allowance");
+      // Certainly not paid, so the same button may buy now. The allowance that is there is enough.
+      await press(page);
+      await live(page).getByText("已收完").waitFor({timeout: 40000});
+      const then = await since(now, 1, 1, 1, "after the allowance");
+      assert.equal(then.allowed, 0n);
+      assert.equal(await page.locator("#s-list .allowances").count(), 0);
+      await page.context().close();
+    },
+    async "the block is late"() {
+      const page = await open(), before = await books();
+      await blocks(false);
+      try {
+        await press(page);
+        await again(page, /还在付款/);
+        await unknown(page);  // after half a minute
+        await again(page);
+      } finally { await blocks(true); }
+      const words = await look(page);
+      assert.match(words, /已核实/);
+      const now = await books();
+      assert.ok(now.sent - before.sent <= 2 && now.paid.length - before.paid.length <= 1);
+      if (!/已经生效/.test(words)) assert.deepEqual([now.sent - before.sent, now.paid.length], [1, before.paid.length], "only the allowance was sent");
+      await page.context().close();
+    },
+    async "nothing gets through from the start"() {
+      const page = await open(), before = await books();
+      await page.locator("#s-text").fill("示例");
+      await line("cut");
+      await page.getByRole("button", {name: START}).click();
+      await pause(3000);
+      await line("mend");
+      await since(before, 0, 0, 0, "cut");
+      await page.context().close();
+    },
+    async "two windows ask the same"() {
+      const [one, two] = [await open(), await open(390)], before = await books(), question = "两个窗口的示例问题";
+      await line("lose", {nth: before.allowed ? 1 : 2, cut: true});
+      await press(one, question);
+      await unknown(one);
+      await line("mend");
+      await press(two, question);
+      await told(two).getByText(/待核实|原单/).waitFor({timeout: 20000});
+      await picture(two, "window");
+      await since(before, before.allowed ? 1 : 2, 1, 0, "two windows");
+      await look(one);
+      await readOn(one);
+      await since(before, before.allowed ? 1 : 2, 1, 1, "two windows, read");
+      await one.context().close();
+      await two.context().close();
+    },
+    async "the list could not be read"() {
+      const page = await open(), before = await books(), where = u => u.pathname === "/api/streams", cut = route => route.abort();
+      await page.route(where, cut);
+      await page.getByRole("tab", {name: "我的订单"}).click();
+      await page.getByRole("tab", {name: "流式按量"}).click();
+      const failed = page.locator("#s-list .failed");
+      await failed.waitFor();
+      await page.unroute(where, cut);
+      const asked = page.asked.length;
+      await failed.getByRole("button", {name: "再试一次"}).click();
+      await failed.waitFor({state: "detached"});
+      assert.equal(page.asked.length, asked, "it only reads");
+      await since(before, 0, 0, 0, "try again");
+      await page.context().close();
+    },
+    async "the payment never reaches the chain, and the program is killed"() {  // nobody can say until the offer has run out
+      const page = await open(390), before = await books();
+      await line("lose", {nth: 2, what: "request", cut: true});
+      await press(page);
+      await unknown(page);
+      await line("mend");
+      await restart(page, true);
+      await box(page).getByText("待核实").waitFor({timeout: 30000});
+      await page.getByRole("tab", {name: "流式按量"}).click();
+      await again(page);
+      await page.locator('#s-list .payment[data-state=unknown]').first().waitFor();
+      await page.locator("#s-list article").first().getByRole("button", {name: "查询原单"}).click();
+      await told(page).getByText("没有重新下单").waitFor();
+      await picture(page, "restarted");
+      const now = await since(before, 1, 0, 0, "never arrived");
+      const until = await page.evaluate(() => api("streams").then(s => s.orders[0].payment.until));
+      assert.equal(until.what, "quote");
+      await rpc("evm_increaseTime", until.left_s + 5);
+      await rpc("evm_mine");
+      assert.match(await look(page), /没有生效。.*没有付款/);
+      assert.deepEqual(await books(), now);
+      await press(page);
+      await live(page).getByText("已收完").waitFor({timeout: 40000});
+      assert.equal((await since(now, 1, 1, 1, "the first payment there is")).allowed, 0n);
+      await page.context().close();
+    }
+  };
+  for (const [name, work] of Object.entries(cases)) if (!only || name.includes(only)) {
+    const at = Date.now();
+    try { await work(); } catch (error) {  // what was in sight then
+      for (const page of browser.contexts().flatMap(c => c.pages())) console.error("LIVE " + await live(page).textContent() + "\nLIST " + (await list(page).allTextContents()).slice(0, 1) + "\nSAID " + await told(page).textContent() + "\nBOX " + await box(page).allTextContents());
+      throw error;
+    }
+    console.log("ok " + ((Date.now() - at) / 1000).toFixed(1) + " s  " + name);
+  }
+  assert.deepEqual(errors, []);
+  await browser.close();
+  console.log("PASS");
+}
+main().catch(error => { console.error(error); process.exit(1); });
