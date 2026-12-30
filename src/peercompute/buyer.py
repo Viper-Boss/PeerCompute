@@ -503,7 +503,7 @@ class BuyerService:
         check()
         # An earlier attempt may have got as far as the authorisation. Only this buyer can make the escrow
         # use it, and only for the amount of a quote.
-        if self.chain.allowance() < purchase.offer.quote.amount:
+        if payment.steady_allowance(self.chain) < purchase.offer.quote.amount:
             payment.note(self.home, self.chain, purchase.order_id, purchase.offer.quote.amount)
             self.chain.approve(purchase.offer.quote.amount)
             try:

@@ -20,7 +20,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -89,6 +89,7 @@ class Job:
     usage: dict | None = None  # tokens of an order with a fixed price, as the seller reported them
     prompt: str = field(default="", repr=False)
     asked: int = 0  # the most that was to be locked, for the last seller who was asked
+    answered: set[str] | None = None  # only for the page, where one question gets one order at a time: those that were over then
     tried: tuple | None = None  # the contract and the number of that order. Kept if it was not paid and has no record
     done: threading.Event = field(default_factory=threading.Event)
 
@@ -229,6 +230,7 @@ class Requests:
             if row and (again := self._again(named, *row[1:])):
                 return again
             self.require_certain()  # that one first, whatever its key and its question were
+            before = payment.answered(self.chain, self.home, wish.prompt) if once else None
             if once:
                 self.require_other_question(wish.prompt)
                 if order_id := once():
@@ -241,7 +243,7 @@ class Requests:
             if left is not None and wish.max_spend > int(left):
                 raise Problem("budget", f"总额度只剩 {left} 个基本单位，不够这次请求的最高支出。没有付款。", 402)
             self._sql("INSERT INTO requests (key, body, cap, at) VALUES (?,?,?,?)", named, body, wish.max_spend, int(time.time()))
-            job = self.jobs[named] = Job(named, asked=wish.max_spend, prompt=wish.prompt)
+            job = self.jobs[named] = Job(named, asked=wish.max_spend, prompt=wish.prompt, answered=before)
             self._pool.submit(self._guarded, job, lambda: self._new(job, wish))
             return job
 
@@ -409,17 +411,20 @@ class Requests:
                 raise BuyerError("the listing changed before payment")
             self._confirmed(entry)
 
-        lock = buyer.orders / ".lock"
+        lock, asked = buyer.orders / ".lock", False
         try:
             try:
-                wallet.agree(buyer.chain, offer, lock)
-            except NotSigned:
-                with suppress(BuyerError, ChainError, *UNREACHABLE):
-                    buyer.stop(SimpleNamespace(order_id=job.order, url=entry.listing.url))  # the seller need not keep the slot
+                with payment.only_once(self.chain, self.home, wish.prompt, Blocked, job.order, job.answered) if job.answered is not None else nullcontext():
+                    wallet.agree(buyer.chain, offer, lock)
+                    asked = True
+                    return buyer.buy(entry.listing.url, offer, wish.prompt, wish.temperature_milli, wish.seed, key=job.key, listing=entry.ref,
+                                     seats=entry.listing.market if info.get("fleet") else None, before_payment=unchanged, budget=wish.stop_at,
+                                     preview=wish.preview)
+            except (NotSigned, Blocked):
+                if not asked:
+                    with suppress(BuyerError, ChainError, *UNREACHABLE):
+                        buyer.stop(SimpleNamespace(order_id=job.order, url=entry.listing.url))  # the seller need not keep the slot
                 raise
-            return buyer.buy(entry.listing.url, offer, wish.prompt, wish.temperature_milli, wish.seed, key=job.key, listing=entry.ref,
-                             seats=entry.listing.market if info.get("fleet") else None, before_payment=unchanged, budget=wish.stop_at,
-                             preview=wish.preview)
         except BaseException:
             wallet.take_back(buyer.chain, lock, job.order)
             raise

@@ -16,7 +16,7 @@ from .advice import passed
 from .buyer import Blocked, Purchase, UnusableRecord, recorded_orders, stored_purchase
 from .chain import UNREACHABLE, Chain, ChainError
 from .local import LockedError, file_lock
-from .payment import LONGEST_QUOTE
+from .payment import damaged_for
 
 ENDED = {"never_paid", "refunded", "rejected", "settled"}
 UNCLEAR = {"unreachable", "maybe_paid", "unreadable", "in_progress"}
@@ -55,7 +55,7 @@ def _of(chain: Chain, order_id: str, purchase: Purchase | None, path: Path, now:
             state = contract.order(order_id).state
             if state != "None":
                 return _closed_or_open(order_id, contract.order(order_id), now)
-        left = int(path.stat().st_mtime) + LONGEST_QUOTE - now
+        left = damaged_for(path)
         return Standing(order_id, "never_paid", "None") if left < 0 else Standing(order_id, "unreadable", "None", wait=left)
     contract = chain.settling(purchase.offer.escrow)
     if contract is None:

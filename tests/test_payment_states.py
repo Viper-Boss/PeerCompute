@@ -8,11 +8,13 @@ restart (test_cross_end_seller.py::test_a_payment_is_found_by_its_order), a limi
 """
 
 import json
+import os
 import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
+from functools import partial
 
 import httpx
 import pytest
@@ -30,7 +32,7 @@ from test_streaming import until
 from test_wallet import Shop
 from web3.eth import Eth
 
-from peercompute import devchain, losslimit, payment, wallet
+from peercompute import devchain, failover, losslimit, payment, wallet
 from peercompute import market as trading
 from peercompute.api import ANY_STEP, Requests, Wish
 from peercompute.buyer import Blocked, BuyerService
@@ -232,16 +234,57 @@ def test_nothing_new_while_an_allowance_is_unknown(window, silent):
     assert one.paid(TWO)[0] == "confirmed" and count(one.chain, one.who) == 2, "no second allowance"
 
 
-def test_a_damaged_record_may_have_been_paid(window):
+def quoted(escrow='"0x1"', until="1"):
+    return f'{{"payment_sent": true, "offer": {{"quote": {{"expiresAt": {until}}}, "escrow": {escrow}}}}}'
+
+
+@pytest.mark.parametrize("text", ["{", quoted(until="1e999"), quoted(escrow="[1]"), quoted(escrow="{}")], ids=["cut", "endless", "list", "object"])
+@pytest.mark.parametrize("folder", ["streams", "orders"])
+def test_a_damaged_record_may_have_been_paid(window, folder, text):
+    """It stops the next order and is named. For how long is told by one clock, which is not that of the chain."""
     one = window()
-    folder = one.home / one.buyer.folder
-    folder.mkdir()
-    (folder / f"0x{'5' * 64}.json").write_text("{", encoding="utf-8")
-    said = one.press(ONE, 409)
-    assert (said["error"], said["order"]) == ("unreadable", f"0x{'5' * 64}")
-    one.w.advance(3700)
+    (one.home / folder).mkdir(exist_ok=True)
+    path = one.home / folder / f"0x{'5' * 64}.json"
+    path.write_text(text, encoding="utf-8")
+    one.w.advance(3700)  # only the chain is ahead
+    row = {"listing": one.row["node"], "revision": 1, "budget": str(PRICE)}
+    for said in (one.press(ONE, 409), one.said("POST", "quotes", row, 409)):
+        assert (said["error"], said["order"]) == ("unreadable", path.stem)
+    one.listed()
+    os.utime(path, (time.time() - 3700,) * 2)
     one.press(ONE)
     assert one.paid(ONE)[0] == "confirmed"
+
+
+def test_a_file_from_the_future_does_not_stop_orders_for_as_long(tmp_path, monkeypatch):
+    path, now = tmp_path / "record", time.time()
+    path.write_text("{", encoding="utf-8")
+    os.utime(path, (now + 10**8,) * 2)
+    assert 3600 < payment.damaged_for(path) <= 3660
+    monkeypatch.setattr(payment.time, "time", lambda: now + 3700)
+    assert payment.damaged_for(path) < 0
+    path.unlink()
+    assert payment.damaged_for(path) < 0
+
+
+def test_a_damaged_record_with_a_fixed_price_is_timed_the_same(fair):  # noqa: F811
+    path = fair.home / "orders" / f"0x{'5' * 64}.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("{", encoding="utf-8")
+    fair.advance(3700)
+    assert 0 < failover.standing(fair.chain, fair.home, path.stem).wait <= 3660
+    os.utime(path, (time.time() - 3700,) * 2)
+    assert failover.standing(fair.chain, fair.home, path.stem).code == "never_paid"
+
+
+def test_a_damaged_hint_is_no_hint(window):
+    one = window()
+    one.chain.approve(7)
+    (one.home / payment.NOTES).mkdir()
+    note = {"order": "0x" + "5" * 64, "amount": "7", "at": "WHEN"}
+    (one.home / payment.NOTES / f"{one.chain.deployment.escrow}.json").write_text(json.dumps([note]).replace('"WHEN"', "1e999"), encoding="utf-8")
+    [left] = one.listed()["allowances"]
+    assert (left["amount"], left["order"], left["at"]) == ("7", None, None)
 
 
 @pytest.mark.parametrize("way", ["fixed", "by use"])
@@ -432,6 +475,79 @@ def test_one_question_is_not_sold_twice_in_two_ways(window):
     job = one.hall.streams.begin("a program", Wish("something else", max_spend=int(SPEND), max_chars=100, billing="metered"))
     assert job.done.wait(30) and job.trouble is None and one.funded() == 3
     assert one.said("GET", "orders/" + other)["payment"]["state"] == "confirmed"
+
+
+@pytest.mark.parametrize("answer", ["at once", "later"])
+@pytest.mark.parametrize("first", ["by use", "fixed"])
+def test_two_programs_do_not_sell_one_question_twice(window, monkeypatch, first, answer):
+    """Two halls on one folder. The second begins while the first has asked for its payment, when no order can be seen yet.
+    Even if the answer is there before the second looks again, both buttons were pressed for one question."""
+    one = window()
+    two, chain = Window(one.w), one.hall.chain
+    entered, go, asked = threading.Event(), threading.Event(), []
+
+    def slow(real, offer):
+        asked.append(offer)
+        if len(asked) == 1:
+            entered.set()
+            assert go.wait(30)
+        return real(offer)
+
+    for hall in (one.hall, two.hall):
+        for contract in hall.chain.settlement_contracts():
+            monkeypatch.setattr(contract, "fund_offer", partial(slow, contract.fund_offer))
+
+    def pay(page, how):
+        if how == "by use":
+            page.press(ONE if page is one else TWO)
+            return lambda: (p := page.look(ONE if page is one else TWO))["over"] and p
+        draft = page.said("POST", "quotes", {"listing": page.row["node"], "revision": 1, "budget": str(PRICE)})
+        page.said("POST", f"quotes/{draft['id']}/reserve")
+        order = page.said("POST", f"quotes/{draft['id']}/pay", {"amount": str(PRICE), "prompt": "hello", "max_tokens": 32, "agreed": True})["order"]
+        return lambda: (o := page.said("GET", "orders/" + order))["phase"] not in ("paying", "working") and o
+
+    one.w.backend.gate_at = 1 if answer == "later" else None
+    try:
+        pay(one, first)
+        assert entered.wait(20)
+        found = pay(two, "fixed" if first == "by use" else "by use")
+        time.sleep(1)
+        assert len(asked) == 1 and not found()
+        go.set()
+        end = until(found)
+        assert end["payment"]["state"] == "refused" and end["payment"]["code"] == "same_question", end
+        assert sum(len(c.escrow.events.Funded.get_logs(from_block=0)) for c in chain.settlement_contracts()) == 1 == len(asked)
+        assert count(chain, one.who) == 2, "nor a second allowance"
+        one.w.service.sweep()
+        assert one.reserved() == 0, "its place was given back"
+    finally:
+        go.set()
+        one.w.backend.go.set()
+        two.hall.close()
+
+
+def test_who_waits_too_long_for_the_same_question_is_told_which_order(by_use):  # noqa: F811
+    """The first one may wait for somebody to look at a wallet. Another question does not wait."""
+    w = by_use()
+    buyer = w.buyer()
+    again = lambda question, new="0x" + "1" * 64: payment.only_once(buyer.chain, buyer.home, question, Blocked, new, set(), wait=0.1)  # noqa: E731
+    with again("hello"):
+        with pytest.raises(Blocked) as no, again(" hello "):
+            pass
+        assert (no.value.code, no.value.order) == ("in_progress", "0x" + "1" * 64), "no record yet"
+        stream = w.buy(buyer, "hello")
+        with pytest.raises(Blocked) as no, again(" hello "):
+            pass
+        assert (no.value.code, no.value.order) == ("same_question", stream.order_id)
+        with again("something else"):
+            pass
+    pressed = payment.answered(buyer.chain, buyer.home, "hello")
+    buyer.run(stream, wait=20)
+    assert (pressed, payment.answered(buyer.chain, buyer.home, "hello")) == (set(), {stream.order_id})
+    with pytest.raises(Blocked, match="same question"), payment.only_once(buyer.chain, buyer.home, "hello", Blocked, "new", pressed):
+        pass  # answered meanwhile
+    with payment.only_once(buyer.chain, buyer.home, "hello", Blocked, "new", {stream.order_id}):
+        pass  # asked again by somebody who could know
 
 
 def test_two_windows_at_the_same_moment(window):
