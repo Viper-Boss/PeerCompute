@@ -219,8 +219,6 @@ dialog::backdrop {background:#05090fcc}
   #who {font-size:12.5px}
   nav {order:3; flex:1 0 100%; overflow-x:auto; scrollbar-width:none; margin-inline:calc(-1*var(--gap)); padding-inline:calc(var(--gap) - 10px)}
   nav button,nav a {min-height:44px; padding-inline:10px}
-  nav.seller-nav {overflow:visible; margin-inline:0; padding-inline:0; padding-block:4px 8px; gap:4px 6px}
-  nav.seller-nav a {min-height:44px; padding:6px 10px}
   .steps {flex-direction:column} .steps li {padding:0 0 14px 24px} .steps li:last-child {padding-bottom:0}
   .steps li::before {top:6px} .steps li:not(:last-child)::after {left:4px; right:auto; top:20px; bottom:-2px; border-top:0; border-left:2px solid var(--line)}
   .steps li small {display:inline-block; margin-left:0} .steps li b {display:inline-block; min-width:5.2em}
@@ -235,5 +233,7 @@ dialog::backdrop {background:#05090fcc}
   .wide {flex:1 1 100%}
   button.do,button.plain,button.danger {min-height:44px}
   .legend {gap:0 12px; margin:10px 0 8px}
+  nav.seller-nav {overflow:visible; margin-inline:0; padding-inline:0; padding-block:4px 8px; gap:4px 6px}
+  nav.seller-nav a {min-height:44px; padding:6px 10px}
 }
 @media (prefers-reduced-motion:reduce) {* {animation:none!important; transition:none!important; scroll-behavior:auto!important}}
