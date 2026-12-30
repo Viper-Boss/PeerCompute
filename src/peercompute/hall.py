@@ -464,8 +464,8 @@ class Hall:
             raise
 
     def _require_certain(self) -> None:
-        """No slot is taken for an order that would be refused at the end, see payment.py. Those with a fixed price: see failover.py."""
-        payment.require_certain(self.chain, self.home, failover.Blocked, folders=("staged", "streams"))
+        """No price is asked for and no slot is taken for an order that would be refused at the end, see payment.py."""
+        payment.require_certain(self.chain, self.home, failover.Blocked)
 
     def reserve(self, draft_id: str) -> dict:
         """The seller keeps a slot for a short time. Still nothing on the chain. Again: the same reservation."""
