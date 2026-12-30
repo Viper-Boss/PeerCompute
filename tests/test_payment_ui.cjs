@@ -26,12 +26,12 @@ class Element {
 let now = 1_800_000_000_000;
 const RealDate = Date;
 class Clock extends RealDate { constructor(...a) { super(...(a.length ? a : [now])); } static now() { return now; } }
-const page = {
-  document: {createElement: tag => new Element(tag), getElementById: () => new Element("div"), querySelectorAll: () => [], activeElement: null, body: new Element("body")},
+const said = new Element("div"), page = {
+  document: {createElement: tag => new Element(tag), getElementById: () => said, querySelectorAll: () => [], activeElement: null, body: new Element("body")},
   location: {hash: "#key=k", pathname: "/"}, sessionStorage: {setItem() {}, getItem: () => "k"}, history: {replaceState() {}}, URLSearchParams, Node: Element, console, Date: Clock,
   addEventListener() {}, setTimeout: () => 1, clearTimeout() {}, fetch: async () => { throw new Error("nothing is asked here"); }};
 const read = name => fs.readFileSync(path.join(process.argv[2], name), "utf8"), wasPaid = /^const wasPaid = .*$/m.exec(read("hall.js"))[0];
-vm.runInNewContext(read("ui.js") + read("payment.js") + wasPaid + "\nObject.assign(this, {paymentCard, allowanceNote, wasPaid});", page, {timeout: 3000});
+vm.runInNewContext(read("ui.js") + read("payment.js") + wasPaid + "\nObject.assign(this, {paymentCard, allowanceNote, wasPaid, button, Trouble, SHARED});", page, {timeout: 3000});
 
 const order = "0x" + "ab".repeat(32), base = {state: "confirmed", about: null, order, asked: "8000", allowance: "0", charged: "8000", final: false, code: null, next: "decide", until: null};
 const card = p => page.paymentCard(new Element("div"), {...base, ...p}), fact = (root, name) => root.find(n => n.tag === "dt" && n.textContent.includes(name))[0].parent.children[1].textContent;
@@ -59,6 +59,18 @@ assert.doesNotMatch(card({}).textContent, /授权不是付款/, "nothing about a
 assert.match(card({}).textContent, /实扣，还没有结清/);
 assert.doesNotMatch(card({final: true, charged: "3801"}).textContent, /没有结清/);
 assert.match(fact(card({final: true, charged: "9007199254740993"}), "实扣"), /^9007199254\.740993 /, "no digit is lost");
+
+// -- two programs with one wallet: why, that the price was not the reason, and that somebody has to order again
+for (const code of Object.keys(page.SHARED)) for (const state of ["authorised_unpaid", "not_authorised", "refused"]) {
+  const root = card({state, code, charged: "0", allowance: state === "authorised_unpaid" ? "8000" : "0", final: true, next: "order_again"});
+  assert.match(root.textContent, /另一个程序.*模拟钱包.*不是价格问题。.*没有.*付款.*Another program.*wallet.*The price was not the reason\. Nothing was .*paid/, code);
+  assert.match(fact(root, "下一步"), /由你重新下单。页面不会自动重付.*order again yourself/);
+  assert.match(fact(root, "订单号"), /^0xabab/);
+  assert.doesNotMatch(root.textContent, /失败|价格核对|报价没有通过/);
+  assert.equal(root.find(n => n.tag === "button").length, 1, "copy, and nothing that pays");
+}
+assert.match(card({state: "refused", code: "bad_price", charged: "0", final: true, next: "order_again"}).textContent, /报价没有通过价格核对.*did not pass the check of the price/);
+assert.doesNotMatch(card({state: "refused", code: "chain_refused", charged: "0", final: true, next: "order_again"}).textContent, /价格|price|另一个程序/);
 
 // -- it only shows: the one button copies the whole number
 for (const root of [unknown, card({}), card({state: "authorised_unpaid", allowance: "8000"})]) assert.deepEqual(root.find(n => n.tag === "button").map(b => b.textContent), ["复制 Copy"]);
@@ -95,4 +107,15 @@ assert.equal(says("confirmed"), true);
 assert.equal(says("unknown"), null);
 for (const state of ["refused", "authorised_unpaid", "not_authorised"]) { assert.equal(says(state), false, state); assert.equal(says(state, {phase: "paying"}), null, state); }
 assert.equal(says("refused", {trouble: "超过限额。没有付款。"}), "超过限额。没有付款。");
-console.log("ok");
+
+// -- the end of an order that is paid can be stopped by the same. Then this must not say that the order was not paid
+(async () => {
+  await page.button(new Element("div"), "验收", "do", async () => { throw new page.Trouble("number_taken", "这次操作没有生效，与价格无关。"); }).handlers.click();
+  assert.match(said.textContent, /^这次操作没有生效，与价格无关。 Another program.*This had no effect, and the price was not the reason\.$/);
+  assert.doesNotMatch(said.textContent, /没有付款|[Nn]othing was paid/);
+  for (const [code, words] of [["folder_taken", /Nothing was done here\. Use that program, or close it first/], ["older_records", /nothing was paid now\. Run buyer reconcile to see which\. Then close .* reconcile --accept/], ["locked", /^示例。$/]]) {
+    await page.button(new Element("div"), "下单", "do", async () => { throw new page.Trouble(code, "示例。"); }).handlers.click();
+    assert.match(said.textContent, words);
+  }
+  console.log("ok");
+})().catch(error => { console.error(error); process.exit(1); });

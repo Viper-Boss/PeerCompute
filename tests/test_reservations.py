@@ -181,6 +181,8 @@ def test_nothing_is_kept_after_the_time_is_over(world, clock):
     clock(61)
     assert world.provider._slots.can_start() and world.provider._slots.reserved == 0
     with pytest.raises(ProviderRefused, match="reservation_over|expired"):
+        world.buyer.reserve(URL, offer)
+    with pytest.raises(ChainError, match="expired"):  # the buyer sees it first
         world.buyer.fund(URL, offer, "hello", 16, reserve=True)
     assert sent(world.buyer) == 0
     other = another(world)

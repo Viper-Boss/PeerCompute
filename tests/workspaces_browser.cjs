@@ -142,7 +142,9 @@ const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = proc
     await seller.locator("#income").getByText("正在回答").waitFor({timeout: 8000});
     assert.match(await live.locator(".gauge .bar").getAttribute("aria-label"), /^负载 50%$/);
     await good(seller, "seller at work");
-    if (folder) for (const part of ["live", "income"]) await piece(seller.locator("#" + part), path.join(folder, "desk-" + part + "-seller-" + size + ".png"));
+    // Meanwhile the buyer goes on: the simulated answer ends by itself after nine seconds, and is to be stopped before.
+    const pictures = (async () => { if (folder) for (const part of ["live", "income"]) await piece(seller.locator("#" + part), path.join(folder, "desk-" + part + "-seller-" + size + ".png")); })();
+    pictures.catch(() => {});  // reported below
     await page.getByRole("tab", {name: "我的订单"}).click();
     await orders.getByRole("button", {name: "去看或停止"}).click();
     await page.waitForTimeout(600);  // whatever was still on its way when the page was left
@@ -155,6 +157,7 @@ const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = proc
     await agree(page, "停止");
     await mine.getByText("已交付，待你决定").waitFor({timeout: 20000});
     await mine.getByText("由你停止").waitFor();
+    await pictures;
     assert.match(await mine.locator('[aria-current="step"]').textContent(), /你来决定/);
     await good(page, "order by use");
     await mine.getByRole("button", {name: "拒收"}).click();

@@ -157,11 +157,11 @@ function showOrder(root, o, first) {
   }
   const finished = {Settled: "confirm", Rejected: "reject", Refunded: "refund"}[o.state], out = finished && o.outcomes[finished];
   const track = o.outcomes && steps(card, orderSteps(o));
-  const paid = paymentCard(card, o.payment);
+  const paid = paymentCard(card, o.payment), shared = paid && SHARED[o.payment.code];
   pairs(card, [["金额", usd(o.amount)], ["卖家", brief(o.seller)], ["订单号", paid ? null : brief(o.order)], ["替换原单", o.instead_of && brief(o.instead_of)], ["方式", o.way === "direct" ? "直连，零维护费" : null],
     ["退给你", out && usd(out.back)], ["卖家净得", out && usd(out.seller)], ["维护费", out && usd(out.fee)]]);
   if (PHASES[o.phase]) note(card, PHASES[o.phase]);
-  else if (o.trouble) note(card, o.trouble, "amber");
+  else if (o.trouble && !shared) note(card, o.trouble, "amber");  // the card has said it in both languages
   if (o.state === "Delivered") note(card, "请先查看结果，再选择验收或拒收。程序不会替你自动验收。验收期过后，卖家可以自行收款。");
   const answer = el("div", "", null, card), row = el("div", "row", null, card);
   const reveal = async () => {
@@ -185,6 +185,7 @@ function showOrder(root, o, first) {
   if (o.actions.includes("confirm")) button(row, "验收并付款", "do", () => act(o, "confirm"));
   if (o.actions.includes("reject")) button(row, "拒收（退回一半）", "danger", () => act(o, "reject"));
   if (unclear(o)) button(row, LOOK, "plain", () => loadOrders(true));
+  else if (shared) button(row, "重新下单 Order again", "plain", () => show("market"));  // the same seller too: the quote was fine
   else if (["None", "unpaid", "Refunded", "Rejected", "Settled"].includes(o.state) && !PHASES[o.phase]) button(row, "换个卖家", "plain", () => startSwitch(o));
   else if (o.state === "Funded") note(card, "这一单还没有结束。在它结束之前，只查询原单，不会再次付款，也不会把问题发给别的卖家。");
   if (o.actions.includes("refund")) button(row, "全额退款", "do", () => act(o, "refund"));

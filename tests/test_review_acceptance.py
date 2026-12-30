@@ -24,7 +24,10 @@ def test_idle_chain_deadlines_without_manual_mining(world):
               world.chain.order(waiting.order_id).deliver_by)
     height = world.chain.w3.eth.block_number
     time.sleep(max(0, end - time.time() + 3))
-    assert world.chain.now() > end
+    late = time.monotonic() + 15  # a busy computer mines its blocks some seconds late
+    while world.chain.block_time() <= end:
+        assert time.monotonic() < late, "the chain has stopped on its own"
+        time.sleep(0.2)
     print("block heights before and after idle wait", height, world.chain.w3.eth.block_number)
     try:
         world.buyer.close("refund", waiting.order_id)

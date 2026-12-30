@@ -68,6 +68,7 @@ async function main() {
     await pay("示例问题 " + size, lost);
     const order = list.first(), card = order.locator(".payment");
     await card.locator("xpath=self::*[@data-state='unknown']").waitFor({timeout: 90000});
+    await card.getByText("Look up this order. Do not order again").waitFor({timeout: 60000});  // before that the program is still at work on it
     const number = await order.evaluate(n => n.id.slice("order-".length));
     assert.match(number, /^0x[0-9a-f]{64}$/);
     for (const name of ["实扣", "授权余额"]) assert.match(await fact(card, name), name === "实扣" ? /^未知\s+unknown$/ : coins, name);

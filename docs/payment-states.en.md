@@ -91,7 +91,47 @@ An order can stop after the allowance, for example because the seller just went 
 
 "Really taken", added up over the orders in the lists, is what is missing in your simulated wallet. The lists show only the newest orders: 100 with a fixed price and 50 by use. Earlier ones are not in that sum; to check them, see [recovery and reconciliation](recovery.zh-CN.md) (in Chinese).
 
-## 5. For programs
+## 5. Two programs, one wallet
+
+Two programs can use one simulated wallet at once, for example two trading halls, or the hall and the command line. Every transaction needs a number, and both may read the same one.
+
+**On one computer, for one user, the programs line up.** Only one at a time takes a number or changes an allowance, and the other one waits. Two different orders are both completed. Different wallets never wait for each other.
+
+If the wait is too long, or the other program does not line up, the order stops and says why:
+
+| What the page says | What happened | Was this order paid? | What to do |
+|---|---|---|---|
+| Took the same transaction number first 先用掉了同一个交易序号 | The other program came first, and the test chain did not take this transaction | No | Let the other one finish, then order again yourself |
+| In place of this one 取代了这一单的交易 | Another transaction with this number is in a block. This one can never take effect | No | The same |
+| Another program was using this wallet 另一个程序正在用这个钱包 | The wait was too long, or the other one had just changed the allowance | No | The same |
+| **Payment unknown** 付款未知, to be checked | It is not certain yet which of these it is | **Not known yet** | Look up this order. Do not order again |
+| The quote did not pass the check of the price 报价没有通过价格核对 | Really the price, and not the wallet | No | Get a new quote |
+
+![Another program took the number first. The card says that the price was not the reason, that nothing was paid, and that you may order again yourself](images/shared-refused-wide.png)
+
+In the first three cases the program does **not** pay again with another number, does not replace the other transaction with a higher fee, and does not change the allowance of the other program. Ordering again is for you to press, and makes an order with a new number. If it stopped after the allowance, that may still be there, see [section 3](#3-an-allowance-is-not-a-payment).
+
+You can also close and open the hall and its wallet while a payment waits for its block. Nothing is paid twice. The first order is still there as "payment unknown". When the block comes it is confirmed, and you can read the answer:
+
+![After a restart the same order is still unknown, and the next step is to look it up](images/shared-waiting-narrow.png)
+
+**Use one folder for both programs.** Then each of them sees the orders of the other. There are three limits:
+
+- In one folder only one program can order by use, from its first such order until it is closed. The other one says so. Fixed prices work in both.
+- A seller keeps only one unpaid place by use for a wallet. For two orders by use at the same moment choose two sellers, or wait a little.
+- Two folders with a copy of the test key line up as well. But once the other folder has paid, this one stops new orders: it cannot tell an order from elsewhere from a lost record of its own. Look at them with the commands below, and go on if they are right. The next payment over there stops it again:
+
+```bash
+uv run peercompute buyer reconcile
+# after reading it, close the programs that use this folder
+uv run peercompute buyer reconcile --accept
+```
+
+**These cannot line up**, and the test chain decides which of two transactions with one number counts: another computer, another user of this computer, earlier versions, the [Node example programs](interop.zh-CN.md) (page in Chinese), and any program that cannot write to the folder with the locks. For the order that did not make it, this program still says only "nothing was paid" or "to be checked", and pays nothing again by itself.
+
+The locks are in `~/.peercompute/wallets`. The environment variable `PEERCOMPUTE_WALLETS` puts them elsewhere, which must be the same for both programs. The files are empty and their names are digests. They contain no address, question or amount.
+
+## 6. For programs
 
 The local interface of the buyer's hall gives each order a `payment`. It can be read only on this computer and with the key:
 
@@ -104,9 +144,9 @@ The local interface of the buyer's hall gives each order a `payment`. It can be 
 | `next` | `wait`, `look`, `order_again`, `read`, `decide`, `refund`, `none` |
 | `until` | What ends next, by the clock of the test chain |
 
-While a payment is unknown, a new order gets 409 `maybe_paid`, and `order` is the number of the first order. Treat amounts as integers, never as floating point.
+While a payment is unknown, a new order gets 409 `maybe_paid`, and `order` is the number of the first order. When two programs got in each other's way, it is 409 `number_taken`, `displaced` or `wallet_busy`: this action certainly had no effect. Treat amounts as integers, never as floating point.
 
-## 6. Try it yourself
+## 7. Try it yourself
 
 **A rehearsal between separate programs.** The test chain, the seller and the buyer run on their own, for about a minute and a half. With `--json` it prints a report:
 
@@ -137,11 +177,20 @@ node tests/retry_browser.cjs urls.json
 - `payment_browser.cjs`: fixed price, 1280 pixels wide and narrow at 390 and 320. A payment gets lost, "查询原单" is pressed, the page is reloaded, a new order is refused, the quote ends, and another order is paid.
 - `retry_browser.cjs`: by use. While an answer is lost, the line is cut, the program is killed or a block is late, it presses "核对并开始" (check and start) and "去核实" (check it) again and again. It also tries a double click, a reload and two windows.
 
-Both check the number of transactions and the balance against the test chain at the end. Start the demonstration anew for each test, with a new `urls.json`.
+`--wallet` adds the simulated wallet, `--second` opens another hall for the same wallet, and `--apart` keeps the two from lining up:
 
-## 7. What this shows and what it does not
+```bash
+uv run python scripts/hall_demo.py --line --wallet --json urls.json
+node tests/shared_browser.cjs urls.json
+```
+
+- `shared_browser.cjs`: the hall and its wallet are killed while a payment waits for its block, and started again. Then the first order is looked up and its answer read. In another case the payment is in a block but its answer is lost, and the chain is still out of reach after the start. Once the line is mended, "Look up this order" finds the payment. With `--second same` two halls order at the same moment, and both orders are completed. With `--apart` as well, they get the same number: one order is paid and the other one says why it was not. With `--second copy` a folder stops new orders after the other one has paid.
+
+All three check the number of transactions and the balance against the test chain. Start the demonstration anew for each run, with a new `urls.json`.
+
+## 8. What this shows and what it does not
 
 - The state comes from the records on this computer and the test chain it is connected to. Without the chain it says "unknown".
 - "Confirmed" only says that the payment is in a block. It does not prove which model was used, and promises nothing about the quality.
-- It prevents double orders from this one buyer's folder. Orders from another folder or another program are not known here.
+- Not paying twice for the same question holds within one buyer's folder. The same question from another folder is not recognised here, see [section 5](#5-two-programs-one-wallet).
 - The card is only on your own page. It makes no question or answer public.
