@@ -13,6 +13,7 @@ from peercompute.buyer import BuyerError, ProviderRefused
 from peercompute.chain import Chain, ChainError, Deployment
 from peercompute.metered import Tariff
 from peercompute.protocol import (
+    FINISH,
     Progress,
     ProtocolError,
     SignedProgress,
@@ -229,9 +230,12 @@ def test_confirmations_that_do_not_fit(world):
 # -- the network, and the programs -------------------------------------------------------------------
 @pytest.mark.parametrize("lose", [["request"] * 3, ["answer"] * 3, ["request", None, "answer", "answer", None, "request"]])
 def test_lost_confirmations_are_made_again(world, lose):
-    w = world()
+    # The seller asks again after 1 s, 2 s and so on. Its patience must be longer than that takes on a busy computer: a buyer
+    # who is silent for `confirm_wait` gets a shorter answer, see test_api.py, and that is not what is tested here.
+    w = world(metered={**STEP, "confirm_wait": 15})
     buyer = w.buyer(lose=lose)
     stream = buyer.run(w.buy(buyer))
+    assert FINISH[stream.end.receipt.finish] == "complete"
     assert (stream.text, stream.problems, w.backend.calls) == (TEXT, [], 1) and not buyer.wire.lose
     order = buyer.chain.order(stream.order_id)
     assert (order.output_units, order.confirmed_output) == (40, 40)

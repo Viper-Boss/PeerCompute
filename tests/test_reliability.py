@@ -287,7 +287,7 @@ def test_expired_quote_is_neither_authorised_nor_paid(world, monkeypatch, author
             patch.setattr(world.chain, "fund", unavailable)
             with pytest.raises(ChainError):
                 world.buyer.fund(URL, offer, "hello", 32)
-    world.advance(61)
+    world.advance(65)
     before = sent_by_buyer(world)
     with pytest.raises(ChainError, match="expired"):
         world.buyer.fund(URL, offer, "hello", 32)
@@ -313,7 +313,7 @@ def test_output_up_to_the_limit_is_paid(world, tokens):
     answer(world, tokens)
     purchase = world.buy(max_tokens=2)
     assert world.buyer.collect(purchase).ok
-    world.advance(61)
+    world.advance(65)
     world.provider.sweep()
     ended(world, purchase, "Settled", PAID, 1)
 
@@ -458,7 +458,7 @@ def test_running_order_finishes_during_a_pause(world):
     release.set()
     thread.join()
     assert verdicts[0].ok
-    world.advance(61)
+    world.advance(65)
     world.provider.sweep()
     ended(world, purchase, "Settled", PAID, 1)
 

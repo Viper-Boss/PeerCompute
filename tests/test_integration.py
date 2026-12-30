@@ -70,7 +70,7 @@ def test_every_reported_dispute_is_found_on_the_chain(farm):  # noqa: F811
     for action in ("reject", "refund"):
         order = farm.buy_node()
         if action == "refund":
-            farm.advance(61)
+            farm.advance(65)
         else:
             assert farm.node_buyer.collect(order, wait=5).ok
         farm.node_buyer.close(action, order.order_id)

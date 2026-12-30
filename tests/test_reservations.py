@@ -240,7 +240,7 @@ def test_restart_of_a_direct_seller(world):
 def test_paid_but_never_started_is_refunded_as_before(world, clock):
     order = world.buyer.fund(URL, offer_to(world.buyer), "hello", 16, reserve=True)
     clock(61)
-    world.advance(61)
+    world.advance(65)
     world.provider.sweep()
     assert world.chain.order(order.order_id).state == "Refunded" and world.chain.balance(world.buyer.address) == START
 
