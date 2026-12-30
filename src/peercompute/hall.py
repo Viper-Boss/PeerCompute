@@ -32,7 +32,7 @@ from .protocol import NOT_PROOF, Offer, PricedOffer, digest, fee_on
 from .rebuild import Rebuild
 from .relay import Relay
 from .tape import Tape
-from .webui import BLOCKED, UNDER_WAY, UNREACHED, Problem, Yes, explain, label, new_app, of_payment
+from .webui import BLOCKED, UNDER_WAY, UNREACHED, Problem, Yes, explain, label, new_app, of_payment, unpaid
 
 log = logging.getLogger("peercompute.hall")
 MAX_DRAFTS, MAX_ORDERS = 20, 100
@@ -563,7 +563,7 @@ class Hall:
                 raise
         except BaseException as error:
             wallet.take_back(service.chain, lock, order_id)
-            draft.trouble = explain(error)
+            draft.trouble = unpaid(explain(error))
             # `fund` removes the record if it is certain that nothing was paid. Otherwise the order list has it.
             draft.paid_out = (self.home / "orders" / f"{order_id}.json").exists()
             draft.state = "failed"

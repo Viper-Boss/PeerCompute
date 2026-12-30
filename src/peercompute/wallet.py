@@ -22,7 +22,7 @@ from web3 import Web3
 from web3.exceptions import Web3Exception
 
 from . import payment, usdc
-from .chain import UNREACHABLE, Chain, ChainError, Deployment, NotSigned, Undecided, explain, load_artifact
+from .chain import UNREACHABLE, Chain, ChainError, Deployment, NotSigned, Undecided, load_artifact, refusal
 from .local import LockedError, file_lock
 from .procs import spawn, stop
 from .protocol import (
@@ -93,7 +93,7 @@ def build(chain: Chain, action: str, *args) -> dict:
         chain.require_same_chain()
         tx = chain.unsigned(call)
     except UNREACHABLE as error:
-        raise ChainError(explain(error)) from None
+        raise refusal(error) from None
     read(tx, chain.deployment)
     return tx
 

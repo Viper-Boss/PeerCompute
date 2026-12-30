@@ -39,6 +39,39 @@ class NotSigned(Refused):
     """The account would not sign. This attempt certainly sent nothing."""
 
 
+class NodeSaid(Refused):
+    """The same in the words of the node or of a contract. They may contain anything, so no page draws conclusions from single words."""
+
+
+class Conflict(Refused):
+    """Another program used the same wallet at the same moment. This transaction has no effect and will never have one."""
+
+    code = ""
+
+
+class NumberTaken(Conflict):
+    code = "number_taken"
+
+    def __init__(self):
+        super().__init__("another program used the same wallet at the same moment and took this transaction number; this transaction "
+                         "was not accepted and has no effect, whatever it was to pay was fine, and it is not sent again by itself")
+
+
+class Displaced(Conflict):
+    code = "displaced"
+
+    def __init__(self):
+        super().__init__("another program used the same wallet, and its transaction with the same number stands in a block instead of "
+                         "this one; this transaction never took effect and never will, and it is not sent again by itself")
+
+
+class WalletBusy(Conflict):
+    code = "wallet_busy"
+
+    def __init__(self, why: str = "it did not finish in time"):
+        super().__init__(f"another program is using the same wallet: {why}; this did not take effect, try again in a moment")
+
+
 class Unsure(ChainError):
     """A transaction was handed over, and nobody can say yet what became of it. It must not be sent again before that is known."""
 
@@ -169,6 +202,15 @@ def explain(error: Exception) -> str:
         if selector in text:
             return name
     return re.sub(r"\S*://\S*", "(url)", text)[:300]
+
+
+def refusal(error: Exception) -> Refused:
+    """Nothing was sent, or the node did not take it: what it answered, or that it did not answer."""
+    return Refused(explain(error)) if isinstance(error, OSError) else NodeSaid(explain(error))
+
+
+# How nodes say that the number of a transaction was used already, or is about to be used by another one that they keep.
+_NUMBER_USED = re.compile(r"nonce too low|nonce is too low|replacement transaction|nonce.* already", re.IGNORECASE)
 
 
 def connect(rpc_url: str) -> Web3:
@@ -383,11 +425,11 @@ class Chain:
                 question.wait()
             except (Web3Exception, ValueError, OSError) as error:
                 if raw is None:
-                    raise Refused(explain(error)) from error
+                    raise refusal(error) from error
                 mined = self._became(raw, error)
         self._saw(mined)
         if mined["status"] != 1:
-            raise Refused("transaction reverted")
+            raise NodeSaid("transaction reverted")
         return "0x" + bytes(mined["transactionHash"]).hex()
 
     def _became(self, raw: bytes, error: Exception) -> dict:
@@ -402,7 +444,7 @@ class Chain:
                 eth.get_transaction(sent)
             except TransactionNotFound:
                 if isinstance(error, Web3RPCError):
-                    raise Refused(explain(error)) from error  # the node knows nothing of it
+                    raise (NumberTaken() if _NUMBER_USED.search(str(error)) else refusal(error)) from error  # the node knows nothing of it
             else:  # it only has no block yet, which may be a matter of moments
                 if not isinstance(error, TimeExhausted):  # else that was waited for
                     with suppress(TimeExhausted):
@@ -425,7 +467,7 @@ class Chain:
         try:
             busy = self.under_way(order_id)
         except UNREACHABLE as error:
-            raise ChainError(explain(error)) from error
+            raise refusal(error) from error
         if busy:
             raise Unsure("a transaction about this order is under way")
 
