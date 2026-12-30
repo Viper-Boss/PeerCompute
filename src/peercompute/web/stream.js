@@ -85,7 +85,9 @@ function showStreamForm(sellers) {
         ["Gas（另付，估计）", gasNow && "最多约 " + ether(gasNow.expected) + "，现有 " + ether(gasNow.balance)]]})) return;
     streamKey ||= crypto.randomUUID();  // kept until it worked: a second try finds the same order
     const key = streamKey;
-    await api("streams", {key, listing: r.node, prompt: text.value, max_chars: c.n, max_spend: String(c.cap), step: c.m.step || 0, ...(c.stop ? {stop_at: c.stop} : {}), preview: trying, shown: [r.terms, r.metered], agreed: true});
+    const start = {key, listing: r.node, prompt: text.value, max_chars: c.n, max_spend: String(c.cap), step: c.m.step || 0, ...(c.stop ? {stop_at: c.stop} : {}), preview: trying, shown: [r.terms, r.metered], agreed: true};
+    await change("streams", start, {name: "锁款并开始回答", happened: () => api("streams/request/" + key).then(() => true, e => e.code === "no_record" ? false : null),
+      again: now => now ? show("streams") : null});
     streamKey = null; watching = key;
     $("toast").hidden = true;
     $("s-live").replaceChildren();
@@ -165,7 +167,9 @@ async function decide(v, action) {
   const words = {...DECIDE[action]};
   if (action === "reject" && v.confirmed) words.agree = "已确认的 " + v.confirmed.output + " 字符照付，其余应付金额退回一半，之后不能更改。";
   if (action !== "fetch" && !await ask({...words, lines, warn})) return;
-  const said = await api("streams/" + v.order + "/" + action, {agreed: true, ...(action === "confirm" ? {cost: v.cost} : {})});
+  const path = "streams/" + v.order + "/" + action, body = {agreed: true, ...(action === "confirm" ? {cost: v.cost} : {})};
+  const said = ["stop", "fetch"].includes(action) ? await api(path, body) : await change(path, body, {name: words.yes, about: v.order,
+    happened: () => endedAs(api("streams").then(all => all.orders.find(o => o.order === v.order)), action), again: () => Promise.all([loadStreamList(), loadState()])});
   await Promise.all([loadStreamList(), loadState()]);
   toast(said.already ? "之前已经完成，没有重复操作。" : {stop: "已要求停止。", fetch: "正在接着读取。"}[action] || "已完成。");
 }

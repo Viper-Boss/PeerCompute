@@ -31,7 +31,7 @@ from .protocol import NOT_PROOF, Offer, PricedOffer, digest, fee_on
 from .rebuild import Rebuild
 from .relay import Relay
 from .tape import Tape
-from .webui import BLOCKED, Problem, Yes, explain, label, new_app
+from .webui import BLOCKED, MAYBE_PAID, UNDER_WAY, Problem, Yes, explain, label, new_app
 
 log = logging.getLogger("peercompute.hall")
 MAX_DRAFTS, MAX_ORDERS = 20, 100
@@ -120,6 +120,7 @@ class PayWanted(Body):
     temperature_milli: int = Field(0, ge=0, le=2000)
     seed: int = Field(0, ge=0, lt=2**32)
     agreed: Yes
+    order: OrderId | None = None  # as the page showed it: finds the payment even if this program was started anew since
     new_seller: str | None = Field(None, max_length=42)  # to replace an order, the page repeats whom the user agreed to
 
 
@@ -387,7 +388,7 @@ class Hall:
         with self._lock:
             draft = self._drafts.get(draft_id)
         if draft is None:
-            raise Problem("no_draft", "这份报价已不在了，请重新获取报价。没有付款。", 404)
+            raise Problem("no_draft", "这份报价已不在了。如果点过付款，请先在“我的订单”里核对；没有的话，请重新获取报价。", 404)
         return draft
 
     def draft(self, draft_id: str) -> dict:
@@ -443,6 +444,8 @@ class Hall:
 
     def pay(self, draft_id: str, wanted: PayWanted) -> dict:
         """The one place that locks money. A second click, and any later one, finds the draft taken."""
+        if wanted.order and draft_id not in self._drafts and stored_purchase(self.home, wanted.order) is not None:
+            return {"order": wanted.order, "already": True}
         draft = self._draft(draft_id)
         quote, terms = draft.offer.quote, draft.offer.terms
         with draft.lock:
@@ -594,17 +597,22 @@ class Hall:
         }
         try:
             order, now = service.order(order_id), service.chain.block_time()
+            open_quote = now <= quote.expiresAt
+            under_way = (order.state in ("Funded", "Delivered") or order.state == "None" and open_quote) and service.chain.under_way(
+                order_id, order.state)
         except (ChainError, *UNREACHABLE):
             return view | {"state": "unknown", "actions": [], "trouble": "连不上测试链，暂时不知道订单状态。"}
         actions = [command.split()[1] for command, _ in advise(order, now, True, order.buyer == self.address).now]
         if order.state == "None":
-            open_quote = now <= quote.expiresAt
             view["trouble"] = view["trouble"] or (
-                "测试链上还没有看到付款。报价到期前仍可能入账，请勿重复购买。" if open_quote
+                MAYBE_PAID if open_quote
                 else "没有付款，报价已过期。这一单不会再扣款。")
             actions = []
+            view["under_way"] = open_quote
         if job and job.phase in ("paying", "working"):
             actions = [a for a in actions if a != "fetch"]
+        elif under_way:
+            view["under_way"], view["trouble"], actions = True, UNDER_WAY, [a for a in actions if a == "fetch"]
         return view | {
             "state": order.state, "actions": actions, "deliver_in": max(0, order.deliver_by - now) if order.deliver_by else None,
             "review_in": max(0, order.review_by - now) if order.review_by else None,
@@ -690,7 +698,8 @@ def hall_app(hall: Hall) -> FastAPI:
     @app.get("/api/owed")
     def owed():
         """Payments to this buyer that failed and are kept in a contract."""
-        return {"owed": settlement.waiting(hall.chain, hall.address)}
+        sending = hall.chain.sending()  # first: what ends meanwhile must not look as if it never happened
+        return {"owed": settlement.waiting(hall.chain, hall.address), **({"sending": True} if sending else {})}
 
     @app.post("/api/owed/collect")
     def collect(_wanted: Body):

@@ -5,6 +5,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
 from functools import cached_property
 from importlib.resources import files
@@ -13,7 +14,7 @@ from urllib.parse import urlsplit
 
 from eth_utils import keccak
 from web3 import HTTPProvider, Web3
-from web3.exceptions import BadFunctionCallOutput, ContractLogicError, Web3Exception
+from web3.exceptions import BadFunctionCallOutput, ContractLogicError, TransactionNotFound, Web3Exception, Web3RPCError
 
 from . import usdc
 from .protocol import CHAIN_ID, FEE_BPS, PRICED_UNITS, STATES, UNIT, Offer, Quote, SignedProgress
@@ -25,6 +26,10 @@ class ChainError(RuntimeError):
 
 class NotSigned(ChainError):
     """The account would not sign. This attempt certainly sent nothing."""
+
+
+class Unsure(ChainError):
+    """A transaction was handed over, and nobody can say yet what became of it. It must not be sent again before that is known."""
 
 
 class Undecided(Exception):
@@ -309,19 +314,22 @@ class Chain:
         except (ContractLogicError, BadFunctionCallOutput):
             return False
 
-    def owed(self, account: str | None = None) -> int:
+    def owed(self, account: str | None = None, block="latest") -> int:
         """What this contract keeps for an account, by default for all of them, because a payment to it failed."""
         if not self.keeps_payments:
             return 0
         there = self.escrow.functions
-        return (there.owed(account) if account else there.totalOwed()).call()
+        return (there.owed(account) if account else there.totalOwed()).call(block_identifier=block)
 
     def collecting(self, account: str):
         """The call that has it sent to its owner. Anybody may send it."""
         return self.escrow.functions["withdraw"](account)
 
     def collect(self, account: str | None = None) -> str:
-        return self._send(self.collecting(account or self.account.address))
+        account = account or self.account.address
+        if not self.owed(account, "pending") and self.owed(account):
+            raise Unsure("a transaction that collects this is under way")
+        return self._send(self.collecting(account))
 
     def settlement_contracts(self) -> list["Chain"]:
         """Every contract of this deployment that can hold the money of an order."""
@@ -343,23 +351,62 @@ class Chain:
     def _send(self, call, spare_gas: int = 0) -> str:
         if self.account is None:
             raise ChainError("no account configured")
-        mined = None
-        try:
-            while mined is None:
-                try:
-                    with self._send_lock:
-                        self.require_same_chain()
-                        tx = self.unsigned(call, spare_gas)
-                        sent = self.w3.eth.send_raw_transaction(self.account.sign_transaction(tx).raw_transaction)
-                        mined = self.w3.eth.wait_for_transaction_receipt(sent, timeout=30)
-                except Undecided as question:  # nobody else waits meanwhile, and it is written anew afterwards
-                    question.wait()
-        except (Web3Exception, ValueError, OSError) as error:
-            raise ChainError(explain(error)) from error
+        mined = raw = None
+        while mined is None:
+            try:
+                with self._send_lock:
+                    self.require_same_chain()
+                    raw = self.account.sign_transaction(self.unsigned(call, spare_gas)).raw_transaction
+                    mined = self.w3.eth.wait_for_transaction_receipt(self.w3.eth.send_raw_transaction(raw), timeout=30)
+            except Undecided as question:  # nobody else waits meanwhile, and it is written anew afterwards
+                question.wait()
+            except (Web3Exception, ValueError, OSError) as error:
+                if raw is None:
+                    raise ChainError(explain(error)) from error
+                mined = self._became(raw, error)
         self._saw(mined)
         if mined["status"] != 1:
             raise ChainError("transaction reverted")
-        return "0x" + bytes(sent).hex()
+        return "0x" + bytes(mined["transactionHash"]).hex()
+
+    def _became(self, raw: bytes, error: Exception) -> dict:
+        """The receipt of a transaction whose answer got lost: its number says what became of it.
+
+        A refusal of the node may only be about a repetition, because web3 sends once more if it hears nothing."""
+        sent, eth = self.w3.keccak(raw), self.w3.eth
+        try:
+            with suppress(TransactionNotFound):
+                return eth.get_transaction_receipt(sent)
+            if isinstance(error, Web3RPCError):
+                try:
+                    eth.get_transaction(sent)
+                except TransactionNotFound:
+                    raise ChainError(explain(error)) from error  # the node knows nothing of it
+        except UNREACHABLE:
+            pass
+        raise Unsure(f"no answer about a transaction that was sent ({explain(error)})") from error
+
+    def _state(self, order_id: str, block: str) -> int:
+        return tuple(self.escrow.functions.getOrder(order_id).call(block_identifier=block))[6]
+
+    def under_way(self, order_id: str, seen: str | None = None) -> bool:
+        """Whether something was sent that changes this order and stands in no block yet. The chain says so, after a restart, too.
+
+        `seen` is the state that is about to be shown: a block that came since then must not make it look final."""
+        coming = self._state(order_id, "pending")
+        return coming != (self._state(order_id, "latest") if seen is None else STATES.index(seen))
+
+    def require_quiet(self, order_id: str) -> None:
+        try:
+            busy = self.under_way(order_id)
+        except UNREACHABLE as error:
+            raise ChainError(explain(error)) from error
+        if busy:
+            raise Unsure("a transaction about this order is under way")
+
+    def _end(self, order_id: str, call) -> str:
+        self.require_quiet(order_id)
+        return self._send(call)
 
     def approve(self, amount: int) -> str:
         return self._send(self.token.functions.approve(self.deployment.escrow, amount))
@@ -422,7 +469,7 @@ class Chain:
     def close(self, action: str, order_id: str) -> str:
         if action not in ("confirm", "reject", "claim", "refund"):
             raise ValueError(action)
-        return self._send(self.escrow.functions[action](order_id))
+        return self._end(order_id, self.escrow.functions[action](order_id))
 
 
 class MarketChain(Chain):
@@ -458,15 +505,20 @@ class MarketChain(Chain):
                  for entry in event.get_logs(argument_filters=filters or None, from_block=0, to_block=last)]
         return sorted(found, key=lambda entry: (entry["blockNumber"], entry["logIndex"]))
 
-    def revision(self, service_id: bytes) -> int:
+    def revision(self, service_id: bytes, block="latest") -> int:
         """The last one this account used for a service."""
-        return self.board.functions.revisionOf(self.account.address, service_id).call()
+        return self.board.functions.revisionOf(self.account.address, service_id).call(block_identifier=block)
+
+    def _change(self, service_id: bytes, call) -> str:
+        if self.revision(service_id, "pending") != self.revision(service_id):
+            raise Unsure("a transaction about this listing is under way")
+        return self._send(call)
 
     def publish(self, service_id: bytes, revision: int, expires_at: int, data: bytes) -> str:
-        return self._send(self.board.functions.publish(service_id, revision, expires_at, data))
+        return self._change(service_id, self.board.functions.publish(service_id, revision, expires_at, data))
 
     def withdraw(self, service_id: bytes, revision: int) -> str:
-        return self._send(self.board.functions.withdraw(service_id, revision))
+        return self._change(service_id, self.board.functions.withdraw(service_id, revision))
 
 
 @dataclass(frozen=True)
@@ -560,7 +612,7 @@ class MeteredChain(Chain):
         return self._send(self.escrow.functions.deliver(order_id, output_digest, input_units, output_units))
 
     def dispute(self, order_id: str, input_units: int, output_units: int) -> str:
-        return self._send(self.escrow.functions.dispute(order_id, input_units, output_units))
+        return self._end(order_id, self.escrow.functions.dispute(order_id, input_units, output_units))
 
 
 class MeteredMarketChain(MeteredChain):

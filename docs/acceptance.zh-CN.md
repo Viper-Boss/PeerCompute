@@ -30,7 +30,17 @@ uv run python scripts/acceptance.py
 uv run python scripts/acceptance.py --out acceptance-report --pictures
 ```
 
-截图另需全局安装 Playwright 和它的 Chromium，不截图则不需要。截图前会涂掉所有地址、订单号和摘要，发现密钥、问题或回答就报错，不保存那张图。
+截图另需全局安装 Playwright 和它的 Chromium，不截图则不需要：
+
+```bash
+npm install -g playwright
+```
+
+```bash
+playwright install chromium
+```
+
+截图前会涂掉所有地址、订单号和摘要，发现密钥、问题或回答就报错，不保存那张图。
 
 ## 2. 谁在参与
 

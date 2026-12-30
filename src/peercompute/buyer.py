@@ -372,6 +372,7 @@ class BuyerService:
             # Should this fail or its answer get lost, the contract still accepts one payment per quote.
             if self.chain.block_time() > purchase.offer.quote.expiresAt:
                 raise ChainError("InvalidQuote: the quote has expired; nothing was authorised or paid")
+            self.chain.require_quiet(purchase.order_id)  # an earlier attempt may have sent it already
             try:
                 self._prepare(purchase, before_payment, reserve)
             except BaseException as error:  # also if the user stops it: nothing was paid, so nobody should wait for this slot
