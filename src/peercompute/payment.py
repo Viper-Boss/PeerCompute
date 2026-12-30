@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import desk
 from .advice import passed
-from .chain import UNREACHABLE, Chain, ChainError, NodeSaid, Refused, StagedChain, Unsure, WalletBusy
+from .chain import UNREACHABLE, Chain, ChainError, Conflict, NodeSaid, Refused, StagedChain, Unsure, WalletBusy
 from .local import LockedError, file_lock, hold_lock, read_private, write_private
 
 NOTES, KEEP = "allowances", 8  # for each contract, the newest first
@@ -228,6 +228,8 @@ def after(look: Look, contract: Chain, order_id: str, order, now: int, *, charge
     """An order that is on the chain. charged: what it has cost, if it is over. read: whether its whole answer is here."""
     over, late = order.state in OVER, order.state == "Funded" and passed(order.deliver_by, now)
     kept = _kept(contract, order_id, order.buyer) if over else 0
+    if code in {kind.code for kind in Conflict.__subclasses__()}:  # it stands there after all, in a block that replaced the other
+        code = None
     return _said(
         "confirmed", order_id, order.amount, look.allowance(contract), charged + kept if over else order.amount,
         final=over and not kept, code=code,
