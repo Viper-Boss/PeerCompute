@@ -61,6 +61,70 @@ BUYERS = {"buyer": "honest", "ben": "fewer:9,unconfirmed,other-text,unconfirmed"
 JUDGES = [f'python "{(HERE / name).as_posix()}" {{out}} --json' for name in ("recount.py", "usage_ledger.py")]
 WORDS = {"appeal": "made-up: everything arrived, and the last characters were read", "correction": "made-up: I miscounted"}
 
+STARTUP_STAGES = frozenset({
+    "start_chain",
+    "copy_deployment",
+    "party_address",
+    "fund_parties",
+    "start_sellers",
+    "write_questions",
+    "wait_sellers_ready",
+    "publish_listings",
+    "start_buyer_api",
+    "start_buyer_hall",
+    "start_seller_console",
+    "unknown",
+})
+
+ERROR_KINDS = frozenset({
+    "file_not_found",
+    "permission_error",
+    "timeout_error",
+    "connection_error",
+    "os_error",
+    "json_error",
+    "http_error",
+    "value_error",
+    "type_error",
+    "key_error",
+    "index_error",
+    "attribute_error",
+    "runtime_error",
+    "unknown",
+})
+
+_ERROR_RULES = (
+    (FileNotFoundError, "file_not_found"),
+    (PermissionError, "permission_error"),
+    (TimeoutError, "timeout_error"),
+    (ConnectionError, "connection_error"),
+    (OSError, "os_error"),
+    (json.JSONDecodeError, "json_error"),
+    (httpx.HTTPError, "http_error"),
+    (ValueError, "value_error"),
+    (TypeError, "type_error"),
+    (KeyError, "key_error"),
+    (IndexError, "index_error"),
+    (AttributeError, "attribute_error"),
+    (RuntimeError, "runtime_error"),
+)
+
+
+def classify_error(error: BaseException) -> str:
+    """Map an unexpected exception to a fixed coarse category via isinstance only."""
+    for exc_type, kind in _ERROR_RULES:
+        if isinstance(error, exc_type):
+            return kind if kind in ERROR_KINDS else "unknown"
+    return "unknown"
+
+
+class _StageUnexpected(Exception):
+    """Carries only allowlisted stage, coarse kind, and optional two_nodes line across Run.together()."""
+
+    def __init__(self, stage: str, kind: str, line: int | None):
+        super().__init__("unexpected error")
+        self.stage, self.kind, self.line = stage, kind, line
+
 
 def price(answer: int) -> int:
     return (INPUT * len(QUESTION) + OUTPUT * answer) // 1000
@@ -80,32 +144,86 @@ class UsageRun(StreamingRun):
     readers = ("buyer", "carol")
     buyers = tuple(BUYERS)
 
+    @staticmethod
+    def _in_stage(stage: str, action):
+        fixed = stage if stage in STARTUP_STAGES else "unknown"
+        try:
+            return action()
+        except (Failed, KeyboardInterrupt, _StageUnexpected):
+            raise
+        except Exception as error:
+            orig_line = describe(error).get("line")
+            raise _StageUnexpected(fixed, classify_error(error), orig_line) from None
+
+    @staticmethod
+    def _unexpected_stage_error(error: _StageUnexpected) -> Failed:
+        base = describe(error)
+        line = error.line if error.line is not None else base.get("line")
+        stage = error.stage if error.stage in STARTUP_STAGES else "unknown"
+        kind = error.kind if error.kind in ERROR_KINDS else "unknown"
+        return Failed("unexpected error", stage, line=line, stage=stage, kind=kind)
+
     def set_up(self) -> None:
+        try:
+            self._set_up_stages()
+        except _StageUnexpected as error:
+            raise self._unexpected_stage_error(error) from None
+
+    def _set_up_stages(self) -> None:
         self.open_ports, self.pages, self.judges = [], [], []
         self.starting, self.log_of = threading.Lock(), {}
         operator = self.nodes["operator"]
-        chain = self.start("operator", "dev", "chain", "--port", self.chain_port)
-        self.wait_for(chain, (operator / "deployment.json").exists, "test chain")
-        deployment = Deployment.load(operator / "deployment.json")
-        self.plain = Chain(self.env["PEERCOMPUTE_RPC"], deployment)
-        self.market = self.plain.market()
-        for name in (*SELLERS, *BUYERS):
-            shutil.copy(operator / "deployment.json", self.nodes[name])
-        self.parties = dict(zip((*SELLERS, *BUYERS), self.together(*(
-            lambda name=name: self.cli(name, "buyer" if name in BUYERS else "provider", "address").stdout.strip()
-            for name in (*SELLERS, *BUYERS))), strict=True))
-        for name, address in self.parties.items():
-            devchain.faucet(self.env["PEERCOMPUTE_RPC"], deployment, address, START if name in BUYERS else 0)
+
+        def start_chain():
+            chain = self.start("operator", "dev", "chain", "--port", self.chain_port)
+            self.wait_for(chain, (operator / "deployment.json").exists, "test chain")
+            deployment = Deployment.load(operator / "deployment.json")
+            self.plain = Chain(self.env["PEERCOMPUTE_RPC"], deployment)
+            self.market = self.plain.market()
+            return deployment
+
+        deployment = self._in_stage("start_chain", start_chain)
+
+        def copy_deployment() -> None:
+            for name in (*SELLERS, *BUYERS):
+                shutil.copy(operator / "deployment.json", self.nodes[name])
+
+        self._in_stage("copy_deployment", copy_deployment)
+        addresses = self.together(*(
+            lambda name=name: self._in_stage(
+                "party_address",
+                lambda n=name: self.cli(n, "buyer" if n in BUYERS else "provider", "address").stdout.strip(),
+            )
+            for name in (*SELLERS, *BUYERS)))
+        self.parties = dict(zip((*SELLERS, *BUYERS), addresses, strict=True))
+
+        def fund_parties() -> None:
+            for name, address in self.parties.items():
+                devchain.faucet(self.env["PEERCOMPUTE_RPC"], deployment, address, START if name in BUYERS else 0)
+
+        self._in_stage("fund_parties", fund_parties)
         self.accounts = {**self.parties, "maintenance": deployment.maintenance, "contracts": None}
         self.contracts = [c.deployment.escrow for c in self.plain.by_use()]
-        self.ports, self.programs = {n: (free_port(), free_port()) for n in SELLERS}, {}
-        for name in SELLERS:
-            self.start_seller(name)
-        for name in BUYERS:
-            (self.nodes[name] / "question.txt").write_text(QUESTION, encoding="utf-8")
-        for name in SELLERS:
-            self.wait_ready(name)
-        self.together(*(lambda n=n: self.publish(n) for n in ("alice", "carol")))
+
+        def start_sellers() -> None:
+            self.ports, self.programs = {n: (free_port(), free_port()) for n in SELLERS}, {}
+            for name in SELLERS:
+                self.start_seller(name)
+
+        self._in_stage("start_sellers", start_sellers)
+
+        def write_questions() -> None:
+            for name in BUYERS:
+                (self.nodes[name] / "question.txt").write_text(QUESTION, encoding="utf-8")
+
+        self._in_stage("write_questions", write_questions)
+
+        def wait_sellers_ready() -> None:
+            for name in SELLERS:
+                self.wait_ready(name)
+
+        self._in_stage("wait_sellers_ready", wait_sellers_ready)
+        self.together(*(lambda n=n: self._in_stage("publish_listings", lambda node=n: self.publish(node)) for n in ("alice", "carol")))
         self.api, self.hall, self.console = {}, {}, {}
 
         def page(shown: dict, node: str, *command) -> None:
@@ -114,9 +232,9 @@ class UsageRun(StreamingRun):
         def local_address(node: str) -> None:
             self.api[node] = self.start_buyer(node)
 
-        self.together(*(lambda n=n: local_address(n) for n in BUYERS),
-                      *(lambda n=n: page(self.hall, n, "market", "hall", "--no-wallet") for n in BUYERS),
-                      *(lambda n=n: page(self.console, n, "provider", "console", "--admin-port", self.ports[n][1]) for n in ("alice", "carol")))
+        self.together(*(lambda n=n: self._in_stage("start_buyer_api", lambda node=n: local_address(node)) for n in BUYERS),
+                      *(lambda n=n: self._in_stage("start_buyer_hall", lambda node=n: page(self.hall, node, "market", "hall", "--no-wallet")) for n in BUYERS),
+                      *(lambda n=n: self._in_stage("start_seller_console", lambda node=n: page(self.console, node, "provider", "console", "--admin-port", self.ports[node][1])) for n in ("alice", "carol")))
 
     # -- programs -----------------------------------------------------------------------------------
     def start(self, node: str, *parts, prefix=None):
