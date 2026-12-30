@@ -254,6 +254,102 @@ function showPrice(o) {
     await refresh(true); toast(open ? "价格已保存，挂牌是否更新待核实。请稍后看“我的挂牌”是否与设置一致，再决定是否重新挂牌。" : bad.length ? "价格已保存，但挂牌没有更新。买家暂时无法下单，请在下方重新挂牌。" : "价格已生效，更新了 " + said.listings.length + " 个挂牌。", open || bad.length > 0);
   });
 }
+const IDLE_HOUR_SPAN = /^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$/;
+const IDLE_HOURS_MAX = 10;
+const IDLE_DAY_MINUTES = 1440;
+
+function formatIdleClock(minute) {
+  if (minute === IDLE_DAY_MINUTES) return "24:00";
+  return String(Math.floor(minute / 60)).padStart(2, "0") + ":" + String(minute % 60).padStart(2, "0");
+}
+function formatIdleDuration(totalMinutes) {
+  return Math.floor(totalMinutes / 60) + " 小时 " + (totalMinutes % 60) + " 分钟";
+}
+function parseIdleHours(text) {
+  const raw = String(text ?? "").trim();
+  if (raw === "") {
+    return {ok: true, spans: [], segments: [[0, IDLE_DAY_MINUTES]], totalMinutes: IDLE_DAY_MINUTES,
+      allDay: true, emptyDefault: true, sameStartEnd: false, merged: false};
+  }
+  const parts = raw.split(/[,，]/).map(t => t.trim());
+  if (parts.some(t => !t)) {
+    return {ok: false, error: "时段格式无效：存在空项或多余逗号。留空表示全天；多项请用逗号分隔，例如 22:00-08:00, 12:00-14:00。无效输入不会按全天处理。"};
+  }
+  if (parts.length > IDLE_HOURS_MAX) {
+    return {ok: false, error: "时段数量超限：最多填写 " + IDLE_HOURS_MAX + " 段（当前 " + parts.length + " 段），请删减后再保存。"};
+  }
+  const intervals = [];
+  let sameStartEnd = false;
+  for (let idx = 0; idx < parts.length; idx++) {
+    const match = IDLE_HOUR_SPAN.exec(parts[idx]);
+    if (!match) {
+      return {ok: false, error: "第 " + (idx + 1) + " 项时段格式无效：须为 HH:MM-HH:MM（00:00 至 23:59，两位数字与半角 -），不支持 24:00，也不会按全天处理。"};
+    }
+    const start = Number(match[1]) * 60 + Number(match[2]);
+    const end = Number(match[3]) * 60 + Number(match[4]);
+    if (start < end) {
+      intervals.push([start, end]);
+    } else if (start > end) {
+      intervals.push([start, IDLE_DAY_MINUTES]);
+      if (end > 0) intervals.push([0, end]);
+    } else {
+      sameStartEnd = true;
+      intervals.push([0, IDLE_DAY_MINUTES]);
+    }
+  }
+  intervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const combined = [];
+  for (const [start, end] of intervals) {
+    const prev = combined[combined.length - 1];
+    if (prev && start <= prev[1]) prev[1] = Math.max(prev[1], end);
+    else combined.push([start, end]);
+  }
+  const totalMinutes = combined.reduce((sum, [start, end]) => sum + (end - start), 0);
+  return {
+    ok: true,
+    spans: parts,
+    segments: combined,
+    totalMinutes,
+    allDay: totalMinutes === IDLE_DAY_MINUTES,
+    emptyDefault: false,
+    sameStartEnd,
+    merged: intervals.length > combined.length,
+  };
+}
+function renderIdleHoursPreview(box, text, savedHours, saveBtn, input) {
+  const parsed = parseIdleHours(text);
+  const saved = Array.isArray(savedHours) ? savedHours : [];
+  input.setAttribute("aria-invalid", String(!parsed.ok));
+  saveBtn.disabled = !parsed.ok;
+  box.replaceChildren();
+  if (!parsed.ok) {
+    box.className = "note red stack";
+    const top = el("div", "row", null, box);
+    top.append(pill("草稿输入无效（无法保存）", "red"), el("span", "small", "已禁止保存，不会按全天处理。"));
+    el("p", "small", parsed.error, box);
+    el("p", "small dim", "时段按卖家机器本地钟表时间判定（不按当前浏览器时区推算，不提供实时倒计时）。", box);
+    return;
+  }
+  const isSaved = parsed.spans.length === saved.length && parsed.spans.every((x, idx) => x === saved[idx]);
+  box.className = isSaved ? "note stack" : "note amber stack";
+  const top = el("div", "row", null, box);
+  top.append(
+    pill(isSaved ? "已保存规则预览" : "草稿预览（未保存）", isSaved ? "" : "amber"),
+    el("span", "small num", "每日合计 " + formatIdleDuration(parsed.totalMinutes) + (parsed.allDay ? "（全天）" : "")),
+  );
+  const segRow = el("div", "row", null, box);
+  el("span", "small dim", "当日允许时段：", segRow);
+  for (const [start, end] of parsed.segments) {
+    segRow.append(pill(formatIdleClock(start) + "–" + formatIdleClock(end), "num"));
+  }
+  const details = [];
+  if (parsed.emptyDefault) details.push("留空表示全天 00:00–24:00 允许。");
+  if (parsed.sameStartEnd) details.push("起止时刻相同按现有规则覆盖全天 24 小时。");
+  if (parsed.merged) details.push("已自动合并相邻、重叠或跨夜拆分后的重复时段。");
+  if (!isSaved) details.push("此为草稿预览，点击“保存闲时策略”后才会生效。");
+  if (details.length) el("p", "small", details.join(" "), box);
+  el("p", "small dim", "按卖家机器本地钟表时间计算（不假定与当前浏览器同一时区，不做客户端时间倒计时）。处于允许时段内不会单独自动接单，仍需开启并授权闲时出售，且同时满足空闲、无其他任务及显存/功耗/温度/信号新鲜等安全条件。", box);
+}
 function showIdle(o, s) {
   const root = $("idle"), i = o.idle;
   root.replaceChildren();
@@ -269,15 +365,30 @@ function showIdle(o, s) {
   const wait = field(grid, "空闲多久后开始（秒）", i.min_idle_seconds), settle = field(grid, "条件稳定多久（秒）", i.settle_seconds);
   const vram = field(grid, "至少可用显存（GB）", i.min_vram_gb), power = field(grid, "功耗上限（W）", i.max_power_w), heat = field(grid, "温度上限（℃）", i.max_temperature_c);
   const hours = field(box, "允许的时段（用逗号分隔，留空为全天）", i.hours.join(", "), "22:00-08:00");
+  hours.id = "idle-hours";
+  hours.setAttribute("aria-describedby", "idle-hours-preview");
+  const preview = el("div", "note stack", null, box);
+  preview.id = "idle-hours-preview";
+  preview.setAttribute("aria-live", "polite");
   const row = el("div", "row", null, box);
-  button(row, "保存闲时策略", "do", async () => {
+  const saveBtn = button(row, "保存闲时策略", "do", async () => {
+    const checkedHours = parseIdleHours(hours.value);
+    if (!checkedHours.ok) {
+      renderIdleHoursPreview(preview, hours.value, i.hours, saveBtn, hours);
+      hours.focus();
+      throw new Error(checkedHours.error);
+    }
     const body = {version, enabled: on.checked, min_idle_seconds: whole(wait, "空闲时间"), settle_seconds: whole(settle, "稳定时间"),
       min_vram_gb: decimal(vram, "显存"), max_power_w: decimal(power, "功耗"), max_temperature_c: decimal(heat, "温度"),
-      hours: hours.value.split(/[,，]/).map(t => t.trim()).filter(Boolean)};
+      hours: checkedHours.spans};
     if (!await ask({title: "修改闲时策略", lines: [["闲时出售", on.checked ? "开启" : "关闭"], ["时段", body.hours.join("，") || "全天"]], yes: "保存", agree: "我要保存这些设置。",
       warn: on.checked ? "保存后先停止接单，需要再点一次授权才会开始。" : i.enabled ? "关闭后保持暂停，需要你手动恢复接单。" : null})) return;
     await send("idle", body); await refresh(true); toast("闲时策略已保存。");
   });
+  saveBtn.id = "idle-save";
+  const syncPreview = () => renderIdleHoursPreview(preview, hours.value, i.hours, saveBtn, hours);
+  hours.addEventListener("input", syncPreview);
+  syncPreview();
   if (i.enabled && !i.allowed) button(row, "授权闲时出售", "plain", async () => {
     if (!await ask({title: "授权闲时出售", lines: [["时段", i.hours.join("，") || "全天"], ["当前售价", usd(s.price.price)]], yes: "授权", agree: "条件满足时，程序可以自动接单、挂牌和下架。",
       warn: "挂牌和下架的时间会公开在测试链上。改动价格或策略后需要重新授权。"})) return;
