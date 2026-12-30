@@ -234,7 +234,7 @@ def main() -> int:
             shared = page("dora", "provider", "console", "--admin-port", ports["dora"][1]) if options.one_card else None
             print(f"\n买家交易大厅： {first['hall']}\n" + (f"同一钱包的第二个大厅：{second['hall']}\n" if second else "") + f"卖家控制台：   {console}\n" + (f"共用显卡的卖家：{shared}\n" if shared else "") + "\n在浏览器打开以上完整地址。按 Ctrl+C 结束，所有测试数据会一并删除。"
                   "\n仅限本机模拟链和测试币，回答也是模拟的。", flush=True)
-            told = first | {"console": console, "chain": env["PEERCOMPUTE_RPC"], "card": shared, "second": second}
+            told = first | {"console": console, "chain": env["PEERCOMPUTE_RPC"], "card": shared, "second": second, "apart": options.apart}
             if options.json:
                 options.json.write_text(json.dumps(told), encoding="utf-8")
             while True:
