@@ -23,7 +23,7 @@ from peercompute import devchain
 from peercompute import market as trading
 from peercompute.api import Requests, Wish
 from peercompute.chain import Chain, ChainError
-from peercompute.local import load_or_create_key
+from peercompute.local import load_or_create_key, read_private
 from peercompute.metered import MeteredBuyer, StagedBuyer
 from peercompute.protocol import Progress, SignedProgress, SignedQuoteRequest, SignedStream, StreamRead, fee_on, salted_digest, sign
 
@@ -67,7 +67,7 @@ def shop(rpc, tmp_path):
 
         w.ask = ask
         w.begin = lambda **changes: begin("buyer.mjs", "buy", w.options | w.wish | changes)
-        w.record = lambda: json.loads((tmp_path / "order.json").read_text(encoding="utf-8"))
+        w.record = lambda: json.loads(read_private(tmp_path / "order.json"))
         w.act = lambda action, code=0, **changes: ask("act", code, action=action, **changes)
         w.chain = Chain(rpc, w.deployment)
         return w
@@ -342,7 +342,7 @@ def stall(rpc, tmp_path):
             w.chain.w3.provider.make_request("evm_mine", [])
 
         w.start, w.crash, w.buyer, w.buy, w.books, w.advance = start, crash, buyer, buy, books, advance
-        w.sold = lambda order: json.loads((tmp_path / "sold" / f"{order}.json").read_text(encoding="utf-8"))
+        w.sold = lambda order: json.loads(read_private(tmp_path / "sold" / f"{order}.json"))
         start()
         return w
 

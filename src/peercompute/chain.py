@@ -140,6 +140,12 @@ def _error_names() -> dict[str, str]:
 _ERRORS = _error_names()
 
 
+# Added to the estimate, which is right only for the chain as it was at that moment. What is not used is not paid.
+# Writing into an empty balance costs 17,100 more, and others may empty it before the transaction is mined: the one of the
+# contract when an order is paid, those of buyer, seller and maintenance when it ends.
+# Storing the time of a configuration is cheaper within the second of the version before, but it may be mined in the next.
+SPARE_GAS = {"fund": 20_000, "fundBound": 20_000, "withdraw": 20_000, "configure": 10_000,
+             **dict.fromkeys(("confirm", "reject", "claim", "refund", "dispute"), 60_000)}
 ENDED = ("Settled", "Rejected", "Refunded")  # nothing is locked any more
 UNREACHABLE = (Web3Exception, OSError)  # their messages may quote the RPC url, which can contain an access key
 
@@ -335,7 +341,7 @@ class Chain:
         """Every contract of this deployment that can hold the money of an order."""
         return [*self.contracts(), *self.by_use()]
 
-    def unsigned(self, call, spare_gas: int = 0) -> dict:
+    def unsigned(self, call) -> dict:
         """The whole transaction, with everything that a signature will cover."""
         if self.account is None:
             raise ChainError("no account configured")
@@ -346,9 +352,9 @@ class Chain:
                 "chainId": CHAIN_ID,
             }
         )
-        return {"type": 2, **tx, "gas": tx["gas"] + spare_gas}
+        return {"type": 2, **tx, "gas": tx["gas"] + SPARE_GAS.get(call.fn_name, 0)}
 
-    def _send(self, call, spare_gas: int = 0) -> str:
+    def _send(self, call) -> str:
         if self.account is None:
             raise ChainError("no account configured")
         mined = raw = None
@@ -356,7 +362,7 @@ class Chain:
             try:
                 with self._send_lock:
                     self.require_same_chain()
-                    raw = self.account.sign_transaction(self.unsigned(call, spare_gas)).raw_transaction
+                    raw = self.account.sign_transaction(self.unsigned(call)).raw_transaction
                     mined = self.w3.eth.wait_for_transaction_receipt(self.w3.eth.send_raw_transaction(raw), timeout=30)
             except Undecided as question:  # nobody else waits meanwhile, and it is written anew afterwards
                 question.wait()
@@ -556,9 +562,7 @@ class NodeMarketChain(MarketChain):
         return Node(seller, version, since, "0x" + bytes(pool).hex()) if version else None
 
     def configure(self, name: str, pool: str, version: int, data: bytes) -> str:
-        # Storing the time is cheaper if it did not change. An estimate within the second of the previous version
-        # assumes that, but the transaction may be mined in the next one.
-        return self._send(self.nodes.functions.configure(keccak(text=name), keccak(text=pool), version, data), 10_000)
+        return self._send(self.nodes.functions.configure(keccak(text=name), keccak(text=pool), version, data))
 
     def funding(self, offer: Offer):
         if offer.binding is None:
