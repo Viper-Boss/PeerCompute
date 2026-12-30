@@ -324,35 +324,6 @@ async function loadOrders(force) {
   if (!$("orders").hidden) orderTimer = setTimeout(() => loadOrders().catch(e => toast(e.message, true)),
     said.orders.some(o => PHASES[o.phase]) ? 1500 : 6000);
 }
-async function showCase(o, root) {
-  const c = await api("orders/" + o.order + "/dispute");
-  openCases.add(o.order);
-  root.className = "why stack";
-  root.replaceChildren();
-  const top = el("div", "row spread", null, root), has = kind => c.entries.some(e => e.entry === kind);
-  el("h3", "", "争议演练", top);
-  top.append(pill(...STATUS[c.status]));
-  const original = {paid: "买家锁款", delivered: "卖家交付", rejected: "买家拒收"};
-  table(root, [{name: "登记"}, {name: "谁"}, {name: "链上位置"}], [
-    ...c.original_events.map(e => [original[e.event], "原订单", "区块 " + e.block + " · " + e.index]),
-    ...c.entries.map(e => [ENTRIES[e.entry] + (e.position ? "：" + {"against the rejection": "支持申诉", "for the rejection": "支持拒收", unclear: "无法判断", "taken back": "撤回"}[e.position] : ""),
-      {buyer: "你", seller: "卖家", "trusted reviewer": "你信任的复核方", "unknown reviewer": "其他复核方，不采信"}[e.by], "区块 " + e.event.block + " · " + e.event.index])]);
-  if (c.use) pairs(root, [["卖家上报", c.use.reported[1] + " 字符"], ["你已确认", c.use.confirmed[1] + " 字符"], ["你结算时认可", c.use.counted_by_buyer ? c.use.counted_by_buyer[1] + " 字符" : null]]);
-  if (c.review_by && ["appealed", "answered"].includes(c.status)) el("p", "small dim", "说明和复核的截止时间：" + moment(c.review_by), root);
-  note(root, "登记只公开订单号、类型和摘要，正文留在各自电脑里。这里不判定谁有错，也不改变已经分配的款项。" + (c.use ? "按量订单的拒收一旦更正，就不再影响卖家评分，历史记录仍保留。" : ""));
-  const row = el("div", "row", null, root), enter = async (entry, words) => {
-    const said = await ask({...words, lines: [["订单号", brief(o.order)], ["款项", "不变"]], extra: o.answer === "ready" ? "把收到的结果一起存进本机文件，便于以后交给复核方" : null});
-    if (!said) return;
-    const done = await api("orders/" + o.order + "/dispute", {entry, text: said.text, with_answer: said.extra, agreed: true});
-    toast(done.already ? "之前已经登记过，没有重复登记。" : "已登记。正文只保存在本机。");
-    await showCase(o, root);
-  };
-  if (c.review_by >= c.as_of && !has("answer") && !has("appeal-withdrawal") && !has("rejection-withdrawal"))
-    button(row, "登记我的说明", "plain", () => enter("answer", {title: "回应卖家的申诉", write: "你的说明（只留在本机）", yes: "登记说明", agree: "公开这次登记的摘要。", warn: "每单只能登记一次。不回应也不等于承认。"}));
-  if (!has("rejection-withdrawal"))
-    button(row, "更正：我拒收错了", "danger", () => enter("rejection-withdrawal", {title: "更正拒收", write: "更正原因（只留在本机）", yes: "确认更正", danger: true, agree: "我确认当时的拒收是误操作。",
-      warn: "更正不能撤回，款项也不会重新分配。原来的拒收记录会保留。"}));
-}
 async function act(o, action) {
   const out = o.outcomes[action], missing = action === "confirm" && o.answer !== "ready";
   const words = {
@@ -414,9 +385,9 @@ function showOrders({orders, total}) {
     if (["None", "unpaid", "Refunded", "Rejected", "Settled"].includes(o.state) && !PHASES[o.phase]) button(row, "换个卖家", "plain", () => startSwitch(o));
     else if (o.state === "Funded") note(card, "这一单还没有结束。在它结束之前，只查询原单，不会再次付款，也不会把问题发给别的卖家。");
     if (o.actions.includes("refund")) button(row, "全额退款", "do", () => act(o, "refund"));
-    if (o.state === "Rejected") {
+    if (["Funded", "Delivered", "Settled", "Rejected", "Refunded"].includes(o.state) && !PHASES[o.phase]) {
       const box = el("div", "", null, card), closed = () => { openCases.delete(o.order); box.className = ""; box.replaceChildren(); };
-      button(row, "争议与更正", "plain", () => openCases.has(o.order) ? closed() : showCase(o, box));
+      button(row, "争议中心", "plain", () => openCases.has(o.order) ? closed() : showCase(o, box));
       if (openCases.has(o.order)) showCase(o, box).catch(e => toast(e.message, true));
     }
   }

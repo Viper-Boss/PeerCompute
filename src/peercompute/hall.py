@@ -18,7 +18,7 @@ from typing import Annotated, Literal
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import adaptive, comparison, disputes, failover, negotiation, pace, sampling, selection, wallet
+from . import adaptive, casefile, comparison, disputes, failover, negotiation, pace, sampling, selection, wallet
 from . import review as reviewing
 from . import market as trading
 from .advice import advise
@@ -65,6 +65,14 @@ class DisputeWanted(Body):
     text: str = Field(min_length=1, max_length=disputes.MAX_TEXT)
     with_answer: bool = False  # keep the received answer next to the text, to show both to a reviewer
     agreed: Yes
+
+
+class FilesWanted(Body):
+    files: list[dict] = Field(min_length=1, max_length=casefile.MAX_FILES)
+
+
+class EvidenceWanted(Body):
+    with_answer: bool = False
 
 
 class CheckWanted(Body):
@@ -271,6 +279,17 @@ class Hall:
         if self._by_use(order_id) is None:
             self._record(order_id)
         return disputes.public_view(self.chain, order_id, self.trust)
+
+    def _held(self, order_id: str) -> casefile.Held:
+        stream = self._by_use(order_id)
+        return casefile.of_stream(stream) if stream is not None else casefile.of_purchase(self._record(order_id)[0])
+
+    def case(self, order_id: str) -> dict:
+        """Everything about one order that matters in a disagreement. The seller's console shows the same."""
+        return casefile.view(self.chain, order_id, "buyer", self.address, self._held(order_id), self.home, self.trust)
+
+    def case_evidence(self, order_id: str, wanted: EvidenceWanted) -> dict:
+        return casefile.evidence(self.chain, order_id, self._held(order_id), self.home, wanted.with_answer)
 
     def _by_use(self, order_id: str):
         try:
@@ -639,7 +658,7 @@ class Hall:
 def hall_app(hall: Hall) -> FastAPI:
     app = new_app({"/": "hall.html", "/static/ui.css": "ui.css", "/static/ui.js": "ui.js", "/static/hall.js": "hall.js",
                    "/static/fees.js": "fees.js", "/static/checks.js": "checks.js", "/static/stream.js": "stream.js",
-                   "/static/market.js": "market.js", "/static/wallet.js": "wallet.js"})
+                   "/static/market.js": "market.js", "/static/wallet.js": "wallet.js", "/static/case.js": "case.js"})
 
     @app.get("/api/state")
     def state():
@@ -728,6 +747,18 @@ def hall_app(hall: Hall) -> FastAPI:
     @app.post("/api/orders/{order}/dispute")
     def enter(order: OrderId, wanted: DisputeWanted):
         return hall.enter(order, wanted)
+
+    @app.get("/api/orders/{order}/case")
+    def case(order: OrderId):
+        return hall.case(order)
+
+    @app.post("/api/orders/{order}/case/check")
+    def case_check(order: OrderId, wanted: FilesWanted):
+        return casefile.check(hall.chain, order, wanted.files)
+
+    @app.post("/api/orders/{order}/case/evidence")
+    def case_evidence(order: OrderId, wanted: EvidenceWanted):
+        return hall.case_evidence(order, wanted)
 
     @app.get("/api/streams")
     def streams():

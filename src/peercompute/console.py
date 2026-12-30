@@ -16,6 +16,7 @@ POSTS = {
     "pause": "/pause", "resume": "/resume", "price": "/owner/price", "idle": "/owner/idle",
     "idle-allow": "/owner/idle/allow", "idle-revoke": "/owner/idle/revoke", "publish": "/owner/publish",
     "withdraw": "/owner/withdraw", "recover": "/recovery/settle", "appeal": "/owner/appeal", "fleet": "/owner/fleet",
+    "case": "/owner/case", "case-check": "/owner/case/check", "case-evidence": "/owner/case/evidence",
 }
 
 
@@ -55,7 +56,7 @@ class Console:
 
 def console_app(console: Console) -> FastAPI:
     app = new_app({"/": "console.html", "/static/ui.css": "ui.css", "/static/ui.js": "ui.js",
-                   "/static/console.js": "console.js"})
+                   "/static/console.js": "console.js", "/static/case.js": "case.js"})
 
     @app.get("/api/state")
     def state():
