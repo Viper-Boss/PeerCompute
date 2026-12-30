@@ -224,10 +224,12 @@ def test_only_one_program_orders_from_a_folder(desk):
     d.ask()
     second = Requests(d.chain, d.w.tmp / "buyer")
     from peercompute.api import Wish
-    from peercompute.local import LockedError
 
-    with pytest.raises(LockedError):
-        second.begin("k9", Wish("x", max_spend=5))
+    [order] = [row["order"] for row in second.streams()["orders"]]
+    for ask, word in ((lambda: second.begin("k9", Wish("x", max_spend=5)), "没有付款"), (lambda: second.resume(order), "订单没有变化")):
+        with pytest.raises(webui.Problem, match="先关闭它") as said:  # it keeps the folder until it ends: waiting does not help
+            ask()
+        assert (said.value.code, said.value.status) == ("folder_taken", 409) and word in said.value.message
     assert second.streams()["orders"][0]["state"] == "Delivered", "looking is always possible"
     second.close()
 

@@ -144,11 +144,15 @@ class Requests:
                 os.close(self._only)
                 self._only = None
 
-    def _alone(self) -> None:
-        """Only one program at a time may order from this folder, or two of them could pay for the same key."""
+    def _alone(self, then: str) -> None:
+        """Only one program at a time may order from this folder, or two of them could pay for the same key. It keeps the folder until it
+        ends, so waiting does not help."""
         with self._lock:
             if self._only is None:
-                self._only = hold_lock(self.home / "requests.lock")
+                try:
+                    self._only = hold_lock(self.home / "requests.lock")
+                except LockedError:
+                    raise Problem("folder_taken", f"这个文件夹里已有另一个程序在处理按量订单，同一时间只能有一个。{then}") from None
 
     def _sql(self, sql: str, *args) -> list[tuple]:
         with self._lock:
@@ -220,7 +224,7 @@ class Requests:
         named, body = self._named(key), wish.digest()
         steps = "steps:" + body  # an earlier program must not take the key of such an order for unused
         with self._lock:
-            self._alone()
+            self._alone("没有付款。请在那个程序里按量下单，或先关闭它。固定价订单不受影响。")
             row = next(iter(self._sql("SELECT body, kind, order_id, cap FROM requests WHERE key=?", named)), None)
             if row and row[0] not in (body, steps):
                 raise Problem("other_body", "这个 Idempotency-Key 已用于另一个请求。没有付款。", 422)
@@ -292,7 +296,7 @@ class Requests:
         """The record of an order is written before it is paid. Without one it was not, or the record was lost since."""
         buyer = self.buyers.get(kind)
         contracts = [buyer.chain] if buyer else self.chain.contracts()
-        if any(chain.order(order_id).state != "None" for chain in contracts) or self.chain.sending():
+        if any(chain.order(order_id).state != "None" for chain in contracts) or any(chain.under_way(order_id) for chain in contracts):
             raise Problem("record_lost", "这个请求已经付过款，但本机的订单记录丢了，所以不会再付一次。请先运行 buyer reconcile 对账。", 409)
 
     def _guarded(self, job: Job, work: Callable[[], None]) -> None:
@@ -425,8 +429,8 @@ class Requests:
                     with suppress(BuyerError, ChainError, *UNREACHABLE):
                         buyer.stop(SimpleNamespace(order_id=job.order, url=entry.listing.url))  # the seller need not keep the slot
                 raise
-        except BaseException:
-            wallet.take_back(buyer.chain, lock, job.order)
+        except BaseException as error:
+            wallet.take_back(buyer.chain, lock, job.order, error)
             raise
         finally:
             if buyer.record(job.order) is None:  # certainly unpaid: another seller may be asked
@@ -535,7 +539,7 @@ class Requests:
         """Read on after a restart of this program. Starts and pays nothing that was not started or paid."""
         buyer, stream = self._stream(order_id)
         with self._lock:
-            self._alone()
+            self._alone("订单没有变化。请在那个程序里继续阅读，或先关闭它。")
             running = any(j.order == order_id and not j.over for j in self.jobs.values())
             if stream.problems is None and not running and not self._again(stream.key or order_id, buyer.name, order_id, 0):
                 raise Problem("not_funded", "这一单没有付款，没有内容可读。", 409)

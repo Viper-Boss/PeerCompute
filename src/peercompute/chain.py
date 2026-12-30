@@ -5,7 +5,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, replace
 from functools import cached_property
 from importlib.resources import files
@@ -23,7 +23,8 @@ from web3.exceptions import (
     Web3RPCError,
 )
 
-from . import usdc
+from . import desk, usdc
+from .local import LockedError
 from .protocol import CHAIN_ID, FEE_BPS, PRICED_UNITS, STATES, UNIT, Offer, Quote, SignedProgress
 
 
@@ -37,6 +38,39 @@ class Refused(ChainError):
 
 class NotSigned(Refused):
     """The account would not sign. This attempt certainly sent nothing."""
+
+
+class NodeSaid(Refused):
+    """The same in the words of the node or of a contract. They may contain anything, so no page draws conclusions from single words."""
+
+
+class Conflict(Refused):
+    """Another program used the same wallet at the same moment. This transaction has no effect and will never have one."""
+
+    code = ""
+
+
+class NumberTaken(Conflict):
+    code = "number_taken"
+
+    def __init__(self):
+        super().__init__("another program used the same wallet at the same moment and took this transaction number; this transaction "
+                         "was not accepted and has no effect, whatever it was to pay was fine, and it is not sent again by itself")
+
+
+class Displaced(Conflict):
+    code = "displaced"
+
+    def __init__(self):
+        super().__init__("another program used the same wallet, and its transaction with the same number stands in a block instead of "
+                         "this one; this transaction never took effect and never will, and it is not sent again by itself")
+
+
+class WalletBusy(Conflict):
+    code = "wallet_busy"
+
+    def __init__(self, why: str = "it did not finish in time"):
+        super().__init__(f"another program is using the same wallet: {why}; this did not take effect, try again in a moment")
 
 
 class Unsure(ChainError):
@@ -169,6 +203,15 @@ def explain(error: Exception) -> str:
         if selector in text:
             return name
     return re.sub(r"\S*://\S*", "(url)", text)[:300]
+
+
+def refusal(error: Exception) -> Refused:
+    """Nothing was sent, or the node did not take it: what it answered, or that it did not answer."""
+    return Refused(explain(error)) if isinstance(error, OSError) else NodeSaid(explain(error))
+
+
+# How nodes say that the number of a transaction was used already, or is about to be used by another one that they keep.
+_NUMBER_USED = re.compile(r"nonce too low|nonce is too low|replacement transaction|nonce.* already", re.IGNORECASE)
 
 
 def connect(rpc_url: str) -> Web3:
@@ -361,13 +404,35 @@ class Chain:
         tx = call.build_transaction(
             {
                 "from": self.account.address,
-                "nonce": self.w3.eth.get_transaction_count(self.account.address, "pending"),
+                "nonce": self._next_number(),
                 "chainId": CHAIN_ID,
             }
         )
         return {"type": 2, **tx, "gas": tx["gas"] + SPARE_GAS.get(call.fn_name, 0)}
 
+    @contextmanager
+    def _numbered(self):
+        """From reading the next number of this account until the node has the transaction that uses it: one at a time, in this
+        program and in every other one that uses the same wallet here. Nobody is asked and no block is awaited meanwhile."""
+        if not self._numbering.acquire(timeout=desk.NUMBER):
+            raise WalletBusy()
+        try:
+            try:
+                held = desk.take("number", self.account.address, wait=desk.NUMBER)
+            except LockedError:
+                raise WalletBusy() from None
+            try:
+                yield
+            finally:
+                desk.leave(held)
+        finally:
+            self._numbering.release()
+
+    def _next_number(self) -> int:
+        return self.w3.eth.get_transaction_count(self.account.address, "pending")
+
     def _send(self, call) -> str:
+        """Hands over one transaction and waits for its block. Never a second one: neither with a new number nor with a higher fee."""
         if self.account is None:
             raise ChainError("no account configured")
         mined = raw = None
@@ -375,22 +440,26 @@ class Chain:
             try:
                 with self._send_lock:
                     self.require_same_chain()
-                    with self._numbering:  # or two orders with different contracts get the same number, and one displaces the other
-                        raw = self.account.sign_transaction(self.unsigned(call)).raw_transaction
+                    with self._numbered():
+                        written = self.unsigned(call)
+                        signed = self.account.sign_transaction(written).raw_transaction
+                        if self._next_number() != written["nonce"]:  # by a program that does not line up
+                            raise NumberTaken()
+                        raw = signed
                         sent = self.w3.eth.send_raw_transaction(raw)
                     mined = self.w3.eth.wait_for_transaction_receipt(sent, timeout=30)
             except Undecided as question:  # nobody else waits meanwhile, and it is written anew afterwards
                 question.wait()
             except (Web3Exception, ValueError, OSError) as error:
                 if raw is None:
-                    raise Refused(explain(error)) from error
-                mined = self._became(raw, error)
+                    raise refusal(error) from error
+                mined = self._became(raw, written["nonce"], error)
         self._saw(mined)
         if mined["status"] != 1:
-            raise Refused("transaction reverted")
+            raise NodeSaid("transaction reverted")
         return "0x" + bytes(mined["transactionHash"]).hex()
 
-    def _became(self, raw: bytes, error: Exception) -> dict:
+    def _became(self, raw: bytes, number: int, error: Exception) -> dict:
         """The receipt of a transaction whose answer got lost: its number says what became of it.
 
         A refusal of the node may only be about a repetition, because web3 sends once more if it hears nothing."""
@@ -402,7 +471,9 @@ class Chain:
                 eth.get_transaction(sent)
             except TransactionNotFound:
                 if isinstance(error, Web3RPCError):
-                    raise Refused(explain(error)) from error  # the node knows nothing of it
+                    raise (NumberTaken() if _NUMBER_USED.search(str(error)) else refusal(error)) from error  # the node knows nothing of it
+                if self._displaced(sent, number):
+                    raise Displaced() from error
             else:  # it only has no block yet, which may be a matter of moments
                 if not isinstance(error, TimeExhausted):  # else that was waited for
                     with suppress(TimeExhausted):
@@ -410,6 +481,22 @@ class Chain:
         except UNREACHABLE:
             pass
         raise Unsure(f"no answer about a transaction that was sent ({explain(error)})") from error
+
+    def _displaced(self, sent: bytes, number: int) -> bool:
+        """Whether another transaction stands in a block with the number of this one, which the node does not know. Then this one can
+        never get into a block. Looked at twice, because a block may come between two questions. As long as the other one has no block
+        either, nothing is certain."""
+        eth = self.w3.eth
+        for again in (False, True):
+            if again:
+                time.sleep(0.5)
+            if eth.get_transaction_count(self.account.address, "latest") <= number:
+                return False
+            for ask in (eth.get_transaction, eth.get_transaction_receipt):
+                with suppress(TransactionNotFound):
+                    ask(sent)
+                    return False
+        return True
 
     def _state(self, order_id: str, block: str) -> int:
         return tuple(self.escrow.functions.getOrder(order_id).call(block_identifier=block))[6]
@@ -425,7 +512,7 @@ class Chain:
         try:
             busy = self.under_way(order_id)
         except UNREACHABLE as error:
-            raise ChainError(explain(error)) from error
+            raise refusal(error) from error
         if busy:
             raise Unsure("a transaction about this order is under way")
 

@@ -22,7 +22,7 @@ from web3 import Web3
 from web3.exceptions import Web3Exception
 
 from . import payment, usdc
-from .chain import UNREACHABLE, Chain, ChainError, Deployment, NotSigned, Undecided, explain, load_artifact
+from .chain import UNREACHABLE, Chain, ChainError, Conflict, Deployment, NotSigned, Undecided, load_artifact, refusal
 from .local import LockedError, file_lock
 from .procs import spawn, stop
 from .protocol import (
@@ -93,7 +93,7 @@ def build(chain: Chain, action: str, *args) -> dict:
         chain.require_same_chain()
         tx = chain.unsigned(call)
     except UNREACHABLE as error:
-        raise ChainError(explain(error)) from None
+        raise refusal(error) from None
     read(tx, chain.deployment)
     return tx
 
@@ -267,14 +267,21 @@ def agree(chain: Chain, offer, lock: Path, patience: float | None = None) -> Non
         chain.account.agree(offer, patience)
 
 
-def take_back(chain: Chain, lock: Path, order: str | None = None) -> None:
+def take_back(chain: Chain, lock: Path, order: str | None = None, after: BaseException | None = None) -> None:
     """After an order that was not paid. If the wallet will not sign now, the next order does it. While the payment of any order
-    is unknown, every allowance stays as it is: the payment may still need it."""
+    is unknown, every allowance stays as it is: the payment may still need it. One that this folder did not make stays, too: another
+    program with the same wallet may need it.
+
+    after: why it was not paid. If another program was in the way, it is still at work, so this one does not send the next transaction."""
     if not isinstance(chain.account, WalletAccount):
         return
     with suppress(ChainError, LockedError, *UNREACHABLE):
         if order:
             chain.account.drop(order)
-        with file_lock(lock, wait=60):
-            if chain.allowance() and not chain.sending() and payment.unclear(chain, lock.parent.parent) is None:
+        if isinstance(after, Conflict):
+            return
+        home = lock.parent.parent
+        with file_lock(lock, wait=60), payment.turn(chain, 5):
+            left = chain.allowance()
+            if left and chain.allowance("pending") == left and payment.made_here(home, chain) and payment.unclear(chain, home) is None:
                 chain.approve(0)
