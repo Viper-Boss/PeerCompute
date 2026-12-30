@@ -169,6 +169,7 @@ class Draft:
     trouble: Problem | None = None
     instead_of: failover.Standing | None = None
     question: str = field(default="", repr=False)  # once it is about to be paid
+    answered: set[str] | None = None  # the earlier orders with this question that were over then
     paid_out: bool | None = None  # after a failure: whether money may have moved
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -523,6 +524,7 @@ class Hall:
                 self._guard(draft, wanted.prompt, draft.order_id)
             with self._asking:
                 if not draft.instead_of:
+                    draft.answered = payment.answered(self.chain, self.home, wanted.prompt)
                     self.streams.require_other_question(wanted.prompt)
                 draft.state, draft.question = "paying", wanted.prompt
             self.jobs[draft.order_id] = Job("paying", about={
@@ -537,20 +539,28 @@ class Hall:
             trading.recheck(service, draft.entry, draft.offer, draft.priced)
             self._confirmed(service, draft.entry)
 
-        lock = self.home / "orders" / ".lock"
+        lock, asked = self.home / "orders" / ".lock", False
+
+        def pay() -> Purchase:
+            nonlocal asked
+            with payment.only_once(self.chain, self.home, wanted.prompt, failover.Blocked, order_id, draft.answered):
+                wallet.agree(service.chain, draft.offer, lock, draft.held_until - time.time())
+                asked = True
+                return service.fund(
+                    draft.entry.listing.url, draft.offer, wanted.prompt, wanted.max_tokens, wanted.temperature_milli,
+                    wanted.seed, reserve=True,
+                    before_payment=last_look,
+                    guard=lambda new: self._guard(draft, wanted.prompt, new),
+                    instead_of=draft.instead_of and draft.instead_of.order)
+
         try:
             try:
-                wallet.agree(service.chain, draft.offer, lock, draft.held_until - time.time())
-            except NotSigned:
-                with suppress(BuyerError, ChainError, *UNREACHABLE):
-                    service.release(draft.entry.listing.url, order_id)
+                purchase = pay()
+            except (NotSigned, failover.Blocked):
+                if not asked:
+                    with suppress(BuyerError, ChainError, *UNREACHABLE):
+                        service.release(draft.entry.listing.url, order_id)
                 raise
-            purchase = service.fund(
-                draft.entry.listing.url, draft.offer, wanted.prompt, wanted.max_tokens, wanted.temperature_milli,
-                wanted.seed, reserve=True,
-                before_payment=last_look,
-                guard=lambda new: self._guard(draft, wanted.prompt, new),
-                instead_of=draft.instead_of and draft.instead_of.order)
         except BaseException as error:
             wallet.take_back(service.chain, lock, order_id)
             draft.trouble = explain(error)

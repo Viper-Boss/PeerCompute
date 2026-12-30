@@ -7,15 +7,17 @@ order it belongs to is asked about, and no other one is made: see `require_certa
 The notes about allowances are only a hint for which order one was made. How much is left is always read from the chain.
 """
 
+import hashlib
 import json
+import os
 import re
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from .advice import passed
-from .chain import UNREACHABLE, Chain, ChainError, StagedChain
-from .local import LockedError, file_lock, read_private, write_private
+from .chain import UNREACHABLE, Chain, ChainError, StagedChain, Unsure
+from .local import LockedError, file_lock, hold_lock, read_private, write_private
 
 NOTES, KEEP = "allowances", 8  # for each contract, the newest first
 FOLDERS = {"staged": True, "streams": True, "orders": False}  # with the records of a buyer; whether they are paid by use
@@ -37,7 +39,7 @@ def _notes(home: Path, chain: Chain) -> list[dict]:
         found = json.loads(read_private(home / NOTES / f"{chain.deployment.escrow}.json"))
         return [{"order": n["order"], "amount": str(int(n["amount"])), "at": int(n["at"])} for n in found
                 if re.fullmatch(r"0x[0-9a-f]{64}", n["order"])]
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):  # none, or damaged
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):  # none, or damaged
         return []
 
 
@@ -99,6 +101,14 @@ def _said(state: str, order_id: str | None, asked: int | None, allowance: int | 
 
 def _until(what: str, at: int, now: int) -> dict:
     return {"what": what, "at": at, "left_s": max(0, at - now)}
+
+
+def steady_allowance(chain: Chain) -> int:
+    """Before a payment relies on it. One that is just being taken back, for example, would let the payment fail in the next block."""
+    left = chain.allowance()
+    if left != chain.allowance("pending"):
+        raise Unsure("a change of the allowance is under way")
+    return left
 
 
 def _unclear(home: Path, contract: Chain, order_id: str, payment_sent: bool | None, expires_at: int, now: int,
@@ -171,6 +181,17 @@ def _kept(contract: Chain, order_id: str, buyer: str) -> int:
 
 
 # -- as long as one is unknown --------------------------------------------------------------------------
+def damaged_for(path: Path) -> int:
+    """How long the quote of a record that cannot be read may still be paid, in seconds; below zero: not any more. The file and
+    this look at it are both timed by this computer, which the chain need not agree with. A file from the future is as old as its
+    entry in the folder."""
+    try:
+        found = path.stat()
+    except OSError:  # gone by now
+        return -1
+    return min(LONGEST_QUOTE, int(min(found.st_mtime, found.st_ctime) + LONGEST_QUOTE - time.time()))
+
+
 def unclear(chain: Chain, home: Path, folders=tuple(FOLDERS)) -> tuple[str, str, int, str] | None:
     """The first order of which nobody knows whether it was paid: why, its number, how long that can last, and its folder."""
     now, contracts, known = None, {}, {}
@@ -182,15 +203,14 @@ def unclear(chain: Chain, home: Path, folders=tuple(FOLDERS)) -> tuple[str, str,
                 now, contracts = chain.block_time(), {c.deployment.escrow: c for c in chain.settlement_contracts()}
             try:
                 said = json.loads(read_private(path))
-                sent, until, escrow = said["payment_sent"], int(said["offer"]["quote"]["expiresAt"]), said["offer"]["escrow"]
+                sent, until, contract = said["payment_sent"], int(said["offer"]["quote"]["expiresAt"]), contracts.get(said["offer"]["escrow"])
             except FileNotFoundError:  # removed at this moment, because nothing was paid
                 continue
-            except (OSError, ValueError, KeyError, TypeError, RecursionError):  # damaged: only its name is known
-                left = int(path.stat().st_mtime) + LONGEST_QUOTE - now
+            except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):  # damaged: only its name is known
+                left = damaged_for(path)
                 if left >= 0 and all(c.order(path.stem).state == "None" for c in contracts.values()):
                     return "unreadable", path.stem, left, folder
                 continue
-            contract = contracts.get(escrow)
             if contract is None or sent is not False and passed(until, now):  # another chain, or certain
                 continue
             if _unclear(home, contract, path.stem, sent, until, now, known) and contract.order(path.stem).state == "None":
@@ -200,17 +220,57 @@ def unclear(chain: Chain, home: Path, folders=tuple(FOLDERS)) -> tuple[str, str,
 
 def still_open(chain: Chain, home: Path, question: str) -> tuple[str, int] | None:
     """An order with this question, whichever way it is paid, that is locked and not delivered; and when it can be refunded."""
+    for contract, order_id, _ in _with(chain, home, question):
+        if (order := contract.order(order_id)).state == "Funded":
+            return order_id, max(0, order.deliver_by + 1 - chain.block_time())
+    return None
+
+
+def _with(chain: Chain, home: Path, question: str):
+    """Every record with this question: its contract, its order and until when its quote can be paid."""
     said, contracts = " ".join(question.split()), {c.deployment.escrow: c for c in chain.settlement_contracts()}
     for folder in FOLDERS:
         for path in sorted((home / folder).glob("0x*.json")):
             try:
                 kept = json.loads(read_private(path))
                 same, contract = " ".join(kept["sent"]["prompt"].split()) == said, contracts.get(kept["offer"]["escrow"])
-            except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):  # its question is not known
+                until = int(kept["offer"]["quote"]["expiresAt"])
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):  # its question is not known
                 continue
-            if same and contract and (order := contract.order(path.stem)).state == "Funded":
-                return path.stem, max(0, order.deliver_by + 1 - chain.block_time())
-    return None
+            if same and contract:
+                yield contract, path.stem, until
+
+
+def answered(chain: Chain, home: Path, question: str) -> set[str]:
+    """The orders with this question that nobody waits for any more. Asked when the button is pressed, for `only_once`."""
+    return {order_id for contract, order_id, _ in _with(chain, home, question) if contract.order(order_id).state not in ("None", "Funded")}
+
+
+@contextmanager
+def only_once(chain: Chain, home: Path, question: str, refuse, new_order: str, before: set[str] | None, wait: float = 60):
+    """For orders from the page: no second one for a question that is still with a seller, not even from another program on this
+    folder that pays the other way. Held from before the wallet is asked until the payment is made.
+
+    before: those that were `answered` when the button was pressed. One that was paid since then counts, even if its answer is
+    there by now: whoever pressed did not know of it. None: this order replaces another one, see failover.py.
+
+    A lock for the question, and not those of the folders with the records, because each kind of payment has a folder of its own.
+    It is taken before any of those and never by somebody who holds one, so that nobody waits in a circle. Its file says nothing
+    about the question: many share one."""
+    name = hashlib.sha256(" ".join(question.split()).encode(errors="replace")).hexdigest()[:2]
+    try:
+        handle = hold_lock(home / "asking" / f"{name}.lock", wait)
+    except LockedError:  # that one may wait for a wallet for minutes
+        now = chain.block_time()
+        paying = next((i for c, i, until in _with(chain, home, question) if not passed(until, now) and c.order(i).state in ("None", "Funded")), None)
+        raise (refuse("same_question", paying, None) if paying else refuse("in_progress", new_order, None)) from None
+    try:
+        for contract, order_id, _ in _with(chain, home, question) if before is not None else ():
+            if order_id not in before and contract.order(order_id).state != "None":
+                raise refuse("same_question", order_id, None)
+        yield
+    finally:
+        os.close(handle)
 
 
 def require_certain(chain: Chain, home: Path, refuse, holding: str | None = None, wait: float = 0.3, folders=tuple(FOLDERS)) -> None:

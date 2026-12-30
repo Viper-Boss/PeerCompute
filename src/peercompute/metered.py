@@ -421,7 +421,7 @@ class MeteredBuyer:
                     raise BuyerError(f"insufficient balance: need {offer.cap}")
                 self.chain.require_gas(sum(limits.GAS.values()))  # also for the decision at the end
                 self.require_loss_limit(quote)  # before the allowance
-                if self.chain.allowance() < offer.cap:
+                if payment.steady_allowance(self.chain) < offer.cap:
                     payment.note(self.home, self.chain, order_id, offer.cap)
                     self.chain.approve(offer.cap)
                 if seats:
