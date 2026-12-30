@@ -2,10 +2,13 @@
 
 import json
 import os
+import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import two_nodes
@@ -176,3 +179,19 @@ def test_interrupted_run_is_cleaned_up(tmp_path):
     else:
         process.terminate()
     assert finish(process, tmp_path, 60)["error"] == {"scenario": None, "category": "interrupted"}
+
+
+def test_a_seller_is_ready_once_its_owner_reaches_it(tmp_path, monkeypatch):
+    """Its two ports open in threads of their own. Seen in the CI: the public one was first, and the next question went to the other."""
+    run = two_nodes.Run(tmp_path, 20)
+    monkeypatch.setattr(two_nodes, "answers", lambda url: True)
+    monkeypatch.setattr(run, "start", lambda *_: SimpleNamespace(poll=lambda: None))
+    with socket.socket() as owner:
+        later = threading.Timer(0.5, lambda: (owner.bind(("127.0.0.1", run.admin)), owner.listen()))
+        later.start()
+        try:
+            run.start_seller()
+            assert two_nodes.is_open(run.admin)
+        finally:
+            later.join()
+            run.model.close()
