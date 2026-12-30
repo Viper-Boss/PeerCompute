@@ -40,7 +40,7 @@ async function recall() {
   else {
     const now = said && await settled().catch(() => null);
     if (now == null) return doubtful();
-    if (now !== true) toast("已核实：" + START + "没有生效。" + now, true);
+    toast("已核实：" + START + (now === true ? "已经生效，没有重复操作。" : "没有生效。" + now), now !== true);
   }
   if (watching) await watch(watching);
 }
@@ -179,12 +179,15 @@ async function watch(key) {
   clearTimeout(streamTimer);
   if (watching !== key || $("streams").hidden) return;
   const again = pause => { streamTimer = setTimeout(() => watch(key).catch(e => toast(e.message, true)), pause); };
-  let said;
-  try { said = await api("streams/request/" + key); } catch (error) {
-    if (error.code === "offline") again(3000); else watching = null;
-    throw error;
+  const root = $("s-live");
+  let said, lost = null;
+  try { said = root.said = await api("streams/request/" + key); } catch (error) {
+    if (error.code === "no_record") watching = null; else again(3000);
+    if (error.code === "no_record" || !root.childElementCount || unsettled !== key) throw error;
+    lost = error;  // what was heard last may be wrong by now
+    said = {...root.said, over: false, payment: {...root.said.payment, state: "unknown", about: null, allowance: null, charged: null, final: false, next: "look", until: null}};
   }
-  const root = $("s-live"), fresh = !root.childElementCount, paid = paidFor(said);
+  const fresh = !root.childElementCount, paid = paidFor(said);
   if (unsettled === key && paid !== null) {
     remember(null);
     if (doubts.has("streams")) doubts.get("streams").over();
@@ -226,7 +229,7 @@ async function watch(key) {
   if (paid === true && said.code === "unsure") said.trouble = null;  // it was not known then, and is now
   const top = el("div", "row spread", null, box), cut = said.over && said.view && said.view.finish === "unconfirmed";
   el("h2", "", "这次回答", top);
-  top.append(pill(unsure && said.over ? "待核实" : said.trouble ? "没有完成" : unread ? "已付款，还没有读完" : cut ? "提前结束" : said.over ? "已收完" : said.order ? "正在接收" : "正在付款", unsure || unread ? "amber" : said.trouble ? "red" : said.over && !cut ? "green" : "amber"));
+  top.append(pill(unsure && (said.over || lost) ? "待核实" : said.trouble ? "没有完成" : unread ? "已付款，还没有读完" : cut ? "提前结束" : said.over ? "已收完" : said.order ? "正在接收" : "正在付款", unsure || unread ? "amber" : said.trouble ? "red" : said.over && !cut ? "green" : "amber"));
   if (said.view) { meters(box, said.view); purse(box, said.view); }
   if (said.text) el("pre", "", said.text, box);
   if (fresh) root.scrollIntoView();  // the answer, its cost and the button to stop, not the form above
@@ -236,7 +239,8 @@ async function watch(key) {
     if ($("s-form").again) $("s-form").again();  // the limit may be another one by now
   } else if (said.trouble) note(box, said.trouble, "amber");
   if (unread) note(box, "付款已经确认，没有重复付款。回答还没有读完：请在下面的订单点“接着读取”，不再付款。", "amber");
-  if (said.over && unsettled) doubtful();
+  if ((said.over || lost) && unsettled) doubtful();
+  if (lost) throw lost;
   if (said.over) { watching = null; await Promise.all([loadStreamList(), loadState()]); return; }
   again(400);
 }
