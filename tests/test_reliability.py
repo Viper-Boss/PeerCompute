@@ -39,7 +39,10 @@ def unavailable(*_):
 def wait_past(world, deadline):
     """Real time only: nothing is mined by hand and no transaction is sent."""
     time.sleep(max(0, deadline + 2 - time.time()))
-    assert world.chain.block_time() > deadline
+    late = time.monotonic() + 15  # a busy computer mines its blocks some seconds late
+    while world.chain.block_time() <= deadline:
+        assert time.monotonic() < late, "the chain has stopped on its own"
+        time.sleep(0.2)
 
 
 # -- 1. idle chain ----------------------------------------------------------------------------------
