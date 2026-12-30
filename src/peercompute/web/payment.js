@@ -102,6 +102,18 @@ function paymentCard(parent, payment) {
   if (clock) { clock.dataset.ends = endOf(p.order, until); countDown(clock); }
   return card;
 }
+// A new order was refused because of an earlier one. That one is named, and the button only looks at it.
+const LOOK = "查询原单 Look up this order";
+function originalOrder(parent, error) {
+  return kept(parent, "original", [error.code, error.order], root => {
+    root.classList.add("payment");
+    root.setAttribute("role", "alert");
+    both(root, [error.message, "No new order was made and nothing was paid now. An earlier order comes first."]);
+    const row = el("div", "row", null, root);
+    orderNumber(row, error.order);
+    button(row, LOOK, "do", () => findOrder(error.order));
+  });
+}
 const contractName = name => {
   const [, way, kind] = /^(direct|market)_?(.*)$/.exec(name) || [];
   return way && PAID_BY[kind] ? [BY[way][0] + "，" + PAID_BY[kind][0], BY[way][1] + ", " + PAID_BY[kind][1]] : [name, name];
