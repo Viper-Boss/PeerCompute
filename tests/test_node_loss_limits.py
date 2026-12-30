@@ -4,6 +4,7 @@ What an order can cost was worked out by loss_samples.py from the contracts. The
 test_loss_limits.py and test_limit_nodes.py, how the separate programs trade without a limit in test_interop_by_use.py."""
 
 import json
+import re
 import shutil
 import threading
 import time
@@ -20,7 +21,7 @@ from conftest import PRICE, START
 from eth_account import Account
 from limit_nodes import charge, rejected, worst
 from metered_world import STEP
-from node_world import begin, kill, node
+from node_world import Line, begin, kill, node
 from test_interop_by_use import paid, shop, stall  # noqa: F401
 from test_staged import TEXT, until
 
@@ -249,11 +250,10 @@ def test_node_buys_up_to_its_limit_and_not_one_unit_over(sells, market, tmp_path
         assert not any(standing(w, buyer.address)["allowed"]), "each order used up its own approval"
 
 
-@pytest.mark.parametrize("how", BUYERS)
-def test_signed_terms_count_and_not_the_announced_ones(sells, how):
+def test_signed_terms_count_and_not_the_announced_ones(sells):
     """The seller announces less than it signs. The limit is the loss by what was announced."""
     w = sells()
-    buyer, loss, info = Buyer(w, "node", how), cost(BUYERS[how][0])["silent"], w.service.info
+    info = w.service.info
 
     def cheaper():
         said = info()
@@ -261,10 +261,13 @@ def test_signed_terms_count_and_not_the_announced_ones(sells, how):
             said[rule] = said[rule] | {"output_price": str(OUT - 1000)}  # a step costs 6 units less
         return said | {"price": str(PRICE - 1)}
     w.service.info = cheaper
-    buyer.refused(loss - 1, "over your loss limit")
-    asked = [p.split("/")[-1] for p in w.line.seen if p != "/v0/info"]
-    assert (asked == ["quotes", "stop"]) if buyer.rule != "fixed" else (len(asked) == 1 and "/quotes/" in w.line.seen[-1]), "a quote was made, and its place given back"
-    finished(w, buyer.rule, True, buyer(loss, end="confirm")["order"], PRICE if buyer.rule == "fixed" else WORTH, "Settled")
+    for number, how in enumerate(BUYERS):
+        buyer, loss = Buyer(w, f"node{number}", how), cost(BUYERS[how][0])["silent"]
+        w.line.seen.clear()
+        buyer.refused(loss - 1, "over your loss limit")
+        asked = [p.split("/")[-1] for p in w.line.seen if p != "/v0/info"]
+        assert [a.lower() for a in asked] == ([buyer.address.lower()] if buyer.rule == "fixed" else ["quotes", "stop"]), (how, "a quote was made, and its place given back")
+        finished(w, buyer.rule, True, buyer(loss, end="confirm")["order"], PRICE if buyer.rule == "fixed" else WORTH, "Settled")
 
 
 def unsent(w, buyer, **changes) -> str:
@@ -322,8 +325,7 @@ def test_a_payment_directly_after_the_limit_was_lowered(sells):
     assert not buyer.record.exists() and w.line.seen[-1] == "/v0/staged/stop"
 
 
-@pytest.mark.parametrize("how", ["trade, fixed", "trade, by use", "buy, in steps", "buy, fixed"])
-def test_the_limit_is_told_to_nobody(sells, how, monkeypatch):
+def test_the_limit_is_told_to_nobody(sells, monkeypatch):
     w, bodies = sells(), []
     real = httpx.stream
 
@@ -331,13 +333,15 @@ def test_the_limit_is_told_to_nobody(sells, how, monkeypatch):
         bodies.append(url + str(more))
         return real(method, url, **more)
     monkeypatch.setattr(node_world, "httpx", SimpleNamespace(stream=heard))
-    buyer, most = Buyer(w, "node", how), "98765432109876"
-    said = buyer({"most": most, "silent": False}, end="confirm")
-    assert said["state"] == "Settled" and any("/v0/" in b for b in bodies) and any("eth_sendRawTransaction" in b for b in bodies)
-    everything = "".join(bodies) + json.dumps(said) + (buyer.record.read_text(encoding="utf-8") if buyer.record.exists() else "")
-    assert most not in everything and f"{int(most):x}" not in everything and "lossLimit" not in everything
-    if buyer.record.exists():
-        assert buyer({"most": "0"}, end="confirm")["again"], "another limit is no other request"
+    for number, how in enumerate(BUYERS):
+        buyer, most = Buyer(w, f"node{number}", how), "98765432109876"
+        bodies.clear()
+        said = buyer({"most": most, "silent": False}, end="confirm")
+        assert said["state"] == "Settled" and any("/v0/" in b for b in bodies) and any("eth_sendRawTransaction" in b for b in bodies)
+        everything = "".join(bodies) + json.dumps(said) + (buyer.record.read_text(encoding="utf-8") if buyer.record.exists() else "")
+        assert most not in everything and f"{int(most):x}" not in everything and "lossLimit" not in everything, how
+        if buyer.record.exists():
+            assert buyer({"most": "0"}, end="confirm")["again"], "another limit is no other request"
 
 
 @pytest.mark.parametrize("how", ["trade, by use", "buy, in steps", "buy, by use"])
@@ -507,27 +511,32 @@ def test_a_payment_that_waits_for_its_block(sells):
     assert (said["order"], said["state"]) == (record["id"], "Settled") and paid(w.chain) == w.runs() == 1
 
 
-@pytest.mark.parametrize("how", ["trade, fixed", "trade, by use"])
-def test_trade_says_that_it_does_not_know(sells, how):
+def test_trade_says_that_it_does_not_know(sells):
     """It keeps no record, so that the name of the order is all that is left to look it up."""
-    w = sells()
-    buyer = Buyer(w, "node", how)
-    loss = cost(buyer.rule)["silent"]
-    w.chain_line.faults = [("eth_sendRawTransaction", 9), ("eth_sendRawTransaction", "request")]
-    said = buyer(loss, 1)
-    order = next(word for word in said.replace(",", " ").replace(".", " ").replace(":", " ").replace(";", " ").split() if word.startswith("0x") and len(word) == 66)
-    assert "unknown" in said and contract(w, buyer.rule, True).order(order).state == "None"
-    assert not any(p.endswith("/stop") for p in w.line.seen) and w.places() == 1 and paid(w.chain) == 0
-    # The same with a payment that is there: looked up and not made again.
-    other = Buyer(w, "other", how)
-    if buyer.rule == "metered":
-        w.streams._free(order)
-    else:
-        w.service._slots.cancel(order)
-    w.chain_line.faults = [("eth_sendRawTransaction", 9), ("eth_sendRawTransaction", "answer")]
-    said = other(loss, end="confirm")
-    finished(w, buyer.rule, True, said["order"], PRICE if buyer.rule == "fixed" else WORTH, "Settled")
-    assert paid(w.chain) == w.runs() == 1
+    w = sells(max_concurrency=2, max_open_orders=4)
+    ways = ["trade, fixed", "trade, by use"]
+    names, lines = {}, [Line(w.rpc) for _ in ways]  # to the chain, one for each, so that both can wait at the same time
+    try:
+        def order(name, number, lost, code, **changes):
+            lines[number].faults = [("eth_sendRawTransaction", 9), ("eth_sendRawTransaction", lost)]  # the approval, the payment
+            buyer = Buyer(w, f"{name}{number}", ways[number])
+            return buyer.rule, buyer(cost(buyer.rule)["silent"], code, rpc=lines[number].url, **changes)
+        with ThreadPoolExecutor(2) as pool:
+            for rule, said in pool.map(lambda n: order("node", n, "request", 1), range(2)):
+                assert said.startswith("error: payment unknown"), said
+                names[rule], = re.findall("0x[0-9a-f]{64}", said)
+                assert contract(w, rule, True).order(names[rule]).state == "None"
+            assert w.places() == 2, "nothing was given back"
+            w.streams._free(names["metered"])
+            w.service._slots.cancel(names["fixed"])
+            assert not any(p.endswith("/stop") for p in w.line.seen) and paid(w.chain) == 0
+            # The same with a payment that is there: looked up and not made again.
+            for rule, said in pool.map(lambda n: order("other", n, "answer", 0, end="confirm"), range(2)):
+                finished(w, rule, True, said["order"], PRICE if rule == "fixed" else WORTH, "Settled")
+        assert paid(w.chain) == w.runs() == 2
+    finally:
+        for line in lines:
+            line.close()
 
 
 # -- numbers that floating point does not have ----------------------------------------------------------------
