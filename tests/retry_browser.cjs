@@ -83,7 +83,7 @@ async function main() {
   // The same button while nobody knows: no dialog, nothing sent, no new order.
   async function again(page, words = /仍待核实|还在付款/) {
     const before = page.asked.length;
-    await page.getByRole("button", {name: START}).click();
+    await page.getByRole("button", {name: START}).dblclick();
     await told(page).getByText(words).waitFor({timeout: 30000});
     assert.equal(await page.locator("dialog").count(), 0);
     assert.equal(page.asked.length, before, "pressed again, and something was sent");
@@ -109,6 +109,7 @@ async function main() {
     assert.match(await live(page).locator(".payment").textContent(), unsent ? /实扣Really taken0 / : /实扣Really taken未知/);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "too wide");
   }
+  const state = page => page.evaluate(() => api("streams").then(s => s.orders));
   async function later(page) {  // the offer of the newest order has run out
     const until = await page.evaluate(() => api("streams").then(s => s.orders[0].payment.until));
     if (until) assert.equal(until.what, "quote");
@@ -121,9 +122,9 @@ async function main() {
     for (let i = 0; i < 20; i++) {
       await page.evaluate(() => $("s-live").replaceChildren());  // else the words of the time before count
       await press(page, question);
-      const end = live(page).getByText(new RegExp("^" + wanted + "$|卖家要求稍后再试")).first();
+      const end = live(page).getByText(new RegExp("^(" + wanted + ")$|卖家要求稍后再试")).first();
       await end.waitFor({timeout: 40000});
-      if (await end.textContent() === wanted) return;
+      if (!(await end.textContent()).includes("稍后再试")) return;
       assert.deepEqual(await books(), now, "refused");
       await pause(1500);
     }
@@ -246,6 +247,51 @@ async function main() {
       const now = await books();
       assert.ok(now.sent - before.sent <= 2 && now.paid.length - before.paid.length <= 1);
       if (!/已经生效/.test(words)) assert.deepEqual([now.sent - before.sent, now.paid.length], [1, before.paid.length], "only the allowance was sent");
+      await page.context().close();
+    },
+    async "the payment waits for its block"() {
+      const page = await open(390);
+      if (!(await books()).allowed) {  // else the case before has left an allowance, which this order uses, so that its only transaction is the payment
+        await line("lose", {cut: true});
+        await buy(page, await books(), undefined, "待核实");
+        await line("mend");
+        await look(page);
+      }
+      await later(page);
+      const before = await books();
+      assert.ok(before.allowed > 0n);
+      const last = BigInt((await rpc("eth_getBlockByNumber", "latest", false)).timestamp);
+      let order;
+      await blocks(false);
+      try {
+        await buy(page, before, undefined, "正在付款|待核实|正在接收");
+        await again(page, /还在付款/);
+        await unknown(page);  // after half a minute
+        order = (await state(page))[0];
+        assert.deepEqual([order.payment.state, order.payment.about, order.payment.charged], ["unknown", "payment", null]);
+        await again(page);
+        await page.reload();
+        await box(page).getByText("待核实").waitFor({timeout: 30000});
+        await page.getByRole("tab", {name: "流式按量"}).click();
+        await again(page);
+        await box(page).getByRole("button", {name: "去核实"}).click();
+        await told(page).getByText("仍待核实").waitFor();
+        await page.locator("#stream-" + order.order + " .payment[data-state=unknown]").waitFor();
+        await picture(page, "waiting");
+        assert.equal((await rpc("eth_getBlockByNumber", "pending", true)).transactions.length, 1, "one transaction waits");
+        const now = await since(before, 1, 0, 0, "waiting");
+        assert.equal(now.allowed, before.allowed);
+        await rpc("evm_setNextBlockTimestamp", Number(last) + 10);  // before the offer has run out, however long this took
+      } finally { await blocks(true); }
+      // The chain knows now, and the page has not looked again.
+      assert.ok(await box(page).getByText("待核实").isVisible());
+      assert.equal(await page.locator("#stream-" + order.order + " .payment").getAttribute("data-state"), "unknown");
+      await again(page, /已经生效，没有重复操作/);
+      assert.equal(await box(page).count(), 0);
+      await live(page).getByText("没有重复付款").waitFor({timeout: 20000});
+      await readOn(page);
+      const now = await since(before, 1, 1, 1, "the block came"), [found] = await state(page);
+      assert.deepEqual([found.order, now.paid.at(-1), now.allowed], [order.order, order.order, 0n], "the same order");
       await page.context().close();
     },
     async "nothing gets through from the start"() {
