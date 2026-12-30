@@ -88,9 +88,14 @@ class Peer:
             self._db.close()
 
     def _keep(self, key: tuple[str, str, str], known: _Known) -> None:
+        """Another program over the same file may have heard something newer: that stays, and so does a contradiction."""
         self._known[key] = known
         if self._db is not None:
-            self._db.execute("INSERT OR REPLACE INTO known VALUES (?,?,?,?,?)",
+            number, there = "json_extract(excluded.said, '$.beacon.sequence')", "json_extract(known.said, '$.beacon.sequence')"
+            differ = "json_extract(excluded.said, '$.beacon') <> json_extract(known.said, '$.beacon')"
+            self._db.execute("INSERT INTO known VALUES (?,?,?,?,?) ON CONFLICT DO UPDATE SET said = excluded.said, rival = CASE"
+                             f" WHEN {number} > {there} THEN excluded.rival ELSE coalesce(excluded.rival, CASE WHEN {differ} THEN known.said END) END"
+                             f" WHERE {number} > {there} OR ({number} = {there} AND known.rival IS NULL)",
                              (*key, known.said.model_dump_json(), known.rival and known.rival.model_dump_json()))
 
     def take(self, said: Announcement, passed_on: bool = False) -> str:
@@ -142,7 +147,8 @@ class Peer:
         for key in [k for k, v in self._known.items() if v.said.beacon.issuedAt + LONGEST + 2 * MAX_AHEAD <= now]:
             del self._known[key]
             if self._db is not None:
-                self._db.execute("DELETE FROM known WHERE (seller, gateway, name) = (?,?,?)", key)
+                self._db.execute("DELETE FROM known WHERE (seller, gateway, name) = (?,?,?)"
+                                 " AND json_extract(said, '$.beacon.issuedAt') <= ?", (*key, now - LONGEST - 2 * MAX_AHEAD))
 
     def valid(self) -> list[Announcement]:
         """What can be passed on now. Both of a contradiction, or the other would believe one of them."""

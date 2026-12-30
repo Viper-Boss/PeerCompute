@@ -1,6 +1,7 @@
 """Files that must stay private to the current user: test keys, admin tokens, order records."""
 
 import csv
+import errno
 import functools
 import os
 import secrets
@@ -77,16 +78,18 @@ def write_private(path: Path, text: str, exclusive: bool = False) -> None:
     _patiently(lambda: os.replace(temporary, path))
 
 
-def hold_lock(path: Path, wait: float = 0) -> int:
-    """Exclusive between threads and processes until the returned handle is closed, or its process ends."""
+def hold_lock(path: Path, wait: float = 0, *, strict: bool = False, pause: float = 0.05) -> int:
+    """Exclusive between threads and processes until the returned handle is closed, or its process ends.
+
+    strict: a folder that has no locks is an OSError, and not as if somebody held this one."""
     _make_parent(path)
     handle = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         stop = time.monotonic() + wait
-        while not _try_lock(handle):
+        while not _try_lock(handle, strict):
             if time.monotonic() >= stop:
                 raise LockedError(f"{path} is held by another process")
-            time.sleep(0.05)
+            time.sleep(pause)
     except BaseException:
         os.close(handle)
         raise
@@ -102,7 +105,7 @@ def file_lock(path: Path, wait: float):
         os.close(handle)
 
 
-def _try_lock(handle: int) -> bool:
+def _try_lock(handle: int, strict: bool = False) -> bool:
     try:
         if os.name == "nt":
             import msvcrt
@@ -112,7 +115,9 @@ def _try_lock(handle: int) -> bool:
             import fcntl
 
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    except OSError as error:
+        if strict and error.errno not in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES, errno.EDEADLK):
+            raise
         return False
     return True
 
