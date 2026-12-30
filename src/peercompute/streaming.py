@@ -272,8 +272,7 @@ class Streams:
         if row["state"] != "quoted":
             return self._standing(row, named)
         self._check_funding(order_id, offer)
-        if service.guard is not None:
-            service.guard.ready()
+        service.may_sell()
         if service.paused or offer.terms != service.config.terms or offer.binding != service.binding:
             self._give_back(order_id, "quoted")
             raise self._refused(503, "refunded", "provider stopped accepting work; the order is being refunded")

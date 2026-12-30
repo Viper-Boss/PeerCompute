@@ -5,6 +5,7 @@ import json
 import logging
 import threading
 import time
+from collections.abc import Callable
 from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException
@@ -111,6 +112,7 @@ class ProviderService:
         self._pausing = threading.Lock()
         # "open", "paused" or, for a moment while resuming, "switching". A pause survives a restart.
         self._mode = "paused" if store.setting("paused") else "open"
+        self.owner_reachable: Callable[[], bool] = lambda: True  # whether the owner could pause this program right now
         self.guard = None  # with `idle.IdleGuard`: asked before every promise and every start
         self._pool_id = chain.node(self.binding.node).pool if self.binding else NOWHERE
         self._reserving = threading.Lock()
@@ -214,10 +216,21 @@ class ProviderService:
     def pool_free(self) -> bool:
         return self._slots.pool_free()
 
+    def may_sell(self) -> bool:
+        """Asked before each promise and each start. Closes the provider if its owner could not do so any more, or if
+        the idle guard says no. A pause for want of the owner lasts until the owner ends it, after a restart, too."""
+        if not self.owner_reachable():
+            if not self.paused:
+                log.error("the admin port has ended, so the owner cannot pause: no new orders. Open ones are finished"
+                          " or given back. Restart this program, then `provider resume`")
+            self.close_for_owner()
+            return False
+        return self.guard is None or self.guard.ready()
+
     def _ask_guard(self) -> None:
         if self.recovery.holds:  # why is told to the owner only
             raise Refused(503, "paused", "provider is not accepting orders")
-        if self.guard is not None and not self.guard.ready():
+        if not self.may_sell():
             # The same words as for any pause: why is nobody else's business.
             raise Refused(503, "paused", "provider is not accepting orders")
 
@@ -235,6 +248,8 @@ class ProviderService:
         with self._pausing:
             if not self.paused or guard and not self.store.setting("paused_by_guard"):
                 return
+            if not self.owner_reachable():
+                raise Refused(503, "still_paused", "the admin port has ended; restart the provider first")
             if self.guard is not None and not guard:  # the owner allows it again; the guard decides when
                 self.store.put("paused_by_guard", 1)
                 return
@@ -301,7 +316,7 @@ class ProviderService:
         )
 
     def takes_orders(self) -> bool:
-        return self._mode == "open" and not self.recovery.holds and self.store.open_count() < self.config.offer.max_open_orders
+        return self._mode == "open" and self.owner_reachable() and not self.recovery.holds and self.store.open_count() < self.config.offer.max_open_orders
 
     def _speed(self) -> dict | None:
         """First character and pace of the streamed answers, from the last day, but only in full hours and only if there
@@ -670,8 +685,7 @@ class ProviderService:
 
     def _require_open(self, order_id: str, offer: Offer) -> None:
         """Friendly early answer for a paid order. What actually prevents a start is `Store.start`."""
-        if self.guard is not None:
-            self.guard.ready()  # closes the provider if the owner is back
+        self.may_sell()  # closes the provider if the owner is back, or cannot reach it any more
         if self.paused or offer.terms != self.config.terms or offer.binding != self.binding:
             self._give_back(order_id, "quoted")
             raise Refused(503, "refunded", "provider stopped accepting work; the order is being refunded")
