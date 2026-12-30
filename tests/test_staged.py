@@ -277,11 +277,33 @@ def test_sweeper_does_not_deliver_before_the_last_confirmation(world, monkeypatc
 
 
 def test_lost_connections_and_confirmations_together(world):
-    w = world()
+    # Six cuts (each with a 0.5 s reconnect pause) plus lost confirmations can exceed the 3 s default confirm_wait on a busy host.
+    w = world(metered={**STEP, "confirm_wait": 15})
     buyer = w.buyer(cuts=[1, 0, 2, 1, 0, 3], lose=["answer", "request", None, "answer"])
     heard = []
     stream = buyer.run(w.buy(buyer), heard.append)
+    assert FINISH[stream.end.receipt.finish] == "complete"
     assert "".join(heard) == stream.text == TEXT and stream.reconnects >= 4 and w.backend.calls == 1 and stream.problems == []
+    assert not buyer.wire.cuts and not buyer.wire.lose
+    order = buyer.chain.order(stream.order_id)
+    assert (order.output_units, order.confirmed_output) == (40, 40)
+    buyer.chain.close("confirm", stream.order_id)
+    assert START - books(w, buyer)[0] == price(stream, 40)
+
+
+def test_unconfirmed_timeout_bills_actual_output_only_with_exact_callbacks(world):
+    """A wait timeout stops one step beyond confirmed progress, keeps callbacks exact, and bills only actual output."""
+    w = world(metered={**STEP, "confirm_wait": 1})
+    buyer = silent(w.buyer(), after=1)
+    heard = []
+    stream = buyer.run(w.buy(buyer), heard.append)
+    assert FINISH[stream.end.receipt.finish] == "unconfirmed"
+    assert "".join(heard) == stream.text == TEXT[:2 * SIZE]
+    assert stream.problems == [] and w.backend.calls == 1
+    order = buyer.chain.order(stream.order_id)
+    assert (order.confirmed_output, order.output_units) == (SIZE, 2 * SIZE)
+    buyer.chain.close("confirm", stream.order_id)
+    assert START - books(w, buyer)[0] == price(stream, 2 * SIZE) < price(stream, len(TEXT))
 
 
 def test_buyer_whose_program_ends_and_comes_back(world):
