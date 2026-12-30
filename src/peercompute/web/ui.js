@@ -10,7 +10,7 @@ const key = (() => {
   return sessionStorage.getItem("key") || "";
 })();
 // The program was started again and its new address was opened in this very tab: the key above is the old one then.
-addEventListener("hashchange", () => { if (new URLSearchParams(location.hash.slice(1)).get("key")) location.reload(); });
+if (typeof addEventListener === "function") addEventListener("hashchange", () => { if (new URLSearchParams(location.hash.slice(1)).get("key")) location.reload(); });
 function el(tag, cls, text, parent) {
   const node = document.createElement(tag);
   if (cls) node.className = cls;
