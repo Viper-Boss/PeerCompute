@@ -375,6 +375,7 @@ class MeteredBuyer:
                 stream.fund_tx = stream.fund_tx or self.chain.find_fund_tx(order_id)
                 self._save(stream)
                 return stream
+            self.chain.require_quiet(order_id)  # an earlier attempt may have sent the payment already
             try:
                 if self.chain.block_time() > quote.expiresAt:
                     raise ChainError("InvalidQuote: the quote has expired; nothing was authorised or paid")

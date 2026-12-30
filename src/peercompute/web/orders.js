@@ -23,6 +23,11 @@ async function loadOrders(force) {
     if (!root.hidden) orderTimer = setTimeout(() => loadOrders(), pace);
   }
 }
+// Whether an order ended the way somebody asked for: null while nobody can say.
+async function endedAs(asked, action) {
+  const now = await asked;
+  return now.state === {confirm: "Settled", dispute: "Rejected", reject: "Rejected", refund: "Refunded"}[action] || (now.under_way || now.state === "unknown" ? null : false);
+}
 async function act(o, action) {
   const out = o.outcomes[action], missing = action === "confirm" && o.answer !== "ready";
   const words = {
@@ -36,7 +41,8 @@ async function act(o, action) {
   }
   const yes = await ask({...words, lines: [["退给你", usd(out.back)], ["卖家净得", usd(out.seller)], ["维护费", usd(out.fee)]]});
   if (!yes) return;
-  const said = await api("orders/" + o.order + "/" + action, {amount: o.amount, agreed: true, without_answer: missing});
+  const said = await change("orders/" + o.order + "/" + action, {amount: o.amount, agreed: true, without_answer: missing}, {name: words.yes, about: o.order,
+    happened: () => endedAs(api("orders/" + o.order), action), again: () => Promise.all([loadOrders(true), loadState()])});
   rows = [];  // the seller's record has changed: ask again, and do not show the old score until then
   for (const id of ["offers", "excluded"]) $(id).replaceChildren();
   toast(said.already ? "这一单之前已经处理过，没有重复扣款。" : "已完成：" + DONE[said.state][0]);

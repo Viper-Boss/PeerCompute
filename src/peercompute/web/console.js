@@ -38,7 +38,26 @@ async function refresh(forms) {
     timer = setTimeout(() => refresh(), working ? 1200 : 4000);
   }
 }
-const send = (path, body) => api(path, body || {});
+// What one sees afterwards if an action took effect. [state of the page, what was sent] -> true, false, or null for not known.
+const same = (now, wanted) => Object.entries(wanted).every(([k, v]) => k === "version" || JSON.stringify(now[k]) === JSON.stringify(v));
+const onBoard = (o, name) => (o.listings || []).find(l => l.name === name);
+const SEEN = {
+  pause: ["暂停接单", s => s.status.paused], resume: ["恢复接单", s => !s.status.paused],
+  price: ["修改价格", (s, b) => b.pricing ? same(s.owner.pricing || {}, b.pricing) : s.owner.price === b.price],
+  idle: ["修改闲时策略", (s, b) => same(s.owner.idle || {}, b)],
+  "idle-allow": ["授权闲时出售", s => Boolean(s.owner.idle && s.owner.idle.allowed)], "idle-revoke": ["撤销闲时授权", s => !(s.owner.idle && s.owner.idle.allowed)],
+  publish: ["更新挂牌", (s, b) => s.owner.listings && (onBoard(s.owner, b.name) || {revision: 0}).revision > b.revision],
+  withdraw: ["下架", (s, b) => s.owner.listings && (onBoard(s.owner, b.name) || {}).state !== "active"],
+  recover: ["退回没有记录的订单", s => !s.status.recovery || !Object.values(s.status.recovery.waiting).includes("not_here")],
+  collect: ["领取待领款项", s => s.owner.income && s.owner.income.earned.kept === "0"]};
+function send(path, body = {}) {
+  if (!SEEN[path]) return api(path, body);
+  const [name, seen] = SEEN[path];
+  return change(path, body, {name, again: () => refresh(true), happened: async () => {
+    const now = await api("state"), done = seen(now, body);
+    return done || done !== null && !now.owner.sending && now.owner.sending !== null ? Boolean(done) : null;
+  }});
+}
 
 let liveText = "";
 function showLive(s, o) {
@@ -134,7 +153,7 @@ function showIncome(s, o) {
     const e = i.earned, line = el("p", "small dim", "已验收 " + e.orders + " 单 · 被拒收 " + e.rejected + " 单 · 已退款 " + e.refunded + " 单。待结算和处理中都不是收入：买家仍可能拒收，没交付会全额退款。", box);
     if (BigInt(e.kept)) {
       note(box, "有 " + usd(e.kept) + " 没能转给你（可能当时币被暂停，或账户被冻结），没有算进已到账。款项由合约替你留着，只能转到你的地址。", "amber");
-      button(el("div", "row", null, box), "领取待领款项", "do", async () => { await send("collect", {}); toast("已领取。"); await refresh(); }).id = "collect";
+      button(el("div", "row", null, box), "领取待领款项", "do", async () => { const said = await send("collect"); toast(said.collected.length ? "已领取。" : "没有待领款项，可能已经领取过。"); await refresh(); }).id = "collect";
     }
     if (e.rejected) { const go = el("a", "", "去看拒收与申诉", null); go.href = "#cases"; line.append(" ", go); }
   }
@@ -228,8 +247,8 @@ function showPrice(o) {
     const [body, lines] = read();
     if (!await ask({title: "修改价格", lines, yes: "保存并更新挂牌", agree: "我同意按新价格接受新订单。",
       warn: "会写入配置文件，并向测试链发送挂牌更新。" + (o.idle && o.idle.enabled ? "闲时授权会失效，需要重新授权。" : "")})) return;
-    const said = await send("price", {version, ...body}), bad = said.listings.filter(l => !l.updated);
-    await refresh(true); toast(bad.length ? "价格已保存，但挂牌没有更新。买家暂时无法下单，请在下方重新挂牌。" : "价格已生效，更新了 " + said.listings.length + " 个挂牌。", bad.length > 0);
+    const said = await send("price", {version, ...body}), bad = said.listings.filter(l => l.updated === false), open = said.listings.some(l => l.updated === null);
+    await refresh(true); toast(open ? "价格已保存，挂牌是否更新待核实。请稍后看“我的挂牌”是否与设置一致，再决定是否重新挂牌。" : bad.length ? "价格已保存，但挂牌没有更新。买家暂时无法下单，请在下方重新挂牌。" : "价格已生效，更新了 " + said.listings.length + " 个挂牌。", open || bad.length > 0);
   });
 }
 function showIdle(o, s) {
@@ -274,7 +293,7 @@ function showListings(o) {
   el("h2", "", "我的挂牌", box);
   if (!o.market) { note(box, "卖家程序没有加 --market，只接受直连订单，不收维护费，也没有挂牌。"); return; }
   if (o.listings === null) { note(box, "暂时读不到测试链上的挂牌。", "red"); return; }
-  const renew = async name => { await send("publish", {name, lifetime: 86400}); await refresh(); toast("挂牌已更新，有效期 24 小时。"); };
+  const renew = async name => { await send("publish", {name, lifetime: 86400, revision: (onBoard(o, name) || {revision: 0}).revision}); await refresh(); toast("挂牌已更新，有效期 24 小时。"); };
   if (o.listings.length) table(box, [{name: "名称"}, {name: "状态"}, {name: "内容"}, {name: "有效期至"}, {name: "操作"}], o.listings.map(l => {
     const row = el("span", "row"), guarded = o.idle && o.idle.enabled && o.idle.listing === l.name;
     if (guarded) el("span", "dim", "由闲时策略管理", row);

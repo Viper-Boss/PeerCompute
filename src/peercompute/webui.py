@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import AfterValidator, Field
 
 from .buyer import BuyerError, ProviderRefused, UnusableRecord
-from .chain import UNREACHABLE, ChainError, NotSigned
+from .chain import UNREACHABLE, ChainError, NotSigned, Unsure
 from .disputes import DisputeError
 from .failover import Blocked
 from .local import LockedError
@@ -48,9 +48,10 @@ HEADERS = {
 class Problem(Exception):
     """Something to tell the user. `message` is written here, never taken from a seller."""
 
-    def __init__(self, code: str, message: str, status: int = 409, retry_after: int | None = None):
+    def __init__(self, code: str, message: str, status: int = 409, retry_after: int | None = None, unsure: bool = False):
         super().__init__(message)
         self.code, self.message, self.status, self.retry_after = code, message, status, retry_after
+        self.unsure = unsure  # it may have happened or not: the page has to look before anybody tries again
 
 
 # Codes of the seller's program. Only these words are shown, whatever else a seller sends.
@@ -73,6 +74,8 @@ REFUSALS = {
     "idle_off": "闲时出售没有开启。", "still_paused": "暂时无法核对测试链上的订单，仍保持暂停。请稍后再试。",
     "not_metered": "这个卖家不提供按量计费。", "cancelled": "这一单已经取消。如果付过款，会全额退回。", "bad_request": "超过卖家允许的长度或金额，没有付款。",
     "stale": "两台电脑的时间相差太大，请校准时间后再试。", "bad_prompt": "问题与签名不符，或超过约定的长度。", "too_late": "剩余时间不够，卖家正在全额退款。", "unknown_order": "卖家不认识这一单。",
+    "still_kept": "款项现在还转不出来，没有生效，仍由合约替你留着。可能币仍被暂停，或账户仍被冻结。也可能已在别处领取，请刷新核对。",
+    "listing_moved": "这个挂牌刚刚在别处更新过，没有重复操作。请刷新后再看。",
     "needs_market": "这项功能需要用 --market 启动卖家程序。", "not_listed": "没有这个名称的有效挂牌。",
 }
 # About appeals, see disputes.py. None of these touches the money.
@@ -165,6 +168,11 @@ NOT_CONFIRMED = {
 }
 
 
+UNSURE = "测试链没有回应，这次操作可能已经生效，也可能还没有。待核实：请稍后刷新，按原来的订单或挂牌核对，先不要重复操作。"
+MAYBE_PAID = "待核实：测试链上还没有看到付款。报价到期前仍可能入账，请勿重复购买。"
+UNDER_WAY = "待核实：这一单有一笔交易已经发出，还没有入块。有结果之前不要重复操作，稍后会自动更新。"
+
+
 def explain(error: BaseException) -> Problem:
     """Chinese words for whatever went wrong. Unknown errors are not quoted: they may contain what a seller wrote."""
     if isinstance(error, Problem):
@@ -172,6 +180,8 @@ def explain(error: BaseException) -> Problem:
     if isinstance(error, ProviderRefused):
         return Problem(error.code if error.code in REFUSALS else "refused",
                        REFUSALS.get(error.code, "卖家拒绝了这次请求。"), 409, error.retry_after)
+    if isinstance(error, Unsure):
+        return Problem("unsure", UNSURE, 503, unsure=True)
     if isinstance(error, DisputeError):
         return Problem("dispute_" + error.code, DISPUTES[error.code])
     if isinstance(error, Blocked):
@@ -261,8 +271,8 @@ def new_app(pages: dict[str, str]) -> FastAPI:
 
     def trouble(_, error: Exception):
         problem = explain(error)
-        return JSONResponse({"error": problem.code, "message": problem.message, "retry_after_s": problem.retry_after},
-                            problem.status)
+        said = {"error": problem.code, "message": problem.message, "retry_after_s": problem.retry_after}
+        return JSONResponse(said | {"unsure": True} if problem.unsure else said, problem.status)
 
     for kind in (Problem, BuyerError, ProtocolError, ChainError, LockedError, *UNREACHABLE):
         app.add_exception_handler(kind, trouble)
