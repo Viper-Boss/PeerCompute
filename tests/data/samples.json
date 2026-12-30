@@ -1,0 +1,39 @@
+{
+  "about": "Fixed texts, cut by hand into what a reader sees as one character. All counts were written by hand, not by a program. code_points is the unit of the orders. Nothing here comes from a model.",
+  "samples": {
+    "chinese": {
+      "clusters": ["你", "好", "，", "世", "界", "。", "模", "型", "在", "本", "机", "。"],
+      "code_points": 12, "utf8_bytes": 36, "utf16_units": 12, "graphemes": 12},
+    "combining": {
+      "note": "e + U+0301 looks like U+00E9 and is one character more. The last one is a with two marks",
+      "clusters": ["c", "a", "f", "e\u0301", " ", "=", " ", "c", "a", "f", "\u00e9", "?", "a\u0308\u0323"],
+      "code_points": 16, "utf8_bytes": 20, "utf16_units": 16, "graphemes": 13},
+    "skin": {
+      "note": "an emoji and its skin tone are two characters",
+      "clusters": ["\ud83d\udc4d\ud83c\udffd", "\ud83d\udc4b\ud83c\udfff", "好"],
+      "code_points": 5, "utf8_bytes": 19, "utf16_units": 9, "graphemes": 3},
+    "family": {
+      "note": "four people and three joiners; a woman, a joiner and a computer; one more sign",
+      "clusters": ["\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66", "\ud83d\udc69\u200d\ud83d\udcbb", "！"],
+      "code_points": 11, "utf8_bytes": 39, "utf16_units": 17, "graphemes": 3},
+    "flags": {
+      "note": "two letters for each country; England is a black flag with six tags",
+      "clusters": ["\ud83c\udde8\ud83c\uddf3", "\ud83c\uddea\ud83c\uddf8", "\ud83c\udff4\udb40\udc67\udb40\udc62\udb40\udc65\udb40\udc6e\udb40\udc67\udb40\udc7f"],
+      "code_points": 11, "utf8_bytes": 44, "utf16_units": 22, "graphemes": 3},
+    "variation": {
+      "note": "a heart as a picture, the same heart as text, a digit on a key",
+      "clusters": ["\u2764\ufe0f", "\u2764\ufe0e", "1\ufe0f\u20e3"],
+      "code_points": 7, "utf8_bytes": 19, "utf16_units": 7, "graphemes": 3},
+    "lines": {
+      "note": "CR and LF are two characters",
+      "clusters": ["a", "\r\n", "b", "\n", "c", "\r\n"],
+      "code_points": 8, "utf8_bytes": 8, "utf16_units": 8, "graphemes": 6},
+    "separators": {
+      "note": "characters that some programs take for the end of a line, although JSON may contain them as they are",
+      "clusters": ["一", "\u2028", "二", "\u2029", "三", "\u0085", "四"],
+      "code_points": 7, "utf8_bytes": 20, "utf16_units": 7, "graphemes": 7},
+    "mixed": {
+      "clusters": ["价", "格", "：", "\u00e9", "（", "e\u0301", "）", "\t", "\ud83d\udc69\ud83c\udffd\u200d\ud83d\udd2c", " ", "#", "1", "\u200b", "\r\n"],
+      "code_points": 19, "utf8_bytes": 44, "utf16_units": 22, "graphemes": 14}
+  }
+}
