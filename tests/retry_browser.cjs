@@ -311,6 +311,7 @@ async function main() {
     async "two windows ask the same"() {
       const [one, two] = [await open(), await open(390)], before = await books(), question = "示例问题 99";
       await rpc("evm_increaseTime", 600);  // nothing of the cases before is still open with the seller
+      await rpc("evm_mine");  // now, and not after the seller has made its offer, which would be over at once
       await line("lose", {nth: before.allowed ? 1 : 2, cut: true});
       await buy(one, before, question, "待核实");
       await unknown(one);
@@ -344,6 +345,7 @@ async function main() {
     async "the payment never reaches the chain, and the program is killed"() {  // nobody can say until the offer has run out
       const page = await open(390), before = await books();
       await rpc("evm_increaseTime", 600);
+      await rpc("evm_mine");
       await line("lose", {nth: before.allowed ? 1 : 2, what: "request", cut: true});
       await buy(page, before, undefined, "待核实");
       await unknown(page);
