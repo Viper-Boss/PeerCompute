@@ -27,7 +27,7 @@ from test_nodes import farm  # noqa: F401
 from test_pricing import ANCHOR, FOLLOW, exchange  # noqa: F401
 from typer.testing import CliRunner
 
-from peercompute import cli, devchain, idle, losslimit, negotiation, webui
+from peercompute import cli, devchain, idle, losslimit, negotiation, streaming, webui
 from peercompute.api import Requests, Shown, Wish
 from peercompute.buyer import BuyerError, BuyerService, LossUnknown, OverLossLimit, ProviderRefused
 from peercompute.chain import Unsure
@@ -146,6 +146,27 @@ def test_limit_lowered_or_damaged_while_the_money_is_authorised(world, monkeypat
     if not reserve:  # taken up again once the limit allows it, with the same question
         limit(w.buyer_home, None)
         assert w.buyer.collect(w.buyer.fund(URL, offer, "hello", 32), wait=20).ok
+
+
+def test_limit_lowered_in_the_very_last_look(world):
+    """The slot is kept, nothing had to be authorised, and only one step is left."""
+    w = world
+    w.chain.approve(PRICE)
+    with pytest.raises(OverLossLimit):
+        w.buyer.fund(URL, w.buyer.request_offer(URL, PRICE), "hello", 32, reserve=True, before_payment=lambda: limit(w.buyer_home, 1))
+    assert w.provider.status()["capacity"]["inference"]["reserved"] == 0
+    nothing_paid(w.chain, w.buyer_address, w.buyer.orders)
+
+
+def test_a_slot_that_was_kept_before_is_given_back(world):
+    w = world
+    offer = w.buyer.request_offer(URL, PRICE)
+    w.buyer.reserve(URL, offer)
+    limit(w.buyer_home, 1)
+    with pytest.raises(OverLossLimit):
+        w.buyer.fund(URL, offer, "hello", 32, reserve=True)
+    assert w.provider.status()["capacity"]["inference"]["reserved"] == 0
+    nothing_paid(w.chain, w.buyer_address, w.buyer.orders)
 
 
 def test_a_paid_order_is_resumed_whatever_the_limit_is_by_then(world, monkeypatch):
@@ -419,7 +440,9 @@ def test_a_program_cannot_go_around_the_limit(program, staged, monkeypatch):
     assert said.status_code == 402 and said.json()["error"]["code"] == "over_loss_limit" and "0.040499" in said.text and "没有付款" in said.text
     assert quotes == [], "no slot was asked for"
     (home / losslimit.FILE).write_text("{}")
-    assert (said := d.ask("k2")).status_code == 409 and said.json()["error"]["code"] == "loss_limit_unreadable"
+    with monkeypatch.context() as early:
+        early.setattr(d.requests, "_offers", lambda wish: pytest.fail("no seller need be looked for"))
+        assert (said := d.ask("k2")).status_code == 409 and said.json()["error"]["code"] == "loss_limit_unreadable"
     assert quotes == [] and d.spent() == 0 and d.funded() == 0 and d.w.backend.calls == 0
     assert d.http.post("/v1/limit", json={"most": None}).status_code == 404 and d.http.get("/api/limit").status_code == 404
     limit(home, 40_500)
@@ -579,12 +602,13 @@ def test_seller_carries_out_what_was_paid(world):
 
 
 @pytest.mark.parametrize("staged", [True, False])
-def test_seller_by_use_equal_and_one_over(by_use, staged):
+def test_seller_by_use_equal_and_one_over(by_use, staged, monkeypatch):
     w = by_use(staged=staged)
     buyer = w.buyer()
     loss = of(Tariff.of(w.service.info(), buyer.escrow, buyer.name).quote(5, 100)).seller()
     accept(w.service, loss - 1)
-    with pytest.raises(ProviderRefused, match="seller_loss_limit"):
+    with monkeypatch.context() as unsigned, pytest.raises(ProviderRefused, match="seller_loss_limit"):
+        unsigned.setattr(streaming, "sign", lambda *a: pytest.fail("signed"))
         w.buy(buyer)
     assert slots(w) == 0 and w.service.by_use[0]._count() == 0
     accept(w.service, loss)
