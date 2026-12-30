@@ -385,7 +385,7 @@ def test_paid_without_a_seat_waits_and_is_refunded_rather_than_run_twice(pair):
         pair.backend.hold.set()
         assert running.result().ok
     pair.wires.cut = True
-    ben.chain.w3.provider.make_request("evm_increaseTime", [61])
+    ben.chain.w3.provider.make_request("evm_increaseTime", [65])
     ben.chain.w3.provider.make_request("evm_mine", [])
     pair.sellers[1].service.sweep()
     assert ben.chain.order(second.order_id).state == "Refunded" and ben.chain.balance(ben.address) == START

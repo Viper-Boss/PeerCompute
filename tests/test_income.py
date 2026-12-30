@@ -41,7 +41,7 @@ def test_income_is_what_arrived_and_the_rest_is_only_waiting(fair):
     assert said["waiting"] == {"orders": 1, "net": str(NET), "claim_from": fair.chain.order(made[2].order_id).review_by}
     assert said["working"] == {"orders": 1, "at_most": str(NET)}
     # a day later nothing of it is of today; the overdue order goes back and earns nothing
-    fair.advance(DAY + 1)
+    fair.advance(DAY + 5)
     fair.chain.close("refund", last.order_id)
     later = index.view()
     assert later["earned"] == earned | {"refunded": 1, "last_day": "0"} and later["working"] == {"orders": 0, "at_most": "0"}

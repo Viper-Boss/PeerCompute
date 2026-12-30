@@ -121,7 +121,9 @@ class Store:
 
     def _open(self, path: Path) -> None:
         self.home, self._runs = path.parent, path.with_name("orders.runs")
-        os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+        # As a binary file: Windows cuts a last byte 0x1A off a text file that is opened for writing, and here that byte
+        # belongs to an order.
+        os.close(os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, "O_BINARY", 0), 0o600))
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA secure_delete=ON")
