@@ -94,6 +94,13 @@ pre {white-space:pre-wrap; margin:0; background:var(--field); border-radius:8px;
 summary {cursor:pointer; font-weight:600}
 .refused {border-left:3px solid var(--warn); padding:2px 0 2px 14px} .refused h3 {color:var(--warn)}
 .refused ul {margin-block:4px 0; padding:0; list-style:none; font-size:14px} .refused li {padding:6px 0; border-top:1px solid var(--line)} .refused li>span {flex:1 1 220px}
+/* whether an order was paid, in both languages (web/payment.js) */
+.two,.two>* {display:block} .two small {line-height:1.45} .payment .pill {white-space:normal}
+.payment,.allowances {border:1px solid var(--line); border-radius:8px; padding:14px 16px; font-size:14px}
+.payment[data-state=unknown],.payment[data-state=authorised_unpaid],.allowances {border-left:3px solid var(--warn)}
+.facts {grid-template-columns:repeat(3,1fr); gap:14px 20px} .facts dt,.facts dd {border:0; padding:0; text-align:left} .facts .main dd>.two>:first-child {font-size:18px; font-weight:600}
+.facts .row,.allowances li {gap:2px 12px} .facts .link {padding-block:0}
+.allowances ul {list-style:none; padding:0; margin-bottom:0} .allowances li {gap:4px 24px; padding:8px 0; border-top:1px solid var(--line); align-items:flex-start}
 [aria-busy=true] {opacity:.55}
 #own .panel {margin-bottom:12px} #own h2 {font-size:15px; white-space:nowrap} #own .spread {flex-wrap:nowrap} #own .spread .link {flex:none}
 details>*+* {margin-top:12px}
@@ -216,6 +223,7 @@ dialog::backdrop {background:#05090fcc}
   #who {font-size:12.5px}
   nav {order:3; flex:1 0 100%; overflow-x:auto; scrollbar-width:none; margin-inline:calc(-1*var(--gap)); padding-inline:calc(var(--gap) - 10px)}
   nav button,nav a {min-height:44px; padding-inline:10px}
+  .facts {grid-template-columns:1fr 1fr} .facts .link,.allowances .link {min-height:32px}
   .steps {flex-direction:column} .steps li {padding:0 0 14px 24px} .steps li:last-child {padding-bottom:0}
   .steps li::before {top:6px} .steps li:not(:last-child)::after {left:4px; right:auto; top:20px; bottom:-2px; border-top:0; border-left:2px solid var(--line)}
   .steps li small {display:inline-block; margin-left:0} .steps li b {display:inline-block; min-width:5.2em}
