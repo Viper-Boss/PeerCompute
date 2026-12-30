@@ -170,7 +170,8 @@ async function change(path, body, {name, happened, again, about = path}) {
       if (again) await again(now);
     });
     document.querySelector("main").prepend(box);
-    throw new Trouble("unsure", "待核实：" + name + "。没有收到回应，不确定是否已经生效。请点页面顶部的“去核实”。");
+    box.scrollIntoView({block: "center"});  // the button may be far below
+    throw new Trouble("unsure", "待核实：" + name + "。没有收到回应，不确定是否已经生效。请点“去核实”。");
   }
 }
 let toasting;
