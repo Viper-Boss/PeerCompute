@@ -16,6 +16,7 @@ from contextlib import contextmanager
 
 import httpx
 import pytest
+import requests
 from conftest import PRICE, START
 from metered_world import METERED, STEP, make_world
 from test_api import Page as StreamPage
@@ -465,7 +466,7 @@ def test_requests_at_the_same_time_do_not_stop_each_other(rpc, tmp_path):
     account = load_or_create_key(tmp_path / "buyer")
     devchain.faucet(rpc, deployment, account.address, START)
     chain = Chain(rpc, deployment, account).market()
-    requests = Requests(chain, tmp_path / "buyer", client=httpx.Client(trust_env=False), workers=6)
+    desk = Requests(chain, tmp_path / "buyer", client=httpx.Client(trust_env=False), workers=6)
     entries = {name: next(e.ref for e in trading.read_board(chain)[0] if e.seller == w.seller) for name, w in sellers.items()}
     wishes = [Wish(f"question {n}", max_spend=PRICE, max_chars=None if kind == "fixed" else 20, listing=entries["metered" if kind == "fixed" else kind],
                    billing="fixed" if kind == "fixed" else "metered", step=ANY_STEP if kind == "staged" else None)
@@ -474,7 +475,7 @@ def test_requests_at_the_same_time_do_not_stop_each_other(rpc, tmp_path):
     chain.w3.provider.make_request("evm_setAutomine", [False])
     try:
         with ThreadPoolExecutor(len(wishes)) as pool:
-            jobs = list(pool.map(lambda n: requests.begin(f"key {n}", wishes[n]), range(len(wishes))))
+            jobs = list(pool.map(lambda n: desk.begin(f"key {n}", wishes[n]), range(len(wishes))))
         assert all(job.done.wait(90) for job in jobs)
     finally:
         chain.w3.provider.make_request("evm_setAutomine", [True])
@@ -483,7 +484,7 @@ def test_requests_at_the_same_time_do_not_stop_each_other(rpc, tmp_path):
         assert [job.trouble and job.trouble.code for job in jobs] == [None] * len(jobs)
         assert sum(len(c.escrow.events.Funded.get_logs(from_block=0)) for c in chain.settlement_contracts()) == len(jobs)
     finally:
-        requests.close()
+        desk.close()
         for w in sellers.values():
             w.close()
 
@@ -564,20 +565,35 @@ def test_a_silent_chain_is_not_taken_for_an_answer(by_use, rpc, line):  # noqa: 
         one.hall.close()
 
 
-def test_hundreds_of_old_orders_cost_one_question(window, monkeypatch):
-    """The chain is only asked about those whose quote may still be paid."""
+@pytest.mark.parametrize("sent", [True, False], ids=["paid", "never paid"])
+def test_hundreds_of_old_orders_cost_a_few_questions(window, monkeypatch, sent):
+    """The chain is not asked about each of them. Counted below web3, which keeps its own reference to the provider's method."""
     one = window()
-    stream = w_stream = one.w.buy(one.buyer)
+    stream = one.w.buy(one.buyer)
     kept = json.loads((one.buyer.orders / f"{stream.order_id}.json").read_text(encoding="utf-8"))
-    kept["offer"]["quote"]["expiresAt"] = 1
-    for n in range(300):
-        (one.buyer.orders / f"0x{n:064x}.json").write_text(json.dumps(kept), encoding="utf-8")
-    asked, real = [], one.chain.w3.provider.make_request
-    monkeypatch.setattr(type(one.chain.w3.provider), "make_request", lambda self, method, params: (asked.append(method), real(method, params))[1])
-    assert payment.unclear(one.hall.chain, one.home) is None
-    assert len(asked) <= 5, asked
-    assert payment.still_open(one.hall.chain, one.home, "nobody asked this") is None and len(asked) <= 5
-    assert w_stream.fund_tx
+    kept["offer"]["quote"]["expiresAt"], kept["payment_sent"] = 1, sent
+    asked, real = [], requests.Session.request
+
+    def counted(self, method, url, *args, **more):
+        asked.append(url)
+        return real(self, method, url, *args, **more)
+
+    monkeypatch.setattr(requests.Session, "request", counted)
+
+    def cost():
+        asked.clear()
+        assert payment.unclear(one.hall.chain, one.home) is None
+        assert payment.still_open(one.hall.chain, one.home, "nobody asked this") is None
+        return len(asked)
+
+    def old(numbers):
+        for n in numbers:
+            (one.buyer.orders / f"0x{n:064x}.json").write_text(json.dumps(kept), encoding="utf-8")
+
+    old(range(1))
+    few = cost()
+    old(range(300))
+    assert 0 < cost() <= few
 
 
 def test_a_clear_no_is_a_kind_of_its_own():
