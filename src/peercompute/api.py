@@ -144,11 +144,15 @@ class Requests:
                 os.close(self._only)
                 self._only = None
 
-    def _alone(self) -> None:
-        """Only one program at a time may order from this folder, or two of them could pay for the same key."""
+    def _alone(self, then: str) -> None:
+        """Only one program at a time may order from this folder, or two of them could pay for the same key. It keeps the folder until it
+        ends, so waiting does not help."""
         with self._lock:
             if self._only is None:
-                self._only = hold_lock(self.home / "requests.lock")
+                try:
+                    self._only = hold_lock(self.home / "requests.lock")
+                except LockedError:
+                    raise Problem("folder_taken", f"这个文件夹里已有另一个程序在处理按量订单，同一时间只能有一个。{then}") from None
 
     def _sql(self, sql: str, *args) -> list[tuple]:
         with self._lock:
@@ -220,7 +224,7 @@ class Requests:
         named, body = self._named(key), wish.digest()
         steps = "steps:" + body  # an earlier program must not take the key of such an order for unused
         with self._lock:
-            self._alone()
+            self._alone("没有付款。请在那个程序里按量下单，或先关闭它。固定价订单不受影响。")
             row = next(iter(self._sql("SELECT body, kind, order_id, cap FROM requests WHERE key=?", named)), None)
             if row and row[0] not in (body, steps):
                 raise Problem("other_body", "这个 Idempotency-Key 已用于另一个请求。没有付款。", 422)
@@ -535,7 +539,7 @@ class Requests:
         """Read on after a restart of this program. Starts and pays nothing that was not started or paid."""
         buyer, stream = self._stream(order_id)
         with self._lock:
-            self._alone()
+            self._alone("订单没有变化。请在那个程序里继续阅读，或先关闭它。")
             running = any(j.order == order_id and not j.over for j in self.jobs.values())
             if stream.problems is None and not running and not self._again(stream.key or order_id, buyer.name, order_id, 0):
                 raise Problem("not_funded", "这一单没有付款，没有内容可读。", 409)
