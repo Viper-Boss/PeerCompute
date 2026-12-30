@@ -56,7 +56,7 @@ async function main() {
     await card.getByRole("button", {name: goesOn ? "验收并付款" : "拒收"}).click();
     await dialog.getByRole("checkbox").check();
     await dialog.getByRole("button", {name: goesOn ? "验收并付款" : "拒收"}).click();
-    await card.getByText(goesOn ? "已验收付款" : /已拒收/).first().waitFor({timeout: 15000});
+    await card.getByText(goesOn ? "已结算" : /已拒收/).first().waitFor({timeout: 15000});
     await context.close();
   }
   assert.deepEqual(seen, []);

@@ -115,7 +115,7 @@ async function main() {
     await picture(page, "stream-order-" + size);
     if (size === "wide") { await first.getByRole("button", {name: "验收并付款"}).click(); await agree(page, "验收并付款"); }
     else { await first.getByRole("button", {name: "拒收"}).click(); await agree(page, "拒收"); }
-    await first.getByText(size === "wide" ? "已验收付款" : "已拒收").waitFor({timeout: 15000});
+    await first.getByText(size === "wide" ? "已结算" : "已拒收").waitFor({timeout: 15000});
     if (size === "narrow") await disputed(page, seller, first);
     await page.getByRole("tab", {name: "维护费"}).click();
     await page.getByText("账目相符").waitFor();

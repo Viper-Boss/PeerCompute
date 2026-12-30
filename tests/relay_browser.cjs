@@ -85,7 +85,7 @@ async function main() {
     await old.getByRole("button", {name: "查看结果"}).or(old.getByRole("button", {name: "收起结果"})).first().waitFor();
     await old.getByRole("button", {name: "验收并付款"}).click();
     await agree(page, "确认验收");
-    await page.locator("#orders article", {hasText: "已验收付款"}).first().waitFor({timeout: 15000});
+    await page.locator("#orders article", {hasText: "已结算"}).first().waitFor({timeout: 15000});
     await page.getByRole("tab", {name: "找算力"}).click();
     await box.getByRole("button", {name: "恢复网络"}).click();
     await box.getByText("两个网段相通").waitFor();

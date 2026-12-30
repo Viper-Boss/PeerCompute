@@ -175,7 +175,7 @@ async function main() {
     if (size === "wide") {
       await order.getByRole("button", {name: "验收并付款"}).click();
       await agree(page, "确认验收");
-      await order.getByText("已验收付款").waitFor({timeout: 15000});
+      await order.getByText("已结算").waitFor({timeout: 15000});
     } else {
       await order.getByRole("button", {name: "拒收"}).click();
       if (folder) await page.screenshot({path: path.join(folder, "reject-" + size + ".png")});
@@ -210,7 +210,7 @@ async function main() {
     assert.equal(await nonce(buyer), before + 2);
     await second.getByRole("button", {name: "验收并付款"}).click();
     await agree(page, "确认验收");
-    await second.getByText("已验收付款").waitFor({timeout: 15000});
+    await second.getByText("已结算").waitFor({timeout: 15000});
     await page.reload();
     await page.getByRole("tab", {name: "我的订单"}).click();
     await page.locator("#orders article").first().waitFor();

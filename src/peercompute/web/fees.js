@@ -1,5 +1,5 @@
 "use strict";
-const WAYS = {Funded: "待交付", Delivered: "待验收", Settled: "已验收", Rejected: "已拒收", Refunded: "已退款"};
+const WAYS = {Funded: "待交付", Delivered: "待验收", Settled: "已结算", Rejected: "已拒收", Refunded: "已退款"};
 // The only figures that are meant to be passed on. What is too small is withheld, not shown as zero.
 function showWeeks(root, r) {
   const box = el("div", "panel stack", null, root), top = el("div", "row spread", null, box);

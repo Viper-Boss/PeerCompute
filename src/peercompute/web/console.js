@@ -131,7 +131,7 @@ function showIncome(s, o) {
       ["近 24 小时到账", money(i.earned.last_day), COIN],
       ["待结算", money(i.waiting.net), COIN + "，" + i.waiting.orders + " 单等买家决定" + (i.waiting.claim_from ? "；最早 " + moment(i.waiting.claim_from) + " 后可自行收款" : "")],
       ["处理中，最多可得", money(i.working.at_most), COIN + "，" + i.working.orders + " 单"]]);
-    const e = i.earned, line = el("p", "small dim", "已验收 " + e.orders + " 单 · 被拒收 " + e.rejected + " 单 · 已退款 " + e.refunded + " 单。待结算和处理中都不是收入：买家仍可能拒收，没交付会全额退款。", box);
+    const e = i.earned, line = el("p", "small dim", "已结算 " + e.orders + " 单 · 被拒收 " + e.rejected + " 单 · 已退款 " + e.refunded + " 单。待结算和处理中都不是收入：买家仍可能拒收，没交付会全额退款。", box);
     if (BigInt(e.kept)) {
       note(box, "有 " + usd(e.kept) + " 没能转给你（可能当时币被暂停，或账户被冻结），没有算进已到账。款项由合约替你留着，只能转到你的地址。", "amber");
       button(el("div", "row", null, box), "领取待领款项", "do", async () => { await send("collect", {}); toast("已领取。"); await refresh(); }).id = "collect";

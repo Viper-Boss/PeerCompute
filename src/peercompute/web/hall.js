@@ -2,7 +2,7 @@
 const STATES = {available:["可开工","green"], busy:["槽位已满","amber"], full:["订单已满","amber"], paused:["已暂停",""],
   unreachable:["连不上","red"], "capacity unknown":["容量未知",""], "differs from listing":["与挂牌不符","red"],
   "cut off":["模拟断网，联系不上","red"], unconfirmed:["未确认，不接新单","amber"]};
-const DONE = {None:["未入账","amber"], Funded:["已锁款，待交付","amber"], Delivered:["已交付，待你决定","green"], Settled:["已验收付款",""],
+const DONE = {None:["未入账","amber"], Funded:["已锁款，待交付","amber"], Delivered:["已交付，待你决定","green"], Settled:["已结算",""],
   Rejected:["已拒收",""], Refunded:["已全额退款",""], unknown:["状态未知","red"], unusable:["记录不可用","red"], unpaid:["没有付款",""]};
 let rows = [], picked = null, draft = null, quoteTimer = null, open = new Set(), openCases = new Set(), openWhy = new Set();
 let replacing = null;  // the ended order whose question may go to another seller

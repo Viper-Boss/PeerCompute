@@ -67,7 +67,7 @@ async function main() {
     await card.getByRole("button", {name: "验收并付款"}).click();
     await dialog.getByRole("checkbox").check();
     await dialog.getByRole("button", {name: "验收并付款"}).click();
-    await card.getByText("已验收付款").waitFor({timeout: 15000});
+    await card.getByText("已结算").waitFor({timeout: 15000});
     await context.close();
   }
   assert.deepEqual(seen, []);
