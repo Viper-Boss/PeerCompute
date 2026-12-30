@@ -418,6 +418,8 @@ export function checkReceipt(kind, { offer, contract, id, request, prompt, outpu
   ]) if (bad) throw new Error(`the receipt does not fit: ${problem}`);
 }
 
+/** The one listing of that name in this market. Its text is whatever its publisher wrote; whose it is, how long it counts and whether
+ *  it is still the newest word of that publisher says the chain alone. */
 export async function fromBoard(chain, { listings, contract, name }) {
   const board = FORMAT.contracts.listings, topic = hex(keccak(utf8(board.listed)));
   const latest = new Map();
@@ -426,14 +428,20 @@ export async function fromBoard(chain, { listings, contract, name }) {
     let said;
     try {
       said = parse(raw.subarray(at + 32, at + 32 + long).toString("utf8"));
+      if (typeof said.name !== "string" || hex(keccak(utf8(said.name))) !== log.topics[2]) continue;
     } catch {
       continue; // unreadable for everybody
     }
-    const seller = "0x" + log.topics[1].slice(26);
-    if (hex(keccak(utf8(String(said.name)))) !== log.topics[2]) continue;
-    latest.set(seller + said.name, { seller, revision: small(number(raw.subarray(0, 32))), until: small(number(raw.subarray(32, 64))), ...said });
+    const known = { seller: "0x" + log.topics[1].slice(26), revision: small(number(raw.subarray(0, 32))), until: small(number(raw.subarray(32, 64))) };
+    latest.set(known.seller + said.name, { ...known, ...said, ...known }); // twice: the order of the names stays as records have it
   }
-  const found = [...latest.values()].filter((l) => same(String(l.market), contract) && l.until > now() && l.name === name);
+  const found = [];
+  for (const l of latest.values()) {
+    if (!same(String(l.market), contract) || l.until <= now() || l.name !== name) continue;
+    // A later word that cannot be read, or that takes the service back, does not bring the earlier one back.
+    const [newest] = await chain.read(listings, "revisionOf(address,bytes32)", ["address", "bytes32"], [l.seller, hex(keccak(utf8(name)))]);
+    if (number(newest) === BigInt(l.revision)) found.push(l);
+  }
   if (found.length !== 1) throw new Error("no such listing in this market");
   return found[0];
 }
