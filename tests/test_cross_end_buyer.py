@@ -34,11 +34,12 @@ CLOSING = ("confirm", "reject", "claim")
 BROWSER = """
 const fs = require("node:fs"), vm = require("node:vm"), given = JSON.parse(fs.readFileSync(0, "utf8")), known = {};
 class Node {
-  constructor(tag) { Object.assign(this, {tag, kids: [], own: "", style: {}, dataset: {}, hidden: false, value: "", className: ""}); this.classList = {add() {}, toggle() {}}; }
+  constructor(tag) { Object.assign(this, {tag, kids: [], own: "", style: {}, dataset: {}, hidden: false, value: "", className: ""}); this.classList = {add() {}, toggle() {}, contains: name => this.className.split(" ").includes(name)}; }
   get childElementCount() { return this.kids.length; }
   get children() { return this.kids; }
   get firstElementChild() { return this.kids[0]; }
   get lastElementChild() { return this.kids[this.kids.length - 1]; }
+  get lastChild() { return this.kids[this.kids.length - 1]; }
   get textContent() { return this.own + this.kids.map(k => k.textContent ?? k).join(" "); }
   set textContent(text) { this.own = String(text); this.kids = []; }
   get seen() { return this.hidden ? "" : [this.own, ...this.kids.map(k => k.seen ?? k)].filter(Boolean).join(" | "); }
@@ -218,7 +219,8 @@ def both(rpc, tmp_path, words):
 
 
 def said_of_it(view):
-    return {k: v for k, v in view.items() if k not in OWN}
+    paid = {k: v for k, v in view["payment"].items() if k not in ("next", "until", "code")}  # as above: only one of them reads
+    return {k: v for k, v in view.items() if k not in OWN} | {"payment": paid}
 
 
 def patience(seconds):

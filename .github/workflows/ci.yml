@@ -17,13 +17,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, python: "3.11", parts: "1 2 3 0" }
-          - { os: ubuntu-24.04, python: "3.13", parts: "1 2 3 0" }
-          # Slower, so each quarter has a machine of its own. Half of the files took 46 of the 60 minutes.
-          - { os: windows-2025, python: "3.12", parts: "1", part: " / part 1 of 4" }
-          - { os: windows-2025, python: "3.12", parts: "2", part: " / part 2 of 4" }
-          - { os: windows-2025, python: "3.12", parts: "3", part: " / part 3 of 4" }
-          - { os: windows-2025, python: "3.12", parts: "0", part: " / part 4 of 4" }
+          - { os: ubuntu-24.04, python: "3.11", parts: "1 2 3", part: " / half 1 of 2" }
+          - { os: ubuntu-24.04, python: "3.11", parts: "4 5 0", part: " / half 2 of 2" }
+          - { os: ubuntu-24.04, python: "3.13", parts: "1 2 3", part: " / half 1 of 2" }
+          - { os: ubuntu-24.04, python: "3.13", parts: "4 5 0", part: " / half 2 of 2" }
+          # Slower, so each sixth has a machine of its own. A quarter of the files took up to 55 of the 60 minutes.
+          - { os: windows-2025, python: "3.12", parts: "1", part: " / part 1 of 6" }
+          - { os: windows-2025, python: "3.12", parts: "2", part: " / part 2 of 6" }
+          - { os: windows-2025, python: "3.12", parts: "3", part: " / part 3 of 6" }
+          - { os: windows-2025, python: "3.12", parts: "4", part: " / part 4 of 6" }
+          - { os: windows-2025, python: "3.12", parts: "5", part: " / part 5 of 6" }
+          - { os: windows-2025, python: "3.12", parts: "0", part: " / part 6 of 6" }
     env:
       UV_PYTHON: ${{ matrix.python }}
     steps:
@@ -48,12 +52,12 @@ jobs:
       - name: Committed contract artifacts are current
         run: uv run --locked python scripts/sync_artifacts.py --check
       - name: Python tests
-        # Every file, in four parts, two at a time where one machine does all.
+        # Every file, in six parts, two at a time where one machine does several.
         # Not with `&`: programs started that way ignore the interrupt that the acceptance runs end them with.
         shell: bash
         run: |
           failed=0
-          printf '%s\n' ${{ matrix.parts }} | xargs -P 2 -I{} sh -c 'uv run --locked pytest -ra --durations=10 $(ls tests/test_*.py | awk "NR % 4 == {}") > part-{}.log 2>&1' || failed=1
+          printf '%s\n' ${{ matrix.parts }} | xargs -P 2 -I{} sh -c 'uv run --locked pytest -ra --durations=10 $(ls tests/test_*.py | awk "NR % 6 == {}") > part-{}.log 2>&1' || failed=1
           cat part-*.log
           exit $failed
         env:

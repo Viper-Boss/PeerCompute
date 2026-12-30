@@ -92,7 +92,7 @@ def keep_what_is_signed(path: Path) -> None:
         answer = "no answer"
         try:
             said = call(self, method, url, body, timeout)
-            answer = "taken"
+            answer = "over" if said.get("over") else "taken"  # over: it came after the end of the order, and changes nothing
             return said
         except ProviderRefused as error:
             answer = error.code

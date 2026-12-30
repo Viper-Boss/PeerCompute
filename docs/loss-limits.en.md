@@ -151,7 +151,7 @@ This is how the Python programs do it. The [Node examples](#7-node-examples) che
 | `loss_limit_unreadable` | The file cannot be read, or the loss of this quote cannot be computed | Set the limit again or remove it. If the loss cannot be computed, choose another seller |
 | `seller_loss_limit` | Above the seller's limit | By use: a shorter question or answer. Fixed price: another seller |
 
-Nothing is paid and nothing is run. If the refusal comes after the allowance, the test-coin allowance may remain, and the message says so. An allowance is not a payment.
+Nothing is paid and nothing is run. If the refusal comes after the allowance, the test-coin allowance may remain, and the message says so. [An allowance is not a payment](payment-states.en.md#3-an-allowance-is-not-a-payment).
 
 If an order with a fixed price is refused just before the payment, the seller gets the slot back and that quote cannot be used again. Ask for a new one.
 

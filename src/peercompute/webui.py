@@ -48,9 +48,11 @@ HEADERS = {
 class Problem(Exception):
     """Something to tell the user. `message` is written here, never taken from a seller."""
 
-    def __init__(self, code: str, message: str, status: int = 409, retry_after: int | None = None, unsure: bool = False):
+    def __init__(self, code: str, message: str, status: int = 409, retry_after: int | None = None, unsure: bool = False,
+                 order: str | None = None):
         super().__init__(message)
         self.code, self.message, self.status, self.retry_after = code, message, status, retry_after
+        self.order = order  # another one, which has to be looked at first
         self.unsure = unsure  # it may have happened or not: the page has to look before anybody tries again
 
 
@@ -172,6 +174,10 @@ NOT_CONFIRMED = {
 
 UNSURE = "测试链没有回应，这次操作可能已经生效，也可能还没有。待核实：请稍后刷新，按原来的订单或挂牌核对，先不要重复操作。"
 MAYBE_PAID = "待核实：测试链上还没有看到付款。报价到期前仍可能入账，请勿重复购买。"
+ALLOWING = "待核实：授权测试币的交易已经发出，还没有结果。这一单还没有付款，请先不要重复操作。"
+NEVER_PAID = "没有付款，报价已过期。这一单不会再扣款。"
+STOPPED = "没有付款。这一单在付款之前就停下了。"
+UNREACHED = "连不上测试链，暂时不知道订单状态。"
 UNDER_WAY = "待核实：这一单有一笔交易已经发出，还没有入块。有结果之前不要重复操作，稍后会自动更新。"
 
 
@@ -182,6 +188,20 @@ def _own_limit(error: BuyerError, authorised: bool) -> Problem:
                        f"{plain(error.limit)}。没有付款，也没有运行。{left}", 402)
     return Problem("loss_limit_unreadable", "本机设了每单损失限额，但限额文件无法读取，或这一单可能的损失无法算出，所以不下新单。"
                    f"没有付款。请重新设置限额。{left}", 409)
+
+
+def of_payment(payment: dict, trouble: Problem | None) -> tuple[str | None, str | None]:
+    """Words and code for how a payment stands. What a job heard while it was unknown does not count once it is certain."""
+    if payment["state"] == "unknown":
+        return (trouble.message if trouble else {"payment": MAYBE_PAID, "authorisation": ALLOWING}.get(payment["about"])), (
+            trouble.code if trouble else "maybe_paid")
+    if trouble and trouble.unsure:
+        trouble = None
+    if payment["code"] == "expired" and trouble is None:
+        return NEVER_PAID, "expired"
+    if trouble is None and payment["state"] in ("not_authorised", "authorised_unpaid") and payment["next"] != "wait":
+        return STOPPED, None
+    return trouble and trouble.message, trouble and trouble.code
 
 
 def plain(units_of_coin: int) -> str:
@@ -205,7 +225,7 @@ def explain(error: BaseException) -> Problem:
     if isinstance(error, DisputeError):
         return Problem("dispute_" + error.code, DISPUTES[error.code])
     if isinstance(error, Blocked):
-        return Problem(error.code, BLOCKED[error.code], retry_after=error.wait)
+        return Problem(error.code, BLOCKED[error.code], retry_after=error.wait, order=error.order)
     if isinstance(error, NotConfirmed):
         return Problem("not_confirmed", NOT_CONFIRMED[error.code])
     if isinstance(error, UnusableRecord):
@@ -291,7 +311,8 @@ def new_app(pages: dict[str, str]) -> FastAPI:
 
     def trouble(_, error: Exception):
         problem = explain(error)
-        said = {"error": problem.code, "message": problem.message, "retry_after_s": problem.retry_after}
+        said = {"error": problem.code, "message": problem.message, "retry_after_s": problem.retry_after,
+                **({"order": problem.order} if problem.order else {})}
         return JSONResponse(said | {"unsure": True} if problem.unsure else said, problem.status)
 
     for kind in (Problem, BuyerError, ProtocolError, ChainError, LockedError, *UNREACHABLE):

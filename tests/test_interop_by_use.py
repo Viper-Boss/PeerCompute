@@ -390,7 +390,7 @@ def test_node_sells_over_lost_connections(stall):
 
 def test_repeated_requests_reach_node_once(stall):
     """Quote, start, confirmation and stop, each several times, and none of somebody else."""
-    w = stall()
+    w = stall(patience=15)  # longer than all of this takes on a slow computer; after that the order would be over
     buyer = w.buyer()
     buyer._received = lambda *a, **k: None  # by hand below
     asked = buyer.quote(w.url, w.seller, 5, 100, 50_000)

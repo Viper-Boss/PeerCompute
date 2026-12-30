@@ -12,9 +12,9 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import ValidationError
 
-from . import exposure, losslimit, recovery
+from . import exposure, losslimit, payment, recovery
 from .backends import is_loopback
-from .chain import UNREACHABLE, Chain, ChainError, NotSigned, Order
+from .chain import UNREACHABLE, Chain, ChainError, NotSigned, Order, Refused, Unsure
 from .fleet import SeatProof, check_proof
 from .local import file_lock, read_private, write_private
 from .protocol import (
@@ -83,6 +83,31 @@ def require_loss_limit(home: Path, quote) -> None:
         raise OverLossLimit(over.loss, over.limit) from None
     except exposure.Unknown:
         raise LossUnknown("what this order could cost in a dispute cannot be computed, so your limit refuses it") from None
+
+
+BLOCKED = {
+    "unreachable": "the test chain cannot be asked about order {}",
+    "maybe_paid": "the payment of order {} may still go through",
+    "unreadable": "the record of order {} is damaged and its quote may still be paid",
+    "in_progress": "another program is working on the orders, order {} among them",
+    "not_delivered": "order {} is paid and the seller can still deliver",
+    "refund_due": "order {} is paid and overdue; get the refund first",
+    "undecided": "order {} was delivered; accept or reject it first",
+    "same_question": "the same question is still with the seller of order {}",
+    "other_market": "the same question is still open in the other market, order {}",
+    "already_switched": "order {} was already replaced by another purchase",
+    "same_seller": "order {} was with this very seller",
+    "no_record": "there is no record of order {} here",
+}
+
+
+class Blocked(BuyerError):
+    """Nothing was paid and the question went nowhere. `order` is the one to ask about instead."""
+
+    def __init__(self, code: str, order: str, wait: int | None = None):
+        super().__init__(BLOCKED[code].format(order) + "; nothing was paid and your question was not sent."
+                         f" See `buyer status {order}`")
+        self.code, self.order, self.wait = code, order, wait
 
 
 class UnusableRecord(BuyerError):
@@ -367,7 +392,8 @@ class BuyerService:
         self.chain.require_quiet(order_id)
         try:
             self.require_loss_limit(offer.quote)
-        except BuyerError:
+            payment.require_certain(self.chain, self.home, Blocked, wait=60, folders=("staged", "streams"))  # the others: see failover.py
+        except (BuyerError, ChainError, *UNREACHABLE):
             if reserved:  # maybe before this call
                 with suppress(BuyerError, ConnectionError):
                     self.release(url, order_id)
@@ -422,6 +448,8 @@ class BuyerService:
             if self.chain.block_time() > purchase.offer.quote.expiresAt:
                 raise ChainError("InvalidQuote: the quote has expired; nothing was authorised or paid")
             self.chain.require_quiet(purchase.order_id)  # an earlier attempt may have sent it already
+            if purchase.payment_sent is not False and self.chain.sending():  # in the next block it may come too late, but it is still under way
+                raise Unsure("a transaction that was sent is under way")
             if purchase.payment_sent is not False:  # it is not paid once more, but nothing is given back or forgotten either
                 self.require_loss_limit(purchase.offer.quote)
             try:
@@ -438,19 +466,21 @@ class BuyerService:
                             (self.orders / f"{purchase.order_id}.json").unlink(missing_ok=True)
                 raise
             # From here on the payment may have happened, whatever is heard of it. The slot is kept.
+            first = purchase.payment_sent is False
             purchase.payment_sent = True
             self._write(purchase)
             try:
                 purchase.fund_tx = self.chain.fund_offer(purchase.offer)
-            except NotSigned:
-                self._unpaid(purchase, reserve)
+            except Refused as error:
+                if first or isinstance(error, NotSigned):  # else it says nothing about the earlier attempt
+                    self._unpaid(purchase, reserve)
                 raise
         else:
             purchase.fund_tx = self.chain.find_fund_tx(purchase.order_id)
         self._write(purchase)
 
     def _unpaid(self, purchase: Purchase, reserved: bool) -> None:
-        """The account would not sign. Unless an earlier payment is under way, nothing was paid and nothing is left."""
+        """The account would not sign, or the contract would not take it. Unless an earlier payment is under way, nothing was paid and nothing is left."""
         with suppress(ChainError, ConnectionError, *UNREACHABLE):
             if self.chain.sending() or self.chain.order(purchase.order_id).state != "None":
                 return
@@ -473,7 +503,8 @@ class BuyerService:
         check()
         # An earlier attempt may have got as far as the authorisation. Only this buyer can make the escrow
         # use it, and only for the amount of a quote.
-        if self.chain.allowance() < purchase.offer.quote.amount:
+        if payment.steady_allowance(self.chain) < purchase.offer.quote.amount:
+            payment.note(self.home, self.chain, purchase.order_id, purchase.offer.quote.amount)
             self.chain.approve(purchase.offer.quote.amount)
             try:
                 check()

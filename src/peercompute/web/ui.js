@@ -9,6 +9,8 @@ const key = (() => {
   }
   return sessionStorage.getItem("key") || "";
 })();
+// The program was started again and its new address was opened in this very tab: the key above is the old one then.
+if (typeof addEventListener === "function") addEventListener("hashchange", () => { if (new URLSearchParams(location.hash.slice(1)).get("key")) location.reload(); });
 function el(tag, cls, text, parent) {
   const node = document.createElement(tag);
   if (cls) node.className = cls;
@@ -131,7 +133,7 @@ function failed(root, error, again) {
 const recovered = root => root.querySelectorAll(":scope>.failed,:scope>.ghosts").forEach(n => n.remove());
 
 class Trouble extends Error {
-  constructor(code, message, unsure) { super(message); this.code = code; this.unsure = Boolean(unsure); }
+  constructor(code, message, unsure, order) { super(message); this.code = code; this.unsure = Boolean(unsure); this.order = order || null; }  // order: the one it is about, if the program names one
 }
 async function api(path, body) {
   const options = {headers: {"x-peercompute-key": key}, cache: "no-store"};
@@ -148,29 +150,36 @@ async function api(path, body) {
     throw new Trouble("offline", "连不上本机程序。请确认终端里的程序还在运行，然后刷新。");
   }
   if (response.ok) return said;
-  throw new Trouble(said.error, (said.message || "操作没有成功。") + (said.retry_after_s ? " 约 " + said.retry_after_s + " 秒后可再试。" : ""), said.unsure);
+  throw new Trouble(said.error, (said.message || "操作没有成功。") + (said.retry_after_s ? " 约 " + said.retry_after_s + " 秒后可再试。" : ""), said.unsure, said.order);
 }
 // For whatever has an effect. Without an answer it may have happened or not: that stays in sight, can be looked up, and is not sent
-// again before somebody looked. `happened` reads the state anew: true, false, or null while nobody can say. `again(now)` draws it.
-const doubts = new Set();
+// again before somebody looked. `happened` reads the state anew: true, false, or null while nobody can say. Words instead of false
+// say why it certainly did not happen. `again(now)` draws it.
+const doubts = new Map();  // what the button does, by what it is about
+function doubt({name, about, happened, again}) {
+  if (doubts.has(about)) return;
+  const box = el("div", "note amber row spread doubt");
+  box.setAttribute("role", "status");
+  el("p", "", "待核实：" + name + "。没有收到回应，可能已经生效，也可能没有。核实之前请不要重复操作。", box);
+  const look = async () => {
+    const said = await happened().catch(() => null), why = typeof said === "string" ? said : "", now = why ? false : said;
+    if (now === null) throw new Trouble("unsure", "仍待核实：暂时读不到状态，或交易还没有入块。请稍后再核实一次。");
+    look.over();
+    try { if (again) await again(now); } finally {  // drawing another part of the page takes older words away
+      toast("已核实：" + name + (now ? "已经生效，没有重复操作。" : "没有生效。" + (why || "需要的话可以再操作一次。")), !now);
+    }
+  };
+  look.over = () => { doubts.delete(about); box.remove(); };
+  button(box, "去核实", "do", look);
+  doubts.set(about, look);
+  document.querySelector("main").prepend(box);
+  box.scrollIntoView({block: "center"});  // the button may be far below
+}
 async function change(path, body, {name, happened, again, about = path}) {
   if (doubts.has(about)) throw new Trouble("unsure", "上一次操作还待核实。请先点“去核实”，不要重复操作。");
   try { return await api(path, body); } catch (error) {
     if (error.code !== "offline" && !error.unsure) throw error;
-    doubts.add(about);
-    const box = el("div", "note amber row spread doubt");
-    box.setAttribute("role", "status");
-    el("p", "", "待核实：" + name + "。没有收到回应，可能已经生效，也可能没有。核实之前请不要重复操作。", box);
-    button(box, "去核实", "do", async () => {
-      const now = await happened().catch(() => null);
-      if (now === null) throw new Trouble("unsure", "仍待核实：暂时读不到状态，或交易还没有入块。请稍后再核实一次。");
-      doubts.delete(about);
-      box.remove();
-      toast("已核实：" + name + (now ? "已经生效，没有重复操作。" : "没有生效。需要的话可以再操作一次。"), !now);
-      if (again) await again(now);
-    });
-    document.querySelector("main").prepend(box);
-    box.scrollIntoView({block: "center"});  // the button may be far below
+    doubt({name, about, happened, again});
     throw new Trouble("unsure", "待核实：" + name + "。没有收到回应，不确定是否已经生效。请点“去核实”。");
   }
 }

@@ -334,6 +334,7 @@ def test_questions_answers_and_statements_stay_off_the_chain(court):  # noqa: F8
 def test_a_text_that_did_get_out_is_found_but_not_repeated(street, wrote):
     secret = "编造的秘密问题"
     sent = street.w3.eth.send_transaction({"from": street.buyers[0].address, "to": street.sellers[0].address, "data": b"\1\2" + wrote(secret)})
+    street.w3.eth.wait_for_transaction_receipt(sent)
     found = look_for(street.chain, ["something else", secret, "短"])
     assert [f["tx"] for f in found["found"]] == ["0x" + bytes(sent).hex()] and found["too_short_to_find"] == 1
     assert secret not in json.dumps(found, ensure_ascii=False) and look_for(street.chain, ["something else"])["found"] == []

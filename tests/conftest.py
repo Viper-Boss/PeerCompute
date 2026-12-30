@@ -1,7 +1,9 @@
+import contextlib
 import socket
 from types import SimpleNamespace
 
 import pytest
+from anyio.from_thread import start_blocking_portal
 from fastapi.testclient import TestClient
 
 from peercompute import devchain
@@ -38,6 +40,15 @@ CONFIG = {
         "max_output_tokens": 64,
     },
 }
+
+
+@pytest.fixture(scope="session", autouse=True)
+def one_loop():
+    """For all requests of all test clients. Else each request makes an event loop of its own, which takes a port on Windows,
+    and a test that asks until something is over uses up the ports there."""
+    with start_blocking_portal() as portal, pytest.MonkeyPatch.context() as patch:
+        patch.setattr(TestClient, "_portal_factory", lambda client: contextlib.nullcontext(client.portal or portal))
+        yield
 
 
 class CountingBackend(SimulatedBackend):

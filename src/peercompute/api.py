@@ -20,7 +20,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,17 +31,17 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import comparison, failover, losslimit, negotiation, recovery, selection, wallet
+from . import comparison, failover, losslimit, negotiation, recovery, payment, selection, wallet
 from . import market as trading
 from .budget import GAS
-from .buyer import BuyerError, BuyerService, OverLossLimit, ProviderRefused, loss_limit, require_all_known, stored_purchase
+from .buyer import Blocked, BuyerError, BuyerService, OverLossLimit, ProviderRefused, loss_limit, require_all_known, stored_purchase
 from .chain import UNREACHABLE, ChainError, MarketChain, NotSigned
 from .compat import Incompatible
 from .local import LockedError, hold_lock
 from .metered import MeteredBuyer, StagedBuyer, Stream, Tariff, TooLow, whole
 from .protocol import FINISH, ProtocolError, digest, units
 from .tape import Tape
-from .webui import MAYBE_PAID, UNDER_WAY, Problem, explain, label, plain
+from .webui import BLOCKED, UNDER_WAY, UNREACHED, Problem, explain, label, of_payment, plain
 
 log = logging.getLogger("peercompute.api")
 TRY = 3  # sellers that are asked in turn, as long as nothing was paid
@@ -87,6 +87,10 @@ class Job:
     stream: Stream | None = None
     why: str | None = None  # an order with a fixed price was made. Not known any more after a restart
     usage: dict | None = None  # tokens of an order with a fixed price, as the seller reported them
+    prompt: str = field(default="", repr=False)
+    asked: int = 0  # the most that was to be locked, for the last seller who was asked
+    answered: set[str] | None = None  # only for the page, where one question gets one order at a time: those that were over then
+    tried: tuple | None = None  # the contract and the number of that order. Kept if it was not paid and has no record
     done: threading.Event = field(default_factory=threading.Event)
 
     def add(self, piece: str) -> None:
@@ -206,8 +210,11 @@ class Requests:
     def _named(key: str) -> str:
         return hashlib.sha256(key.encode()).hexdigest()
 
-    def begin(self, key: str, wish: Wish) -> Job:
-        """The job of this key: the one that is running or done, one that is taken up again, or a new one."""
+    def begin(self, key: str, wish: Wish, once: Callable[[], str | None] | None = None) -> Job:
+        """The job of this key: the one that is running or done, one that is taken up again, or a new one.
+
+        once: no new one for a question that is still with a seller, under another key or with a fixed price. It names the order
+        that is about to be paid elsewhere for this question, if there is one."""
         if not whole(wish.prompt):
             raise Problem("bad_text", "问题里有不完整的字符，请检查后重新输入。没有付款。", 400)
         named, body = self._named(key), wish.digest()
@@ -222,6 +229,12 @@ class Requests:
                 return job
             if row and (again := self._again(named, *row[1:])):
                 return again
+            self.require_certain()  # that one first, whatever its key and its question were
+            before = payment.answered(self.chain, self.home, wish.prompt) if once else None
+            if once:
+                self.require_other_question(wish.prompt)
+                if order_id := once():
+                    raise Blocked("same_question", order_id)
             if row:  # nothing was paid for it
                 self._sql("DELETE FROM requests WHERE key=?", named)
             left = self.used()["left"]
@@ -230,9 +243,20 @@ class Requests:
             if left is not None and wish.max_spend > int(left):
                 raise Problem("budget", f"总额度只剩 {left} 个基本单位，不够这次请求的最高支出。没有付款。", 402)
             self._sql("INSERT INTO requests (key, body, cap, at) VALUES (?,?,?,?)", named, body, wish.max_spend, int(time.time()))
-            job = self.jobs[named] = Job(named)
+            job = self.jobs[named] = Job(named, asked=wish.max_spend, prompt=wish.prompt, answered=before)
             self._pool.submit(self._guarded, job, lambda: self._new(job, wish))
             return job
+
+    def require_certain(self) -> None:
+        payment.require_certain(self.chain, self.home, Blocked)
+
+    def require_other_question(self, prompt: str) -> None:
+        """For the page, where nobody means to buy the same answer twice at the same time."""
+        for job in list(self.jobs.values()):  # those that may be about to pay
+            if not job.over and job.stream is None and failover.same_question(job.prompt, prompt):
+                raise Problem("same_question", BLOCKED["same_question"], 409, order=job.order)
+        if found := payment.still_open(self.chain, self.home, prompt):
+            raise Blocked("same_question", *found)
 
     def _again(self, named: str, kind: str | None, order_id: str | None, cap: int) -> Job | None:
         """After a restart, or after trouble. None only if it is certain that nothing was paid."""
@@ -245,7 +269,7 @@ class Requests:
             if buyer.chain.order(order_id).state == "None":
                 if not stream.payment_sent or failover.passed(stream.offer.quote.expiresAt, buyer.chain.block_time()):
                     return None
-                raise Problem("maybe_paid", "这次请求的付款结果还不确定，请稍后用同一个 Idempotency-Key 重试。", 409)
+                raise Problem("maybe_paid", "这次请求的付款结果还不确定，请稍后用同一个 Idempotency-Key 重试。", 409, order=order_id)
             job = Job(named, kind, order_id, stream.text, stream=stream)
             work = lambda: self._read(job, stream)  # noqa: E731
         else:
@@ -300,6 +324,7 @@ class Requests:
 
     def _new(self, job: Job, wish: Wish) -> None:
         loss_limit(self.home)  # a limit that cannot be read refuses every order
+        self.require_certain()
         require_all_known(self.chain, self.home, self.chain.account.address)  # before a seller keeps a place for nothing
         offers = self._offers(wish)
         if not offers:
@@ -339,7 +364,7 @@ class Requests:
 
     def _chosen(self, job: Job, kind: str, order_id: str, cap: int) -> None:
         """Written down before anything is paid, so that this key can never lead to a second order."""
-        job.kind, job.order = kind, order_id
+        job.kind, job.order, job.asked = kind, order_id, cap
         self._sql("UPDATE requests SET kind=?, order_id=?, cap=? WHERE key=?", kind, order_id, cap, job.key)
         if kind == "staged":
             self._sql("UPDATE requests SET body='steps:' || body WHERE key=? AND body NOT LIKE 'steps:%'", job.key)
@@ -372,6 +397,7 @@ class Requests:
             buyer.decline(entry.listing.url, offer)
             raise ProtocolError(f"the offer differs from what the seller announced: {other}" if listed else "the offer differs from the listing")
         self._chosen(job, buyer.name, digest(offer.quote, buyer.escrow), offer.cap)
+        job.tried = buyer.chain, job.order, offer.quote.expiresAt
         stream = job.stream = self._buy(buyer, job, wish, entry, info, offer)
         self._read(job, stream)
 
@@ -385,17 +411,20 @@ class Requests:
                 raise BuyerError("the listing changed before payment")
             self._confirmed(entry)
 
-        lock = buyer.orders / ".lock"
+        lock, asked = buyer.orders / ".lock", False
         try:
             try:
-                wallet.agree(buyer.chain, offer, lock)
-            except NotSigned:
-                with suppress(BuyerError, ChainError, *UNREACHABLE):
-                    buyer.stop(SimpleNamespace(order_id=job.order, url=entry.listing.url))  # the seller need not keep the slot
+                with payment.only_once(self.chain, self.home, wish.prompt, Blocked, job.order, job.answered) if job.answered is not None else nullcontext():
+                    wallet.agree(buyer.chain, offer, lock)
+                    asked = True
+                    return buyer.buy(entry.listing.url, offer, wish.prompt, wish.temperature_milli, wish.seed, key=job.key, listing=entry.ref,
+                                     seats=entry.listing.market if info.get("fleet") else None, before_payment=unchanged, budget=wish.stop_at,
+                                     preview=wish.preview)
+            except (NotSigned, Blocked):
+                if not asked:
+                    with suppress(BuyerError, ChainError, *UNREACHABLE):
+                        buyer.stop(SimpleNamespace(order_id=job.order, url=entry.listing.url))  # the seller need not keep the slot
                 raise
-            return buyer.buy(entry.listing.url, offer, wish.prompt, wish.temperature_milli, wish.seed, key=job.key, listing=entry.ref,
-                             seats=entry.listing.market if info.get("fleet") else None, before_payment=unchanged, budget=wish.stop_at,
-                             preview=wish.preview)
         except BaseException:
             wallet.take_back(buyer.chain, lock, job.order)
             raise
@@ -423,6 +452,7 @@ class Requests:
         def guard(order_id: str) -> None:
             failover.guard(service.chain, self.home, wish.prompt, entry.seller, order_id)
             self._chosen(job, "fixed", order_id, offer.quote.amount)
+            job.tried = service.chain, order_id, offer.quote.expiresAt
 
         most = min(offer.terms.max_output_tokens, wish.max_tokens or offer.terms.max_output_tokens)
         def last_look() -> None:
@@ -457,28 +487,41 @@ class Requests:
                 return buyer, stream
         raise Problem("no_record", "本机没有这笔订单的记录。", 404)
 
-    def view(self, order_id: str) -> dict:
+    def view(self, order_id: str, look: payment.Look | None = None) -> dict:
         buyer, stream = self._stream(order_id)
-        said = buyer.view(stream)
+        order, now, quote = buyer.chain.order(order_id), buyer.chain.block_time(), stream.offer.quote
+        said, look = buyer.view(stream, (order, now)), look or payment.Look(self.home)
         job = next((j for j in list(self.jobs.values()) if j.order == order_id), None)
-        writing, trouble = bool(job and not job.over), job.trouble.message if job and job.trouble else None
-        if not writing and said["state"] in ("Funded", "Delivered") and buyer.chain.under_way(order_id, said["state"]):
-            said["under_way"], trouble, said["actions"] = True, UNDER_WAY, [a for a in said["actions"] if a not in ("confirm", "dispute", "reject", "refund")]
-        elif not writing and said["state"] == "None" and stream.payment_sent and not failover.passed(
-                stream.offer.quote.expiresAt, buyer.chain.block_time()):
-            said["under_way"], trouble = True, MAYBE_PAID
-        return {**said, "model": label(said["model"]), "writing": writing, "trouble": trouble}
+        writing, trouble = bool(job and not job.over), job.trouble if job else None
+        code, under_way = trouble and trouble.code, False
+        if order.state == "None":
+            paid = payment.before(look, order_id, stream.offer.cap, contract=buyer.chain, payment_sent=stream.payment_sent,
+                                  expires_at=quote.expiresAt, now=now, record=True, working=writing, code=code)
+            if paid["state"] == "unknown" and not writing:
+                said["under_way"] = True
+        else:
+            under_way = not writing and order.state in ("Funded", "Delivered") and buyer.chain.under_way(order_id, order.state)
+            paid = payment.after(look, buyer.chain, order_id, order, now, charged=int(said["cost"]), read=stream.problems is not None,
+                                 working=writing, under_way=under_way, code=None if trouble and trouble.unsure else code)
+        words = None if writing else of_payment(paid, trouble)[0]
+        if under_way:
+            said["under_way"], words, said["actions"] = True, UNDER_WAY, [a for a in said["actions"] if a not in ("confirm", "dispute", "reject", "refund")]
+        return {**said, "model": label(said["model"]), "writing": writing, "trouble": words, "payment": paid}
 
     def streams(self) -> dict:
-        found = []
+        found, look = [], payment.Look(self.home)
         newest = sorted((pair for buyer in self.buyers.values() for pair in buyer.dated()), reverse=True)
         for _, order_id in newest[:50]:
             try:
-                found.append(self.view(order_id))
+                found.append(self.view(order_id, look))
             except (BuyerError, ChainError, *UNREACHABLE) as error:
-                found.append({"order": order_id, "state": "unknown", "actions": [], "trouble": explain(error).message})
-        return {"offered": bool(self.buyers), "orders": found, "used": self.used() if self.buyers else None,
-                "gas": self._gas() if self.buyers else None}
+                found.append({"order": order_id, "state": "unknown", "actions": [], "trouble": explain(error).message,
+                              "payment": payment.cannot_be_asked(order_id, code=explain(error).code)})
+        used = None
+        with suppress(ChainError, *UNREACHABLE):  # the orders are named all the same
+            used = self.used() if self.buyers else None
+        return {"offered": bool(self.buyers), "orders": found, "used": used,
+                "gas": self._gas() if self.buyers else None, "allowances": look.allowances(self.chain)}
 
     def _gas(self) -> dict | None:
         """Test ETH for one more order, estimated from the usual size of the transactions, and what there is. In wei."""
@@ -504,12 +547,41 @@ class Requests:
         if job is None:
             for kind, order_id in self._sql("SELECT kind, order_id FROM requests WHERE key=?", self._named(key)):
                 if kind in self.buyers and (stream := self.buyers[kind].record(order_id)):  # from before a restart
-                    return {"order": order_id, "text": stream.text, "over": True, "trouble": None, "view": self.view(order_id)}
+                    view, paid = self._looked_at(order_id, int(stream.offer.cap))
+                    words, code = of_payment(paid, None) if view else (UNREACHED, "unreachable")
+                    return {"order": order_id, "text": stream.text, "over": True, "trouble": words, **({"code": code} if code else {}),
+                            "view": view, "payment": paid}
             raise Problem("no_record", "本机没有这个请求的记录。", 404)
-        order = job.order if job.stream else None
-        return {"order": order, "text": job.stream.text if job.stream else job.text, "over": job.over,
-                "trouble": job.trouble and job.trouble.message,
-                **({"code": job.trouble.code} if job.trouble else {}), "view": self.view(order) if order else None}
+        over, order = job.over, job.order if job.stream or job.over and job.kind in self.buyers else None
+        view, paid = self._looked_at(order, job.asked) if order else (None, self._unpaid(job, over))
+        words, code = (None, None) if not over else of_payment(paid, job.trouble) if view or not order else (UNREACHED, "unreachable")
+        return {"order": order, "text": job.stream.text if job.stream else job.text, "over": over, "trouble": words,
+                **({"code": code} if code else {}), **({"blocked_by": job.trouble.order} if over and job.trouble and job.trouble.order else {}),
+                "view": view, "payment": paid}
+
+    def _looked_at(self, order_id: str, asked: int) -> tuple[dict | None, dict]:
+        """While the chain is silent, at least which order it is about."""
+        try:
+            view = self.view(order_id)
+            return view, view["payment"]
+        except (ChainError, *UNREACHABLE):
+            return None, payment.cannot_be_asked(order_id, asked)
+
+    def _unpaid(self, job: Job, over: bool) -> dict:
+        """Of a request that has not come to a payment that anybody could look at, or never will."""
+        look, code = payment.Look(self.home), job.trouble.code if over and job.trouble else None
+        if job.tried is None:
+            return payment.before(look, None, job.asked, working=not over, code=code)
+        contract, order_id, until = job.tried
+        try:
+            order, now = contract.order(order_id), contract.block_time()
+            if order.state != "None":  # paid at this very moment
+                return payment.after(look, contract, order_id, order, now, charged=order.amount, read=False, working=not over, code=code)
+            stream = self.buyers[job.kind].record(order_id) if job.kind in self.buyers else None
+            return payment.before(look, order_id, job.asked, contract=contract, payment_sent=bool(stream and stream.payment_sent),
+                                  expires_at=until, now=now, record=stream is not None, working=not over, code=code)
+        except (BuyerError, ChainError, *UNREACHABLE):
+            return payment.cannot_be_asked(order_id, job.asked, code)
 
     def text(self, order_id: str) -> dict:
         _, stream = self._stream(order_id)
