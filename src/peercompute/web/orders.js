@@ -2,8 +2,10 @@
 // The buyer's own orders: what waits for a decision, how far each one is, and the way to an objection.
 const PHASES = {paying: "正在提交付款，请勿重复下单。", working: "正在等卖家返回结果。可以关闭页面，稍后再取回。"};
 const ENDED = ["Settled", "Rejected", "Refunded", "unpaid"];
+const unclear = o => Boolean(o.payment) && o.payment.state === "unknown";  // nobody can say yet whether it was paid
+const ended = o => ENDED.includes(o.state) && !unclear(o);
 const GROUPS = {all: ["全部", () => true], decide: ["等你决定", o => o.state === "Delivered"],
-  running: ["进行中", o => !ENDED.includes(o.state) && o.state !== "Delivered"], ended: ["已结束", o => ENDED.includes(o.state)]};
+  running: ["进行中", o => !ended(o) && o.state !== "Delivered"], ended: ["已结束", ended]};
 let orderTimer = null, lastOrders = "", group = "all", unfolded = new Set(), folded = new Set();
 async function loadOrders(force) {
   clearTimeout(orderTimer);
@@ -11,17 +13,29 @@ async function loadOrders(force) {
   let pace = 6000;
   try {
     ghosts(root);
-    const [said, streams] = await Promise.all([api("orders"), api("streams").catch(() => null)]), text = JSON.stringify([streams && streams.used, said.orders.map(o =>
-      ({...o, deliver_in: o.deliver_in && Math.ceil(o.deliver_in / 20), review_in: o.review_in && Math.ceil(o.review_in / 20)}))]);
+    const [said, streams] = await Promise.all([api("orders"), api("streams").catch(() => null)]), text = JSON.stringify([streams && streams.used, said.allowances, said.orders.map(o =>
+      ({...o, payment: still(o.payment), deliver_in: o.deliver_in && Math.ceil(o.deliver_in / 20), review_in: o.review_in && Math.ceil(o.review_in / 20)}))]);
     recovered(root);
     if (force || text !== lastOrders) redraw(root, () => showOrders(said, streams));
     lastOrders = text;
-    if (said.orders.some(o => PHASES[o.phase])) pace = 1500;
+    if (said.orders.some(o => PHASES[o.phase] || unclear(o))) pace = 1500;
   } catch (error) {
     failed(root, error, () => loadOrders(true));
   } finally {
     if (!root.hidden) orderTimer = setTimeout(() => loadOrders(), pace);
   }
+}
+// What is left of the time changes with every answer. The page counts that by itself and is not drawn anew for it.
+const still = p => p && {...p, until: p.until && {...p.until, left_s: 0}};
+/** Shows one order, wherever it is listed. It only reads. */
+async function findOrder(order) {
+  const fixed = (await api("orders")).orders.some(o => o.order === order);
+  group = "all"; folded.delete(order); unfolded.add(order);
+  await show(fixed ? "orders" : "streams");
+  const card = $((fixed ? "order-" : "stream-") + order) || $(fixed ? "orders" : "s-list");
+  card.tabIndex = -1;
+  card.focus({preventScroll: true});
+  card.scrollIntoView({block: "start"});
 }
 // Whether an order ended the way somebody asked for: null while nobody can say.
 async function endedAs(asked, action) {
@@ -94,12 +108,15 @@ function buyerFigures(root, orders, total, streams) {
   box.id = "o-figures";
   if (used && BigInt(used.held)) button(box.children[2], "去看或停止", "link", () => show("streams"));
 }
-function showOrders({orders, total}, streams) {
+function showOrders({orders, total, allowances}, streams) {
   const root = $("orders");
   root.replaceChildren();
   const top = el("div", "panel stack", null, root);
   el("h2", "", "我的订单", top);
   buyerFigures(top, orders, total, streams);
+  const left = el("div", "", null, top);
+  left.id = "o-allowances";
+  allowanceNote(left, allowances);
   if (!orders.length) {
     const none = el("div", "empty", null, top);
     el("p", "", "还没有固定价订单。下单前不付款，每一步都会先问你。", none);
@@ -110,7 +127,7 @@ function showOrders({orders, total}, streams) {
   bar.setAttribute("role", "group");
   bar.setAttribute("aria-label", "只看");
   for (const [name, [text, fits]] of Object.entries(GROUPS)) {
-    const pick = button(bar, text + " " + orders.filter(fits).length, "chip", () => { group = name; redraw(root, () => showOrders({orders, total}, streams)); });
+    const pick = button(bar, text + " " + orders.filter(fits).length, "chip", () => { group = name; redraw(root, () => showOrders({orders, total, allowances}, streams)); });
     pick.id = "o-" + name;
     pick.setAttribute("aria-pressed", String(group === name));
   }
@@ -124,10 +141,10 @@ function showOrder(root, o, first) {
   card.id = "order-" + o.order;
   el("h3", "said", name, top);
   const side = el("div", "row", null, top);
-  side.append(pill(...(o.phase === "paying" ? ["正在付款", "amber"] : DONE[o.state] || DONE.unknown)));
+  side.append(pill(...(unclear(o) ? DONE.unknown : o.phase === "paying" ? ["正在付款", "amber"] : DONE[o.state] || DONE.unknown)));
   if (o.state === "unusable") { note(card, o.trouble, "red"); return; }
   // An order that is over takes one line, except the latest one or if it was opened.
-  const over = ENDED.includes(o.state) && !PHASES[o.phase], closed = over && (first ? folded.has(o.order) : !unfolded.has(o.order));
+  const over = ended(o) && !PHASES[o.phase], closed = over && (first ? folded.has(o.order) : !unfolded.has(o.order));
   if (over) {
     if (closed) el("span", "num dim", (o.times && o.times.closed ? day(o.times.closed) + " · " : "") + usd(o.amount), side);
     const more = button(side, closed ? "展开" : "收起", "link", () => {
@@ -140,7 +157,8 @@ function showOrder(root, o, first) {
   }
   const finished = {Settled: "confirm", Rejected: "reject", Refunded: "refund"}[o.state], out = finished && o.outcomes[finished];
   const track = o.outcomes && steps(card, orderSteps(o));
-  pairs(card, [["金额", usd(o.amount)], ["卖家", brief(o.seller)], ["订单号", brief(o.order)], ["替换原单", o.instead_of && brief(o.instead_of)], ["方式", o.way === "direct" ? "直连，零维护费" : null],
+  const paid = paymentCard(card, o.payment);
+  pairs(card, [["金额", usd(o.amount)], ["卖家", brief(o.seller)], ["订单号", paid ? null : brief(o.order)], ["替换原单", o.instead_of && brief(o.instead_of)], ["方式", o.way === "direct" ? "直连，零维护费" : null],
     ["退给你", out && usd(out.back)], ["卖家净得", out && usd(out.seller)], ["维护费", out && usd(out.fee)]]);
   if (PHASES[o.phase]) note(card, PHASES[o.phase]);
   else if (o.trouble) note(card, o.trouble, "amber");
@@ -166,7 +184,8 @@ function showOrder(root, o, first) {
   }
   if (o.actions.includes("confirm")) button(row, "验收并付款", "do", () => act(o, "confirm"));
   if (o.actions.includes("reject")) button(row, "拒收（退回一半）", "danger", () => act(o, "reject"));
-  if (["None", "unpaid", "Refunded", "Rejected", "Settled"].includes(o.state) && !PHASES[o.phase]) button(row, "换个卖家", "plain", () => startSwitch(o));
+  if (unclear(o)) button(row, LOOK, "plain", () => loadOrders(true));
+  else if (["None", "unpaid", "Refunded", "Rejected", "Settled"].includes(o.state) && !PHASES[o.phase]) button(row, "换个卖家", "plain", () => startSwitch(o));
   else if (o.state === "Funded") note(card, "这一单还没有结束。在它结束之前，只查询原单，不会再次付款，也不会把问题发给别的卖家。");
   if (o.actions.includes("refund")) button(row, "全额退款", "do", () => act(o, "refund"));
   if (["Funded", "Delivered", "Settled", "Rejected", "Refunded"].includes(o.state) && !PHASES[o.phase]) {

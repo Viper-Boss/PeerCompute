@@ -211,6 +211,9 @@ function showReplacing() {
   button(box, "不换了", "plain", async () => { replacing = null; if (draft) await dropQuote(true); await loadMarket(); });
 }
 
+// From the payment as the program read it: true, false or the reason once it is certain that it was not, null while nobody can say or it is still at work.
+const wasPaid = ({payment, under_way, phase, trouble}) => payment.state === "confirmed" || (payment.state === "unknown" || payment.next === "wait" || under_way || phase === "paying" ? null : trouble || false);
+
 // -- one quote, up to the payment -------------------------------------------------------------------
 async function getQuote(r, haggle) {
   const typed = $("f-budget").value.trim(), budget = typed ? units(typed) : r.price;
@@ -236,6 +239,8 @@ async function dropQuote(silent) {
 }
 // Refused because of a limit, by this program or by the seller: the draft is not worth anything any more, but the reason is.
 async function refusedDraft(error) {
+  $("switching").querySelectorAll(".original").forEach(n => n.remove());
+  if (error.order) { originalOrder($("switching"), error).scrollIntoView({block: "center"}); return; }
   if (!REFUSED_FOR[error.code]) throw error;
   const old = draft, root = $("quote");
   draft = old && await api("quotes/" + old.id).catch(() => null);
@@ -335,7 +340,7 @@ function showQuote() {
       const paid = () => { replacing = null; clearInterval(quoteTimer); draft = null; root.replaceChildren(); open.add(d.order); return show("orders"); };
       try { await change("quotes/" + d.id + "/pay", {amount: d.price, prompt: text, max_tokens: most, agreed: true, order: d.order,
         new_seller: d.instead_of ? d.seller : null}, {name: "锁款 " + usd(d.price), about: d.order, again: now => now ? paid() : null,
-        happened: () => api("orders/" + d.order).then(o => !["None", "unpaid", "unknown"].includes(o.state) || (o.under_way || o.phase === "paying" || o.state === "unknown" ? null : false), e => e.code === "no_record" ? false : null)}); } catch (error) { return refusedDraft(error); }
+        happened: () => api("orders/" + d.order).then(o => o.payment ? wasPaid(o) : !["None", "unpaid", "unknown"].includes(o.state) || (o.under_way || o.phase === "paying" || o.state === "unknown" ? null : false), e => e.code === "no_record" ? false : null)}); } catch (error) { return refusedDraft(error); }
       await paid();
     });
     button(row, "取消（不付款）", "plain", () => dropQuote());
@@ -346,7 +351,7 @@ function showQuote() {
     if (ends <= 0) {
       clearInterval(quoteTimer);
       box.querySelectorAll("button.do").forEach(b => { b.disabled = true; });
-      note(box, "报价或预留已过期，没有付款。请取消后重新获取报价。", "amber");
+      note(box, "报价或预留已过期。" + (doubts.has(d.order) ? "是否已经付款还不知道，请先点“去核实”，不要重新下单。" : "没有付款。请取消后重新获取报价。"), "amber");
     }
   };
   tick();
