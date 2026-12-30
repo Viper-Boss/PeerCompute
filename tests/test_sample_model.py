@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -81,6 +82,13 @@ def test_a_half_that_stays_alone_is_no_answer():
             list(backend(*pieces))
 
 
+def asked(record):
+    try:
+        return json.loads(record.read_text(encoding="utf-8"))["pieces"]
+    except OSError:  # being replaced just now
+        return None
+
+
 def test_as_a_program(tmp_path):
     """As the rehearsal starts it. What it wrote is for this user only."""
     record = tmp_path / "private.json"
@@ -91,6 +99,11 @@ def test_as_a_program(tmp_path):
         url = program.stdout.readline().strip()
         got = "".join(OpenAIBackend(url, "m", 10).stream("q", 99, 0, 1))
         assert units(got) == 22 and OpenAIBackend(url, "m", 10).generate("q", 99, 0, 1).output == got
+        # It writes after the answer has gone out. Ended in the middle of that, Windows does not let anybody read the file.
+        stop = time.monotonic() + 10
+        while not (record.exists() and not record.with_name("private.json.new").exists() and asked(record) == [len(got.encode())]):
+            assert time.monotonic() < stop, "the second answer was not written down"
+            time.sleep(0.05)
     finally:
         program.terminate()
         program.wait(10)
