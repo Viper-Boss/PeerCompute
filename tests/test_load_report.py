@@ -241,14 +241,15 @@ def test_provider_publication_opt_in_and_comparison_view():
     config = ProviderConfig.model_validate(CONFIG)
     store = SimpleNamespace(open_offers=list, setting=lambda _: None, counts=dict, open_count=lambda: 0, held=lambda _: [],
                             _run=lambda *_: 0, _all=lambda *_: [])
-    def no_chain():
+    def no_chain(**_):
         raise ChainError("the chain does not answer")
 
     chain = SimpleNamespace(
         account=SimpleNamespace(address="seller"),
         balance=lambda _: 0,
         height=no_chain,
-        contracts=no_chain,
+        contracts=lambda: [SimpleNamespace(escrow=SimpleNamespace(events=SimpleNamespace(Funded=SimpleNamespace(get_logs=no_chain))))],
+        by_use=list,
         deployment=SimpleNamespace(escrow="market", market="market", node_market=None, token="test"),
         bound=False,
         metered=lambda: None,
