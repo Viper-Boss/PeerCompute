@@ -236,8 +236,8 @@ def _judge_seller(entry: Found, order, row, now: int) -> Found:
             state, ["give back"] if late or state == "cancelled" else ["run", "give back"])
     else:
         entry.until, entry.can = order.review_by, ["claim"] if now > order.review_by else ["wait"]
-    if not row["answered"] and state != "running" and order.state not in ("Funded", "Refunded"):
-        entry.why = "older"  # only this seller delivers, and never without an answer that is stored here
+    if not row["answered"] and state not in ("running", *FINISHED) and order.state not in ("Funded", "Refunded"):
+        entry.why = "older"  # only this seller delivers, and never without an answer that is stored here until the end
     return entry
 
 
