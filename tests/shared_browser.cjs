@@ -2,7 +2,7 @@
 // waits for its block, and started again. After each case the chain and the seller say what happened, not the page. Against a running
 // demonstration. What the original buttons do is in retry_browser.cjs, and the wallet's own window in wallet_browser.cjs.
 // Not part of CI: needs Playwright.
-//   uv run python scripts/hall_demo.py --line --wallet [--second same [--apart] | --second copy --apart] --json urls.json
+//   uv run python scripts/hall_demo.py --line --wallet [--second same [--apart] | --second copy] --json urls.json
 //   node tests/shared_browser.cjs urls.json [folder for pictures]
 // With --second there are two halls for one wallet, and other cases: with --apart they cannot agree about it, else they do. With a folder
 // of its own (copy) the payment of the other one is unknown to the first hall, which then asks for a look at the books first.
@@ -130,7 +130,8 @@ async function main() {
       assert.deepEqual([order.payment.about, order.payment.charged, order.payment.next], ["payment", null, "look"]);
       const article = page.locator(k.card + order.order), card = article.locator(".payment");
       assert.match(await card.innerText(), /付款未知[\s\S]*Payment unknown[\s\S]*付款交易已经发出，没有收到回应[\s\S]*查询原单，不要重新下单/);
-      assert.doesNotMatch(await article.innerText(), /失败|没有付款|[Nn]othing was paid/, "not known, and yet told as a no");
+      assert.match(await article.innerText(), /待核实/);
+      assert.doesNotMatch(await article.innerText(), /失败|没有付款|未入账|[Nn]othing was paid/, "not known, and yet told as a no");
       const asked = page.asked.length;
       await article.getByRole("button", {name: "查询原单 Look up this order"}).click();
       await pause(1500);
@@ -202,16 +203,6 @@ async function main() {
     await pause(3000);
     await since(before, k.contract, 2, 1, 1, "0", "nothing by itself");
     await one.reload();
-    if (urls.second.home !== urls.home) {
-      await tab(one, "找算力");
-      await one.locator('.offer[data-price="0.25"]').first().getByRole("button", {name: "获取报价"}).click();
-      const stopped = one.getByText("本机没有记录").first();
-      await stopped.waitFor();
-      console.log("   " + await stopped.textContent());
-      await since(before, k.contract, 2, 1, 1, "0", "older records");
-      for (const page of [one, two]) await page.context().close();
-      return;
-    }
     await k.press(one, "示例问题：第一个程序 " + size);
     await sign(one);
     await until("the answer for the first one", async () => (await books(k.contract)).runs === before.runs + 2, 60);
@@ -223,13 +214,34 @@ async function main() {
   async function taken() {
     const before = await books(KINDS.use.contract), page = await open(390);
     await KINDS.use.press(page, "示例问题：第三个");
-    await told(page).getByText("这个文件夹里已有另一个程序在处理按量订单").waitFor({timeout: 30000});
-    const words = await told(page).innerText();
-    assert.match(words, /没有付款。请在那个程序里按量下单，或先关闭它.*Another program already works on the orders by use of this folder.*Nothing was done here/);
+    const box = page.locator("#s-live .original");
+    await box.getByText("这个文件夹里已有另一个程序在处理按量订单").waitFor({timeout: 30000});
+    assert.match(await box.innerText(), /没有付款。请在那个程序里按量下单，或先关闭它[\s\S]*Another program already works on the orders by use of this folder[\s\S]*Nothing was done here/);
     assert.equal(await wallet(page).count(), 0);
     await fine(page, "folder taken");
     await since(before, KINDS.use.contract, 0, 0, 0, "0", "folder taken");
     await page.context().close();
+  }
+  // The other hall has a folder of its own, with a copy of the test key. What it paid is not recorded here, and this one stops before it pays.
+  async function apart(width) {
+    const k = KINDS.fixed, before = await books(k.contract), one = await open(width), two = await open(width, urls.second.hall);
+    await KINDS.use.press(two, "示例问题：在另一个文件夹里");
+    await sign(two);
+    await until("the second one is paid", async () => (await books(k.contract)).runs === before.runs + 1, 60);
+    await since(before, k.contract, 2, 1, 1, "0", "paid from the other folder");
+    await tab(one, "找算力");
+    const box = one.locator(".original"), offer = one.locator('.offer[data-price="0.25"]').first();
+    await offer.getByRole("button", {name: "获取报价"}).click();
+    await box.getByText("这个文件夹里没有记录").waitFor({timeout: 30000});
+    assert.match(await box.innerText(), /先不下新单，这次没有付款。请运行 buyer reconcile[\s\S]*not recorded in this folder[\s\S]*nothing was paid now\. Run buyer reconcile to see which\. Then close .* reconcile --accept/);
+    await pause(10000);  // longer than a short message stays
+    assert.equal(await box.isVisible(), true);
+    assert.equal(await one.getByRole("button", {name: "预留名额"}).count() + await wallet(one).count(), 0);
+    await fine(one, "older records");
+    await picture(one, box, "folder-" + (width > 1000 ? "wide" : "narrow"));
+    await since(before, k.contract, 2, 1, 1, "0", "nothing from this folder");
+    await one.context().close();
+    await two.context().close();
   }
   // Two halls that agree about their wallet: different orders at the same moment, and both are paid.
   async function together(width) {
@@ -250,8 +262,7 @@ async function main() {
   const cases = urls.second ? urls.apart ? {
     "two programs that cannot agree, a fixed price is refused, wide": () => clash("fixed", 1280),
     "two programs that cannot agree, an order by use is refused, narrow": () => clash("use", 390)
-  } : {"two programs that agree, wide": () => together(1280), "two programs that agree, narrow": () => together(390),
-    ...(urls.second.home === urls.home ? {"one folder, and only one program by use": taken} : {})} : {
+  } : urls.second.home !== urls.home ? {"a folder of its own": () => apart(1280)} : {"two programs that agree, wide": () => together(1280), "two programs that agree, narrow": () => together(390), "one folder, and only one program by use": taken} : {
     "a fixed price waits for its block, wide": () => waits("fixed", 1280, "示例问题：什么是区块？"),
     "an order by use waits for its block, narrow": () => waits("use", 390, "示例问题：什么是哈希？")
   };

@@ -155,6 +155,7 @@ function showStreamForm(sellers) {
       if (error.code === "unsure") throw error;
       remember(error.code === "maybe_paid" ? error.order : null);  // a clear no: this request has bought nothing
       if (unsettled) doubtful();
+      if (ALSO[error.code]) { $("s-live").replaceChildren(); stopped($("s-live"), error).scrollIntoView({block: "center"}); return; }
       if (error.order) await loadStreamList().then(() => { const card = $("stream-" + error.order); if (card && !unsettled) card.scrollIntoView(); }, () => {});
       throw error;
     }
@@ -237,7 +238,8 @@ async function watch(key) {
   if (REFUSED_FOR[said.code]) {
     refusedBy(box, {code: said.code, message: said.trouble}, true).setAttribute("role", "alert");
     if ($("s-form").again) $("s-form").again();  // the limit may be another one by now
-  } else if (said.trouble && !(said.payment && SHARED[said.payment.code])) note(box, said.trouble, "amber");
+  } else if (ALSO[said.code]) stopped(box, {code: said.code, message: said.trouble});
+  else if (said.trouble && !(said.payment && SHARED[said.payment.code])) note(box, said.trouble, "amber");
   if (unread) note(box, "付款已经确认，没有重复付款。回答还没有读完：请在下面的订单点“接着读取”，不再付款。", "amber");
   if ((said.over || lost) && unsettled) doubtful();
   if (lost) throw lost;
@@ -292,7 +294,7 @@ function showStreamList({offered, orders, used, allowances}) {
     const card = el("article", "panel stack", null, root), top = el("div", "row spread", null, card);
     card.id = "stream-" + v.order;
     el("h3", "said", (v.model || "订单") + " · " + brief(v.order), top);
-    top.append(pill(...(v.writing ? ["正在接收", "amber"] : DONE[v.state] || DONE.unknown)));
+    top.append(pill(...(v.writing ? ["正在接收", "amber"] : v.payment && v.payment.state === "unknown" ? DONE.unknown : DONE[v.state] || DONE.unknown)));
     const look = v.payment && v.payment.next === "look" && !v.writing ? parent => button(parent, "查询原单 Look up this order", "do", () => checkOrder(v)) : () => {};
     paymentCard(card, v.payment);
     if (!v.counted) {  // the card says it already if it is only the chain that does not answer

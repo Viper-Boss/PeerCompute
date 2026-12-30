@@ -113,7 +113,7 @@ assert.equal(says("refused", {trouble: "超过限额。没有付款。"}), "超�
   await page.button(new Element("div"), "验收", "do", async () => { throw new page.Trouble("number_taken", "这次操作没有生效，与价格无关。"); }).handlers.click();
   assert.match(said.textContent, /^这次操作没有生效，与价格无关。 Another program.*This had no effect, and the price was not the reason\.$/);
   assert.doesNotMatch(said.textContent, /没有付款|[Nn]othing was paid/);
-  for (const [code, words] of [["folder_taken", /Nothing was done here\. Use that program, or close it first/], ["older_records", /nothing was paid now\. Run buyer reconcile first/], ["locked", /^示例。$/]]) {
+  for (const [code, words] of [["folder_taken", /Nothing was done here\. Use that program, or close it first/], ["older_records", /nothing was paid now\. Run buyer reconcile to see which\. Then close .* reconcile --accept/], ["locked", /^示例。$/]]) {
     await page.button(new Element("div"), "下单", "do", async () => { throw new page.Trouble(code, "示例。"); }).handlers.click();
     assert.match(said.textContent, words);
   }

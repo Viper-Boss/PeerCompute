@@ -24,7 +24,7 @@ const SHARED = {number_taken: ["另一个程序同时用了这个模拟钱包，
   wallet_busy: ["另一个程序正在用这个模拟钱包，或刚刚改动了它的授权。", "Another program was using this simulated wallet, or had just changed its allowance."]};
 // What is added to the words of the program where the reason is another program or another folder with the same wallet.
 const inEnglish = code => SHARED[code] ? " " + SHARED[code][1] + " This had no effect, and the price was not the reason." : ALSO[code] ? " " + ALSO[code] : "";
-const ALSO = {older_records: "This wallet has paid orders that are not recorded in this folder: an old backup, or another folder or program with the same wallet. No new order, nothing was paid now. Run buyer reconcile first.",
+const ALSO = {older_records: "This wallet has paid orders that are not recorded in this folder: an old backup, or another folder or program with the same wallet. No new order, nothing was paid now. Run buyer reconcile to see which. Then close the programs of this folder and run buyer reconcile --accept to order again.",
   folder_taken: "Another program already works on the orders by use of this folder, one program at a time. Nothing was done here. Use that program, or close it first. Fixed prices are not affected."};
 let pressed = null;  // a button at work is disabled, which takes the keyboard away from it
 function button(parent, text, cls, act) {

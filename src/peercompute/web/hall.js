@@ -240,10 +240,10 @@ async function dropQuote(silent) {
 // Refused because of a limit, by this program or by the seller: the draft is not worth anything any more, but the reason is.
 async function refusedDraft(error) {
   $("switching").querySelectorAll(".original").forEach(n => n.remove());
-  if (error.order) {  // the earlier order comes first. The seller gets the place back, and the question is not lost
+  if (error.order || ALSO[error.code]) {  // the earlier order comes first. The seller gets the place back, and the question is not lost
     if ($("prompt")) $("quote").question = $("prompt").value;
     if (draft) await dropQuote(true).catch(() => {});
-    originalOrder($("switching"), error).scrollIntoView({block: "center"});
+    (error.order ? originalOrder : stopped)($("switching"), error).scrollIntoView({block: "center"});
     return;
   }
   if (!REFUSED_FOR[error.code]) throw error;

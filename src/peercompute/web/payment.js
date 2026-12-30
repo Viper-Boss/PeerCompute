@@ -121,6 +121,14 @@ function originalOrder(parent, error) {
     button(row, LOOK, "do", () => findOrder(error.order));
   });
 }
+// Another program or folder is in the way and something has to be done outside this page. That stays to be read, unlike a short message.
+function stopped(parent, error) {
+  return kept(parent, "original", [error.code, error.message], root => {
+    root.classList.add("payment");
+    root.setAttribute("role", "alert");
+    both(root, [error.message, ALSO[error.code]]);
+  });
+}
 const contractName = name => {
   const [, way, kind] = /^(direct|market)_?(.*)$/.exec(name) || [];
   return way && PAID_BY[kind] ? [BY[way][0] + "，" + PAID_BY[kind][0], BY[way][1] + ", " + PAID_BY[kind][1]] : [name, name];
