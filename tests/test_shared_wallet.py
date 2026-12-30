@@ -248,3 +248,19 @@ def test_another_wallet_goes_on(two):
     took["the chain does not answer"] = buys(3)
     print("\nseconds:", json.dumps(took))
     assert len(t.paid(whose)) == 4 and max(took.values()) < took["nobody waits"] + 5
+
+
+def test_a_folder_of_its_own_stops_at_orders_it_does_not_know(two):
+    """The limit of a copied key: a payment that has no record in this folder could be one of its own that was lost. So it makes no new
+    order, as after a restored backup (test_recovery.py), and says so before anything is kept or sent."""
+    t = two()
+    one, other = t.program(), t.program("copy")
+    one.ask("first")
+    is_paid(one.over("first"))
+    before = t.sent()
+    other.ask("second", "other", shop=1)
+    said = other.over("second")
+    facts(t, "later order", said)
+    assert said["code"] == "older_records" and t.sent() == before and t.kept()[1] == 0
+    one.ask("third", "third", shop=1)
+    is_paid(one.over("third"))
