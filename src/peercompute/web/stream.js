@@ -230,7 +230,7 @@ async function watch(key) {
   const top = el("div", "row spread", null, box), cut = said.over && said.view && said.view.finish === "unconfirmed";
   el("h2", "", "这次回答", top);
   top.append(pill(unsure && (said.over || lost) ? "待核实" : said.trouble ? "没有完成" : unread ? "已付款，还没有读完" : cut ? "提前结束" : said.over ? "已收完" : said.order ? "正在接收" : "正在付款", unsure || unread ? "amber" : said.trouble ? "red" : said.over && !cut ? "green" : "amber"));
-  if (said.view) { meters(box, said.view); purse(box, said.view); }
+  if (said.view && (paid || !said.payment)) { meters(box, said.view); purse(box, said.view); }  // "locked" only if it is
   if (said.text) el("pre", "", said.text, box);
   if (fresh) root.scrollIntoView();  // the answer, its cost and the button to stop, not the form above
   if (cut) note(box, "卖家没有等到你的确认，回答提前结束，可能不完整。只按已写出的部分计费。", "amber");
@@ -285,7 +285,8 @@ function showStreamList({offered, orders, used, allowances}) {
   if (!offered) { note(root, "这条测试链没有按量计费合约。固定价订单不受影响。"); return; }
   allowanceNote(root, allowances);
   const box = el("div", "panel", null, root);
-  pairs(box, [["按量订单已花费", usd(used.spent)], ["未结订单最多还会花", usd(used.held)]]);
+  if (used) pairs(box, [["按量订单已花费", usd(used.spent)], ["未结订单最多还会花", usd(used.held)]]);
+  else el("p", "dim", "测试链没有回应，暂时算不出花费和授权余额。", box);
   if (!orders.length) el("p", "empty", "还没有按量订单。写好问题并点“核对并开始”，回答会边写边出现在这里。", box);
   for (const v of orders) {
     const card = el("article", "panel stack", null, root), top = el("div", "row spread", null, card);
@@ -296,10 +297,11 @@ function showStreamList({offered, orders, used, allowances}) {
     paymentCard(card, v.payment);
     if (!v.counted) { note(card, v.trouble, "red"); look(card); continue; }
     const track = steps(card, streamSteps(v));
-    meters(card, v);
+    const none = v.payment && v.state === "None";  // the chain knows nothing of it: no sum is locked, used or given back
+    if (!none) meters(card, v);
     if (v.if_ended_now) purse(card, v);
     const undecided = ["Funded", "Delivered"].includes(v.state), both = c => c ? "输入 " + c.input + " + 输出 " + c.output + " 字符，" + usd(c.cost) : "还没有";
-    pairs(card, [["本机计数", both(v.counted)], ["卖家计数", both(v.reported)], ["已确认收到", v.confirmed ? both(v.confirmed) : "旧规则，不分段确认"], ...(undecided ? stakeLines(v) : []), ["结束原因", FINISHED[v.finish]], ["断线重连", v.reconnects ? v.reconnects + " 次" : null],
+    if (!none) pairs(card, [["本机计数", both(v.counted)], ["卖家计数", both(v.reported)], ["已确认收到", v.confirmed ? both(v.confirmed) : "旧规则，不分段确认"], ...(undecided ? stakeLines(v) : []), ["结束原因", FINISHED[v.finish]], ["断线重连", v.reconnects ? v.reconnects + " 次" : null],
       ["验收期还剩", v.state === "Delivered" ? span(v.review_in) : null], ["退给你", undecided ? null : usd(v.back)], ["其中维护费", undecided ? null : usd(v.fee)], ["Gas（另付）", v.if_ended_now ? null : ether(v.gas)]]);
     if (v.count_differs) note(card, "双方计数不同。你可以按本机计数结算，差额各担一半。", "amber");
     if (v.state === "Funded" && v.deliver_in != null && !v.writing) note(card, v.deliver_in ? "钱还锁在合约里。卖家最迟 " + span(v.deliver_in) + "后要交付，逾期你可以全额退款，不需要卖家同意。" : "卖家没有按时交付。你可以全额退款，不需要卖家同意。", v.deliver_in ? "" : "amber");

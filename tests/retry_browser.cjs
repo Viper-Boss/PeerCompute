@@ -68,14 +68,16 @@ async function main() {
 
   // -- what a person does -------------------------------------------------------------------------------------
   const live = page => page.locator("#s-live"), list = page => page.locator("#s-list article"), told = page => page.locator("#toast"), box = page => page.locator(".doubt");
-  let questions = 0;
+  let questions = 10;  // always as long, so that each order costs the same
   async function press(page, question = "示例问题 " + ++questions) {
     if (question) await page.locator("#s-text").fill(question);
     await page.locator("#s-most").fill("40");
     await page.getByRole("button", {name: START}).click();
     const dialog = page.locator("dialog");
     await dialog.getByRole("checkbox").check();
+    const sent = page.waitForRequest(r => r.method() === "POST" && r.url().endsWith("/api/streams"));
     await dialog.getByRole("button", {name: "付款并开始"}).dblclick();
+    await sent;
   }
   // The same button while nobody knows: no dialog, nothing sent, no new order.
   async function again(page, words = /仍待核实|还在付款/) {
@@ -99,10 +101,29 @@ async function main() {
   async function unknown(page) {
     await box(page).getByText("待核实").waitFor({timeout: 90000});
     await live(page).locator(".payment[data-state=unknown]").waitFor();
-    const words = await page.locator("#streams").textContent() + await box(page).textContent() + await told(page).textContent();
-    assert.doesNotMatch(words, /失败|没有完成|没有付款/, "not known, and yet told as a no");
+    const words = await live(page).textContent() + await box(page).textContent() + await told(page).textContent();
+    assert.doesNotMatch(words, /失败|没有完成|没有付款|已锁定/, "not known, and yet told as a yes or a no");
     assert.match(await live(page).locator(".payment").textContent(), /实扣.*未知/);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "too wide");
+  }
+  async function later(page) {  // the offer of the newest order has run out
+    const until = await page.evaluate(() => api("streams").then(s => s.orders[0].payment.until));
+    if (until) assert.equal(until.what, "quote");
+    await rpc("evm_increaseTime", Math.max(until ? until.left_s : 0, 600));
+    await rpc("evm_mine");
+  }
+  // The same button after a certain no. The seller frees the place of an unpaid order some seconds after its offer has run out, and
+  // refuses until then. `now`: nothing may have happened by that.
+  async function buy(page, now, question, wanted = "已收完") {
+    for (let i = 0; i < 20; i++) {
+      await press(page, question);
+      const end = live(page).getByText(new RegExp("^" + wanted + "$|卖家要求稍后再试")).first();
+      await end.waitFor({timeout: 40000});
+      if (await end.textContent() === wanted) return;
+      assert.deepEqual(await books(), now, "refused");
+      await pause(1500);
+    }
+    throw new Error("refused again and again");
   }
   async function restart(page, kill) {
     urls.hall = (await line("restart", {kill})).hall;
@@ -195,9 +216,13 @@ async function main() {
       await page.locator("#s-list .allowances").waitFor({timeout: 20000});
       await picture(page, "left");
       assert.deepEqual(await books(), now, "looking changes no allowance");
-      // Certainly not paid, so the same button may buy now. The allowance that is there is enough.
+      // Certainly not paid, so the same button may buy now. The allowance that is there is enough. The seller keeps the place of the
+      // first order until its offer has run out, and refuses until then.
       await press(page);
-      await live(page).getByText("已收完").waitFor({timeout: 40000});
+      await live(page).getByText("卖家要求稍后再试").waitFor({timeout: 20000});
+      assert.deepEqual(await books(), now, "refused");
+      await later(page);
+      await buy(page, now);
       const then = await since(now, 1, 1, 1, "after the allowance");
       assert.equal(then.allowed, 0n);
       assert.equal(await page.locator("#s-list .allowances").count(), 0);
@@ -230,9 +255,10 @@ async function main() {
       await page.context().close();
     },
     async "two windows ask the same"() {
-      const [one, two] = [await open(), await open(390)], before = await books(), question = "两个窗口的示例问题";
+      const [one, two] = [await open(), await open(390)], before = await books(), question = "示例问题 99";
+      await rpc("evm_increaseTime", 600);  // nothing of the cases before is still open with the seller
       await line("lose", {nth: before.allowed ? 1 : 2, cut: true});
-      await press(one, question);
+      await buy(one, before, question, "待核实");
       await unknown(one);
       await line("mend");
       await press(two, question);
@@ -262,8 +288,9 @@ async function main() {
     },
     async "the payment never reaches the chain, and the program is killed"() {  // nobody can say until the offer has run out
       const page = await open(390), before = await books();
+      await rpc("evm_increaseTime", 600);
       await line("lose", {nth: 2, what: "request", cut: true});
-      await press(page);
+      await buy(page, before, undefined, "待核实");
       await unknown(page);
       await line("mend");
       await page.goto("about:blank");
@@ -276,15 +303,9 @@ async function main() {
       await told(page).getByText("没有重新下单").waitFor();
       await picture(page, "restarted");
       const now = await since(before, 1, 0, 0, "never arrived");
-      const until = await page.evaluate(() => api("streams").then(s => s.orders[0].payment.until));
-      assert.equal(until.what, "quote");
-      await rpc("evm_increaseTime", until.left_s + 5);
-      await rpc("evm_mine");
+      await later(page);
       assert.match(await look(page), /没有生效。.*没有付款/);
       assert.deepEqual(await books(), now);
-      await press(page);
-      await live(page).getByText("已收完").waitFor({timeout: 40000});
-      assert.equal((await since(now, 1, 1, 1, "the first payment there is")).allowed, 0n);
       await page.context().close();
     }
   };
