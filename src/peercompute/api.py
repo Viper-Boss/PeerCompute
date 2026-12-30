@@ -579,8 +579,9 @@ class Requests:
         contract, order_id, until = job.tried
         try:
             order, now = contract.order(order_id), contract.block_time()
-            if order.state != "None":  # paid at this very moment
-                return payment.after(look, contract, order_id, order, now, charged=order.amount, read=False, working=not over, code=code)
+            if order.state != "None":  # paid at this very moment, or in a block that replaced another one
+                cost = self._cost(job.kind, order_id, int(job.asked))[0]
+                return payment.after(look, contract, order_id, order, now, charged=cost, read=False, working=not over, code=code)
             stream = self.buyers[job.kind].record(order_id) if job.kind in self.buyers else None
             return payment.before(look, order_id, job.asked, contract=contract, payment_sent=bool(stream and stream.payment_sent),
                                   expires_at=until, now=now, record=stream is not None, working=not over, code=code)
