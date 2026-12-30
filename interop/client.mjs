@@ -469,14 +469,15 @@ export async function arrived(chain, contract, id, kind, expiresAt) {
 
 /**
  * options: rpc, key (file, made on first use), deployment (file), way "direct" | "market", metered, url and seller or listing (a name on
- * the board), prompt, maxTokens, maxOutput, maxSpend, lossLimit (see `buyerLimit`), end "confirm" | "reject" | "none", save (file for
- * the evidence)
+ * the board), prompt, maxTokens, maxOutput, maxSpend, lossLimit (see `buyerLimit`), end "confirm" | "reject" | "none" (if nothing is
+ * said), save (file for the evidence)
  */
 async function trade(o) {
   if (!existsSync(o.key)) writeFileSync(o.key, hex(randomBytes(32)), { mode: 0o600, flag: "wx" });
   const chain = new Chain(o.rpc, bytes(readFileSync(o.key, "utf8").trim())), places = JSON.parse(readFileSync(o.deployment, "utf8"));
   if (o.address) return { address: chain.me };
-  const limit = buyerLimit(o);
+  const limit = buyerLimit(o), { end = "none" } = o;
+  if (!["confirm", "reject", "none"].includes(end)) throw new Error("end: confirm, reject, none");
   if (Number(await chain.rpc("eth_chainId")) !== FORMAT.domain.chainId) throw new Error("not the local test chain");
   const kind = o.metered ? "metered" : "fixed", contract = places[FORMAT.contracts[kind].address[o.way]];
   let { url, seller } = o;
@@ -556,10 +557,10 @@ async function trade(o) {
   const delivered = await chain.order(contract, id, kind);
   if (delivered.outputDigest !== receipt.outputDigest) throw new Error("the contract knows another answer");
   if (o.save) writeFileSync(o.save, write(evidence), { mode: 0o600 });
-  if (o.end !== "none") {
+  if (end !== "none") {
     // To reject an answer that is paid by use is to dispute all of it.
-    await chain.send(contract, o.metered && o.end === "reject" ? call("dispute(bytes32,uint64,uint64)", ["bytes32", "uint64", "uint64"], [id, 0, 0])
-      : call(`${o.end}(bytes32)`, ["bytes32"], [id]));
+    await chain.send(contract, o.metered && end === "reject" ? call("dispute(bytes32,uint64,uint64)", ["bytes32", "uint64", "uint64"], [id, 0, 0])
+      : call(`${end}(bytes32)`, ["bytes32"], [id]));
   }
   const order = await chain.order(contract, id, kind), used = o.metered ? charge(offer.quote, receipt.inputUnits, receipt.outputUnits) : cap;
   const gross = { Settled: used, Rejected: used / 2n }[order.state] ?? 0n;
