@@ -165,7 +165,7 @@ async function showCase(o, root) {
   for (const w of c.ways) {
     const item = el("li", w.open ? "" : "dim", null, list);
     item.append(pill(w.open ? "现在可以" : "现在不行", w.open ? "green" : ""), (WHO[w.who] || w.who) + "：" + NEXT_STEP[w.do] + (!w.open && w.from ? "，" + moment(w.from) + " 起" : w.until ? "，截止 " + moment(w.until) : ""));
-    if (w.open && w.who === mine && PRESS[w.do]) button(row, ...PRESS[w.do], async () => { if (await enterCase(o.order, w.do, c.holds)) { await showCase(o, root); if (SELLER_SIDE) await loadCases(); } });
+    if (w.open && w.who === mine && PRESS[w.do]) button(row, ...PRESS[w.do], async () => { if (await enterCase(o.order, w.do, c.holds)) await (SELLER_SIDE ? loadCases() : showCase(o, root)); });  // drawn once: twice would shut what one opens in between
   }
   if (!c.ways.length) el("li", "dim", "没有需要处理的操作。", list);
   if (c.register === false) note(root, "这一单按旧规则或旧测试链成交，不能登记申诉和说明。款项不受影响。");
