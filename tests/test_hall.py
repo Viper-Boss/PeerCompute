@@ -344,7 +344,7 @@ def test_private_text_and_keys_stay_private(page, fair, caplog):
 def test_page_never_uses_html_from_data():
     from importlib.resources import files
 
-    for name in ("ui.js", "hall.js", "market.js", "wallet.js", "stream.js", "checks.js", "fees.js", "console.js"):
+    for name in ("ui.js", "hall.js", "orders.js", "market.js", "wallet.js", "stream.js", "checks.js", "fees.js", "console.js"):
         code = files("peercompute").joinpath("web", name).read_text(encoding="utf-8")
         for word in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "Function("):
             assert word not in code

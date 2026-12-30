@@ -19,6 +19,7 @@ function stakes(m, asked, cap) {
 // What an order that is still open has cost and can still cost, whatever the seller says.
 function purse(parent, v) {
   const now = v.if_ended_now, open = Boolean(now);
+  if (open) spentBar(parent, v);
   pairs(parent, [["已锁定", usd(v.cap)], ["已确认收到，必须付", v.confirmed ? usd(v.confirmed.cost) : null],
     ["下一段最多再花", open ? usd(now.next) : null], ["现在结束，最多花", open ? usd(now.most) : null, "big"], ["现在结束，至少退回", open ? usd(now.back_at_least) : null],
     ["花到多少就停", v.budget ? usd(v.budget) : null], ["维护费", v.fee_percent === "0" ? "直连免收" : "从卖家收入中扣 " + v.fee_percent + "%，你不多付"],
@@ -26,10 +27,13 @@ function purse(parent, v) {
 }
 
 async function loadStreams() {
-  gasNow = (await api("streams")).gas;
+  const list = $("s-list");
+  ghosts(list);
+  try { gasNow = (await api("streams")).gas; } catch (error) { failed(list, error, loadStreams); return; }
+  recovered(list);
   const sellers = rows.some(r => r.metered) ? rows : (await api("pick", {fresh: false})).rows;
   showStreamForm(sellers.filter(r => r.metered));
-  await loadStreamList();
+  await Promise.all([loadStreamList(), watching && watch(watching)]);  // somebody who comes back reads on, and can stop
 }
 function showStreamForm(sellers) {
   const root = $("s-form");
@@ -102,8 +106,8 @@ function meters(parent, v) {
 async function watch(key) {
   clearTimeout(streamTimer);
   if (watching !== key || $("streams").hidden) return;
-  const said = await api("streams/request/" + key), root = $("s-live");
-  if (!root.childElementCount) {  // the button stays the same one, so that it can be clicked while words arrive
+  const said = await api("streams/request/" + key), root = $("s-live"), fresh = !root.childElementCount;
+  if (fresh) {  // the button stays the same one, so that it can be clicked while words arrive
     const panel = el("div", "panel stack", null, root);
     el("div", "stack", null, panel);
     const limit = el("div", "row", null, panel), amount = el("input", "", null, el("label", "", "改为花到多少就停（" + COIN + "）", limit));
@@ -118,7 +122,7 @@ async function watch(key) {
     choice.hidden = true; choice.id = "s-choice"; choice.setAttribute("role", "status");
     el("p", "", "", choice);
     button(choice, "看过了，继续", "do", async () => { root.view = await api("streams/" + root.view.order + "/continue", {agreed: true}); toast("已继续。你随时可以停止。"); });
-    button(panel, "停止，只付已写出的部分", "danger", async () => { if (root.view) await decide(root.view, "stop"); }).hidden = true;
+    button(panel, "停止，只付已写出的部分", "danger halt", async () => { if (root.view) await decide(root.view, "stop"); }).hidden = true;
   }
   const [box, limit, choice, halt] = root.firstElementChild.children;
   root.view = said.view;
@@ -138,10 +142,12 @@ async function watch(key) {
   top.append(pill(said.trouble ? "没有完成" : cut ? "提前结束" : said.over ? "已收完" : said.order ? "正在接收" : "正在付款", said.trouble ? "red" : said.over && !cut ? "green" : "amber"));
   if (said.view) { meters(box, said.view); purse(box, said.view); }
   if (said.text) el("pre", "", said.text, box);
+  if (fresh) root.scrollIntoView();  // the answer, its cost and the button to stop, not the form above
   if (cut) note(box, "卖家没有等到你的确认，回答提前结束，可能不完整。只按已写出的部分计费。", "amber");
   if (said.trouble) note(box, said.trouble, "amber");
   if (said.over) { watching = null; await Promise.all([loadStreamList(), loadState()]); return; }
-  streamTimer = setTimeout(() => watch(key).catch(e => toast(e.message, true)), 400);
+  const again = pause => { streamTimer = setTimeout(() => watch(key).catch(e => { toast(e.message, true); if (e.code === "offline") again(3000); }), pause); };
+  again(400);
 }
 const DECIDE = {
   stop: {title: "停止回答", yes: "停止", agree: "只付已经写出的部分。还没开始的会全额退款。", danger: true},
@@ -164,16 +170,24 @@ async function decide(v, action) {
   toast(said.already ? "之前已经完成，没有重复操作。" : {stop: "已要求停止。", fetch: "正在接着读取。"}[action] || "已完成。");
 }
 async function loadStreamList() {
-  const {offered, orders, used} = await api("streams"), root = $("s-list");
+  const said = await api("streams");
+  redraw($("s-list"), () => showStreamList(said));
+  // Started before this page was opened, so nothing above tells how far it is.
+  if (!watching && said.orders.some(v => v.writing) && !$("streams").hidden) { clearTimeout(streamTimer); streamTimer = setTimeout(() => loadStreamList().catch(e => toast(e.message, true)), 2000); }
+}
+function showStreamList({offered, orders, used}) {
+  const root = $("s-list");
   root.replaceChildren();
   if (!offered) { note(root, "这条测试链没有按量计费合约。固定价订单不受影响。"); return; }
   const box = el("div", "panel", null, root);
   pairs(box, [["按量订单已花费", usd(used.spent)], ["未结订单最多还会花", usd(used.held)]]);
+  if (!orders.length) el("p", "empty", "还没有按量订单。写好问题并点“核对并开始”，回答会边写边出现在这里。", box);
   for (const v of orders) {
     const card = el("article", "panel stack", null, root), top = el("div", "row spread", null, card);
     el("h3", "said", (v.model || "订单") + " · " + brief(v.order), top);
     top.append(pill(...(v.writing ? ["正在接收", "amber"] : DONE[v.state] || DONE.unknown)));
     if (!v.counted) { note(card, v.trouble, "red"); continue; }
+    const track = steps(card, streamSteps(v));
     meters(card, v);
     if (v.if_ended_now) purse(card, v);
     const both = c => c ? "输入 " + c.input + " + 输出 " + c.output + " 字符，" + usd(c.cost) : "还没有";
@@ -195,10 +209,10 @@ async function loadStreamList() {
     if (openTexts.has(v.order)) reveal().catch(e => toast(e.message, true));
     if (v.state === "Rejected" && v.confirmed) {
       const box = el("div", "", null, card), closed = () => { openCases.delete(v.order); box.className = ""; box.replaceChildren(); };
-      button(row, "争议与更正", "plain", () => openCases.has(v.order) ? closed() : showCase(v, box));
+      button(track.end, "争议与更正", "plain", () => openCases.has(v.order) ? closed() : showCase(v, box));
       if (openCases.has(v.order)) showCase(v, box).catch(e => toast(e.message, true));
     }
-    if (v.writing) continue;
+    if (v.writing) { if (!watching && v.actions.includes("stop")) button(row, "停止，只付已写出的部分", "danger", () => decide(v, "stop")); continue; }
     const names = {fetch: ["接着读取（不再付款）", "do"], confirm: ["验收并付款", v.count_differs ? "plain" : "do"], dispute: ["按本机计数结算", "do"], reject: ["拒收", "danger"], stop: ["取消", "danger"], refund: ["全额退款", "do"]};
     for (const a of v.actions) if (names[a]) button(row, ...names[a], () => decide(v, a));
   }

@@ -67,6 +67,7 @@ uv run python scripts/demo.py config/provider.simulated.toml
 | **浮动定价与闲时出售。** 价格跟随成交，自动议价受双方限价约束，电脑空闲时才出售。仅模拟信号。 | [定价与议价](docs/pricing-rule1.zh-CN.md) · [闲时出售](docs/idle.zh-CN.md) · [动态价格保护](docs/price-guard.zh-CN.md) |
 | **单卡多模型。** 给出排队预测与实测，区分排队和产能不符。仅为模拟，不读取真实显卡。 | [单卡多模型调度](docs/card-scheduling.zh-CN.md) |
 | **在浏览器里操作。** 交易大厅有行情表和预估总价，可并排比较 2 到 3 家，另有卖家控制台和维护费看板。每个数字都标明来源。仅限本机。 | [交易大厅](docs/hall.zh-CN.md)<br>`uv run python scripts/hall_demo.py` |
+| **买卖双方工作台。** 买家看到等自己决定的订单、每单进度、预算用量和停止按钮。卖家看到负载、闲时出售、收益和待结算。 | [工作台与订单详情](docs/hall.zh-CN.md) |
 | **给出理由。** 为什么选中或排除某个卖家，原单结束后如何换卖家，评分的来源与更正。 | [选购与换卖家](docs/picking.zh-CN.md) · [评分解释与复核](docs/review.zh-CN.md) |
 | **防刷分。** 能防到什么程度，会误伤多少诚实卖家，哪些情况拦不住。 | [防刷分](docs/rating-guard.zh-CN.md) |
 | **抽检与申诉。** 模拟抽检及其误报漏报，不能证明模型。申诉演练不涉及资金。 | [模型与质量抽检](docs/sampling.zh-CN.md) · [争议与申诉](docs/disputes.zh-CN.md) · [分阶段抽检](docs/adaptive.zh-CN.md)<br>`uv run python scripts/dispute_nodes.py` |

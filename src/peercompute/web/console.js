@@ -8,16 +8,20 @@ const REASONS = {"no fresh signal": "没有新的电脑状态信号", "owner is 
   "the owner has not allowed it, or changed the configuration since": "你还没有授权，或授权后改过设置"};
 const METERED = {quoted: ["已报价，未付款", ""], running: ["正在回答", "green"], done: ["已写完，待结算", "green"], failed: ["处理失败，退款中", "red"],
   cancelled: ["已取消", ""], expired: ["已过期，未付款", ""], refunded: ["已全额退款", ""], closed: ["已结清", ""]};
-let version = null, shown = null, timer = null, working = false;
+let version = null, shown = null, known = null, timer = null, working = false;
 
 async function refresh(forms) {
   clearTimeout(timer);
   try {
+    ghosts($("live"));
     const {status, owner} = await api("state");
+    recovered($("live"));
     $("who").textContent = "余额 " + usd(status.balance) + " · 卖家地址 " + brief(status.seller);
     showLive(status, owner);
     working = [status.metered, status.staged].some(k => k && k.orders.some(x => x.state === "running"));
     showListings(owner);
+    const rejected = owner.income && owner.income.earned.rejected;
+    if (rejected !== null && rejected !== known) { known = rejected; loadCases(); }  // a new one can be answered at once
     if (forms || shown === null) {
       version = shown = owner.version;
       showPrice(owner);
@@ -26,17 +30,29 @@ async function refresh(forms) {
       shown = owner.version;
       toast("设置在别处改过。保存前请先刷新页面。", true);
     }
+  } catch (error) {
+    failed($("live"), error, () => refresh());
   } finally {
-    timer = setTimeout(() => refresh().catch(e => toast(e.message, true)), working ? 1200 : 4000);
+    timer = setTimeout(() => refresh(), working ? 1200 : 4000);
   }
 }
 const send = (path, body) => api(path, body || {});
 
 let liveText = "";
 function showLive(s, o) {
-  const text = JSON.stringify([s.paused, s.quotes, s.recovery, s.capacity, s.fleet && {...s.fleet, as_of: Math.floor(s.fleet.as_of / 20)}, s.idle && [s.idle.open, s.idle.reasons], s.price.price, s.price.source, s.price.status, s.speed, s.queue, s.announced && s.announced.listings.map(x => ({...x, at: Math.floor(x.at / 10), valid_for_s: 0})), s.metered, s.staged, o.orders.map(x => ({...x, until: null}))]);
+  const text = JSON.stringify([s.paused, s.quotes, s.recovery, s.capacity, s.fleet && {...s.fleet, as_of: Math.floor(s.fleet.as_of / 20)}, s.idle && [s.idle.open, s.idle.reasons], s.price.price, s.price.source, s.price.status, s.speed, s.queue, s.announced && s.announced.listings.map(x => ({...x, at: Math.floor(x.at / 10), valid_for_s: 0})), s.metered, s.staged, o.income && {...o.income, block: 0, as_of: 0}, o.idle, o.orders.map(x => ({...x, until: null}))]);
   if (text === liveText) return;
   liveText = text;
+  redraw($("live"), () => showState(s, o));
+  redraw($("income"), () => showIncome(s, o));
+}
+function idleLine(s, i) {
+  if (!i) return "只能手动接单";
+  if (!i.enabled) return "关闭，手动接单";
+  if (!i.allowed) return "开启，还没有授权";
+  return s.idle && s.idle.open ? "条件满足，正在自动接单" : "已授权，条件还不满足";
+}
+function showState(s, o) {
   const root = $("live"), c = s.capacity;
   root.replaceChildren();
   const box = el("div", "panel stack", null, root), top = el("div", "row spread", null, box), left = el("div", "row", null, top);
@@ -63,15 +79,18 @@ function showLive(s, o) {
     });
   }
   if (s.idle && !s.idle.open) note(box, "闲时出售暂未开放：" + s.idle.reasons.map(r => REASONS[r] || "条件不满足").join("、") + "。", "amber");
-  const tiles = el("div", "tiles", null, box);
-  for (const [name, value, hint] of [
+  tiles(box, [
     ["推理名额", c.inference.used + " / " + c.inference.limit, "运行中 / 上限"],
     ["已预留", String(c.inference.reserved), "为即将付款的买家保留"],
     ["空闲名额", String(c.inference.free), open ? "现在可以开工" : "暂未接单"],
-    ["当前售价", s.price.price ? money(s.price.price) : "暂无", s.price.price ? COIN + "／次" + (s.price.source === "fallback" ? "，备用价：" + (NO_MARKET[s.price.status] || "行情不可用") : "") : NO_MARKET[s.price.status] || COIN + "／次"]]) {
-    const t = el("div", "panel tile", null, tiles);
-    el("small", "dim", name, t); el("div", "big num", value, t); el("small", "dim", hint, t);
-  }
+    ["当前售价", s.price.price ? money(s.price.price) : "暂无", s.price.price ? COIN + "／次" + (s.price.source === "fallback" ? "，备用价：" + (NO_MARKET[s.price.status] || "行情不可用") : "") : NO_MARKET[s.price.status] || COIN + "／次"]]);
+  const seats = c.inference, orders = c.open_orders;
+  gauge(box, {label: "负载 " + (seats.limit ? Math.round((seats.used + seats.reserved) * 100 / seats.limit) : 0) + "%", max: seats.limit,
+    parts: [[Math.min(seats.used, seats.limit), "teal", "推理 " + seats.used], [seats.reserved, "amber", "预留 " + seats.reserved]], rest: "空闲 " + seats.free});
+  const more = el("a", "", "调整", null), idle = el("span", "", idleLine(s, o.idle) + " · ");
+  more.href = "#idle";
+  idle.append(more);
+  pairs(box, [["未结订单", orders.used + " / 最多 " + orders.limit + " 单"], ["闲时出售", idle]]);
   if (s.announced) {
     const a = s.announced, p = s.speed, made = timed(p.simulated), count = p.answers ? (p.simulated ? "模拟后端，" : "") + "近一天 " + p.answers + " 次" + (p.answers < 20 ? "，满 20 次才有 P95" : "") : null;
     el("h3", "", "买家看到的挂牌声明", box);
@@ -95,6 +114,24 @@ function showLive(s, o) {
     pairs(box, seatLines(f));
     if (!f.confirmed) note(box, "联系不到超过半数的机器，不能确认空位，所以拒接新单。已占好位的订单照常完成。", "amber");
   }
+}
+// Three figures that are never added up: what arrived, what waits for the buyer, and what is still being worked on.
+function showIncome(s, o) {
+  const root = $("income"), i = o.income;
+  root.replaceChildren();
+  const box = el("div", "panel stack", null, root), top = el("div", "row spread", null, box);
+  el("h2", "", "收益与待结算", top);
+  el("span", "small dim", i ? "按测试链记录统计，截至 " + moment(i.as_of) : "", top);
+  if (!i) note(box, "暂时读不到测试链上的收益记录。订单不受影响，会自动重试。", "amber").setAttribute("role", "status");
+  else {
+    tiles(box, [
+      ["已到账（净得）", money(i.earned.net), COIN + "，已扣维护费 " + money(i.earned.fee)],
+      ["近 24 小时到账", money(i.earned.last_day), COIN],
+      ["待结算", money(i.waiting.net), COIN + "，" + i.waiting.orders + " 单等买家决定" + (i.waiting.claim_from ? "；最早 " + moment(i.waiting.claim_from) + " 后可自行收款" : "")],
+      ["处理中，最多可得", money(i.working.at_most), COIN + "，" + i.working.orders + " 单"]]);
+    const e = i.earned, line = el("p", "small dim", "已验收 " + e.orders + " 单 · 被拒收 " + e.rejected + " 单 · 已退款 " + e.refunded + " 单。待结算和处理中都不是收入：买家仍可能拒收，没交付会全额退款。", box);
+    if (e.rejected) { const go = el("a", "", "去看拒收与申诉", null); go.href = "#cases"; line.append(" ", go); }
+  }
   if (s.staged) {
     el("h3", "", "按量订单", box);
     const m = s.staged.offered;
@@ -114,7 +151,7 @@ function showLive(s, o) {
   el("h3", "", s.metered || s.staged ? "固定价在途订单" : "在途订单", box);
   if (o.orders.length) table(box, [{name: "订单"}, {name: "状态"}, {name: "买家"}, {name: "金额", right: true}, {name: "维护费", right: true}, {name: "预计净得", right: true}, {name: "截止时间"}],
     o.orders.map(x => [brief(x.order), pill(...(ORDER[x.state] || ["未知", ""])), x.buyer + "…", money(x.amount), money(x.fee), money(x.net), x.until ? moment(x.until) : "—"]));
-  else note(box, "没有在途订单。");
+  else el("p", "empty", o.listings && !o.listings.some(l => l.state === "active") ? "没有在途订单。现在没有有效挂牌，买家看不到你。" : "没有在途订单。有买家付款后会出现在这里。", box);
 }
 
 function showQueue(box, q) {
@@ -247,7 +284,16 @@ function showListings(o) {
   button(row, "挂牌 24 小时", "do", () => { if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(name.value)) throw new Error("名称格式不对。"); return renew(name.value); });
 }
 async function loadCases() {
-  const found = await api("cases"), root = $("cases");
+  const root = $("cases");
+  ghosts(root);
+  try {
+    const found = await api("cases");
+    recovered(root);
+    redraw(root, () => showCases(found));
+  } catch (error) { failed(root, error, loadCases); }
+}
+function showCases(found) {
+  const root = $("cases");
   root.replaceChildren();
   const box = el("div", "panel stack", null, root), top = el("div", "row spread", null, box);
   el("h2", "", "被拒收的订单与申诉（演练）", top);
@@ -272,4 +318,4 @@ async function loadCases() {
   }));
   if (found.total > found.orders.length) el("p", "dim small", "只显示最近 " + found.orders.length + " 单，共 " + found.total + " 单。", box);
 }
-refresh(true).then(loadCases).catch(e => toast(e.message, true));
+refresh(true).then(() => { if (known === null) return loadCases(); });
