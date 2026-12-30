@@ -101,14 +101,19 @@ def _until(what: str, at: int, now: int) -> dict:
     return {"what": what, "at": at, "left_s": max(0, at - now)}
 
 
-def _unclear(home: Path, contract: Chain, order_id: str, payment_sent: bool | None, expires_at: int, now: int) -> str | None:
-    """Of an order that stands in no block: which of its two transactions may still take effect."""
+def _unclear(home: Path, contract: Chain, order_id: str, payment_sent: bool | None, expires_at: int, now: int,
+             known: dict | None = None) -> str | None:
+    """Of an order that stands in no block: which of its two transactions may still take effect. known: what one scan over many
+    records has asked already."""
     if payment_sent is not False and not passed(expires_at, now):
         return "payment"
-    if contract.allowance("pending") != contract.allowance():
-        made = _notes(home, contract)
-        return "authorisation" if payment_sent is False and (not made or made[0]["order"] == order_id) else None
-    return None
+    if payment_sent is not False:
+        return None
+    known, escrow = {} if known is None else known, contract.deployment.escrow
+    if escrow not in known:
+        known[escrow] = contract.allowance("pending") != contract.allowance() and (_notes(home, contract) or [{"order": None}])[0]
+    made = known[escrow]  # the newest one, if an allowance is under way
+    return "authorisation" if made and made["order"] in (None, order_id) else None
 
 
 def cannot_be_asked(order_id: str, asked: int | None = None, code: str | None = None) -> dict:
@@ -168,7 +173,7 @@ def _kept(contract: Chain, order_id: str, buyer: str) -> int:
 # -- as long as one is unknown --------------------------------------------------------------------------
 def unclear(chain: Chain, home: Path, folders=tuple(FOLDERS)) -> tuple[str, str, int, str] | None:
     """The first order of which nobody knows whether it was paid: why, its number, how long that can last, and its folder."""
-    now, contracts = None, {}
+    now, contracts, known = None, {}, {}
     for folder in folders:
         for path in sorted((home / folder).glob("0x*.json")):
             if not re.fullmatch(r"0x[0-9a-f]{64}", path.stem):
@@ -188,7 +193,7 @@ def unclear(chain: Chain, home: Path, folders=tuple(FOLDERS)) -> tuple[str, str,
             contract = contracts.get(escrow)
             if contract is None or sent is not False and passed(until, now):  # another chain, or certain
                 continue
-            if _unclear(home, contract, path.stem, sent, until, now) and contract.order(path.stem).state == "None":
+            if _unclear(home, contract, path.stem, sent, until, now, known) and contract.order(path.stem).state == "None":
                 return "maybe_paid", path.stem, max(0, until - now) + 1, folder
     return None
 
