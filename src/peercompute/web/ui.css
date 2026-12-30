@@ -34,6 +34,9 @@ header h1 b {color:var(--teal)}
 #who {margin-left:auto; font-size:13.5px; color:var(--dim)}
 nav {display:flex; gap:2px; align-self:stretch}
 nav a {display:flex; align-items:center; padding:0 12px; min-height:56px; color:var(--dim); text-decoration:none; white-space:nowrap} nav a:hover {color:var(--ink)}
+nav.seller-nav {flex-wrap:wrap; align-items:center; gap:2px 4px; overflow:visible}
+nav.seller-nav a {border-bottom:2px solid transparent; border-radius:4px}
+nav.seller-nav a[aria-current="location"] {color:var(--ink); border-bottom-color:var(--teal); font-weight:600}
 main [id] {scroll-margin-top:12px}
 nav button {border:0; background:none; padding:0 12px; min-height:56px; border-bottom:2px solid transparent; color:var(--dim); white-space:nowrap}
 nav button:hover {color:var(--ink)}
@@ -216,6 +219,8 @@ dialog::backdrop {background:#05090fcc}
   #who {font-size:12.5px}
   nav {order:3; flex:1 0 100%; overflow-x:auto; scrollbar-width:none; margin-inline:calc(-1*var(--gap)); padding-inline:calc(var(--gap) - 10px)}
   nav button,nav a {min-height:44px; padding-inline:10px}
+  nav.seller-nav {overflow:visible; margin-inline:0; padding-inline:0; padding-block:4px 8px; gap:4px 6px}
+  nav.seller-nav a {min-height:44px; padding:6px 10px}
   .steps {flex-direction:column} .steps li {padding:0 0 14px 24px} .steps li:last-child {padding-bottom:0}
   .steps li::before {top:6px} .steps li:not(:last-child)::after {left:4px; right:auto; top:20px; bottom:-2px; border-top:0; border-left:2px solid var(--line)}
   .steps li small {display:inline-block; margin-left:0} .steps li b {display:inline-block; min-width:5.2em}
