@@ -34,7 +34,7 @@ CLOSING = ("confirm", "reject", "claim")
 BROWSER = """
 const fs = require("node:fs"), vm = require("node:vm"), given = JSON.parse(fs.readFileSync(0, "utf8")), known = {};
 class Node {
-  constructor(tag) { Object.assign(this, {tag, kids: [], own: "", style: {}, dataset: {}, hidden: false, value: "", className: ""}); this.classList = {add() {}, toggle() {}}; }
+  constructor(tag) { Object.assign(this, {tag, kids: [], own: "", style: {}, dataset: {}, hidden: false, value: "", className: ""}); this.classList = {add() {}, toggle() {}, contains: name => this.className.split(" ").includes(name)}; }
   get childElementCount() { return this.kids.length; }
   get children() { return this.kids; }
   get firstElementChild() { return this.kids[0]; }

@@ -200,6 +200,7 @@ class Chain:
         self.base_escrow = deployment.escrow  # the contract without a fee
         self.account = account
         self._send_lock = threading.Lock()
+        self._numbering = threading.Lock()  # shared by all contracts of this account, see _send
         self._rpc_url, self._others = rpc_url, {}
         self.escrow = self.w3.eth.contract(deployment.escrow, abi=load_artifact(self.artifact)["abi"])
         self.token = self.w3.eth.contract(deployment.token, abi=load_artifact("SimulatedUSDC")["abi"])
@@ -223,7 +224,7 @@ class Chain:
             return self
         if kind not in self._others:
             self._others[kind] = kind(self._rpc_url, self.deployment, self.account)
-            self._others[kind].base_escrow = self.base_escrow
+            self._others[kind].base_escrow, self._others[kind]._numbering = self.base_escrow, self._numbering
         return self._others[kind]
 
     def markets(self) -> list["MarketChain"]:
@@ -237,6 +238,7 @@ class Chain:
             return self
         if Chain not in self._others:
             self._others[Chain] = Chain(self._rpc_url, replace(self.deployment, escrow=self.base_escrow), self.account)
+            self._others[Chain]._numbering = self._numbering
         return self._others[Chain]
 
     def contracts(self) -> list["Chain"]:
@@ -373,8 +375,10 @@ class Chain:
             try:
                 with self._send_lock:
                     self.require_same_chain()
-                    raw = self.account.sign_transaction(self.unsigned(call)).raw_transaction
-                    mined = self.w3.eth.wait_for_transaction_receipt(self.w3.eth.send_raw_transaction(raw), timeout=30)
+                    with self._numbering:  # or two orders with different contracts get the same number, and one displaces the other
+                        raw = self.account.sign_transaction(self.unsigned(call)).raw_transaction
+                        sent = self.w3.eth.send_raw_transaction(raw)
+                    mined = self.w3.eth.wait_for_transaction_receipt(sent, timeout=30)
             except Undecided as question:  # nobody else waits meanwhile, and it is written anew afterwards
                 question.wait()
             except (Web3Exception, ValueError, OSError) as error:
