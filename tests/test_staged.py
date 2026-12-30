@@ -227,6 +227,17 @@ def test_confirmations_that_do_not_fit(world):
     w.backend.go.set()
 
 
+def test_another_text_after_the_end_changes_nothing(world):
+    """It is not refused with a reason as before the end, but nothing of it is taken either."""
+    w = world()
+    buyer = w.buyer()
+    stream = buyer.run(w.buy(buyer))
+    kept = w.streams._row(stream.order_id)["progress"]
+    until(lambda: stream.order_id not in w.streams.live and stream.order_id not in w.streams.ending)
+    assert w.streams.confirm(confirmation(w, buyer, stream, 40, "x" * 40)) == {"confirmed": 40, "over": True}
+    assert w.streams._row(stream.order_id)["progress"] == kept
+
+
 # -- the network, and the programs -------------------------------------------------------------------
 @pytest.mark.parametrize("lose", [["request"] * 3, ["answer"] * 3, ["request", None, "answer", "answer", None, "request"]])
 def test_lost_confirmations_are_made_again(world, lose):

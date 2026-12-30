@@ -94,7 +94,7 @@ class Run:
         # Nothing from the caller's environment may redirect a node, or its traffic, elsewhere.
         self.env = {k: v for k, v in os.environ.items() if not k.upper().startswith("PEERCOMPUTE_")}
         self.env |= {"PYTHONUTF8": "1", "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1",
-                     "PEERCOMPUTE_RPC": f"http://127.0.0.1:{self.chain_port}"}
+                     "PEERCOMPUTE_RPC": f"http://127.0.0.1:{self.chain_port}", "PEERCOMPUTE_WALLETS": str(folder / "wallets")}
 
     # -- running things -----------------------------------------------------------------------------
     def left(self, what: str) -> float:

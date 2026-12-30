@@ -24,7 +24,7 @@ from metered_world import METERED, STEP, make_world
 from test_api import Page as StreamPage
 from test_api import earlier, publish
 from test_api import world as by_use  # noqa: F401
-from test_cross_end_seller import Line, count, line, no_blocks  # noqa: F401
+from test_cross_end_seller import count, line, no_blocks  # noqa: F401
 from test_hall import Page
 from test_market import fair  # noqa: F401
 from test_settlement import issuer
@@ -686,7 +686,7 @@ def test_a_silent_chain_is_not_taken_for_an_answer(by_use, rpc, line):  # noqa: 
     try:
         one.press(ONE)
         order = one.over(ONE)["order"]
-        line.dead = True
+        line.cut()
         for _ in range(2):  # and after a restart, which needs the chain for a moment
             found = one.look(ONE)
             assert (found["order"], found["view"], found["code"]) == (order, None, "unreachable") and found["text"]
@@ -732,4 +732,4 @@ def test_hundreds_of_old_orders_cost_a_few_questions(window, monkeypatch, sent):
 
 def test_a_clear_no_is_a_kind_of_its_own():
     """Whoever catches a ChainError as before still does, and never takes an unknown end for a no."""
-    assert issubclass(Refused, ChainError) and not issubclass(Unsure, Refused) and Line
+    assert issubclass(Refused, ChainError) and not issubclass(Unsure, Refused)
