@@ -163,9 +163,14 @@ def main() -> int:
         def restart(kill=False):
             """The hall once more, at the same port and over the same folder. Its page has a new key."""
             with changing:
-                old = processes.pop(processes.index(of_hall[0]))
-                kill_tree(old) if kill else stop(old)
-                where = page("buyer", *of_hall[1:], port=int(re.search(r":(\d+)/", told["hall"])[1]))
+                if (old := of_hall[0]) in processes:
+                    processes.remove(old)
+                    kill_tree(old) if kill else stop(old)
+                try:
+                    where = page("buyer", *of_hall[1:], port=int(re.search(r":(\d+)/", told["hall"])[1]))
+                except Exception:  # it does not start while the line is cut: the next time perhaps
+                    stop(processes.pop())
+                    raise
                 of_hall[0], told["hall"] = processes[-1], where
             return {"hall": where}
 

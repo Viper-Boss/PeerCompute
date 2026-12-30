@@ -2,23 +2,25 @@
 // Whether an order was paid, for people who are not sure: one card for each order, and what allowances are still there.
 // It only shows what the program read from the chain. Nothing here pays, orders or changes an allowance.
 const PAYMENT = {  // Chinese, English, colour, what it means in both
-  not_authorised: ["未授权", "Not authorised", "", "没有授权，也没有付款。", "Nothing was authorised and nothing was paid."],
+  not_authorised: ["未授权", "Not authorised", "", "没有为这一单授权，也没有付款。", "Nothing was authorised for this order and nothing was paid."],
   authorised_unpaid: ["已授权未付款", "Authorised, not paid", "amber", "没有付款。为这一单做的授权还在。", "Nothing was paid. The allowance made for this order is still there."],
   unknown: ["付款未知", "Payment unknown", "amber", "没有收到回应，还不知道结果。先查原单，不要重新下单。", "There was no answer, so the result is not known yet. Look up this order first; do not order again."],
   confirmed: ["已确认", "Confirmed", "green", "付款已经写进区块。", "The payment is in a block."],
   refused: ["已拒绝", "Refused", "red", "没有付款，这一单也没有留下授权。", "Nothing was paid, and this order left no allowance."]};
-const UNKNOWN_ABOUT = {authorisation: ["授权交易已经发出，", "The authorisation was sent."], payment: ["付款交易已经发出，", "The payment was sent."]};
+const UNKNOWN_ABOUT = {authorisation: ["这一单还没有付款。授权交易已经发出，", "This order was not paid yet. The authorisation was sent."], payment: ["付款交易已经发出，", "The payment was sent."]};
 const STOPPED = {over_loss_limit: ["超过你自己的损失限额。", "It was over your own loss limit."], loss_limit_unreadable: ["你的损失限额读不出来，或这一单的损失算不出。", "Your loss limit cannot be read, or the loss cannot be computed."],
   seller_loss_limit: ["超过卖家自己的损失限额。", "It was over the seller's own loss limit."], wallet_refused: ["你在模拟钱包里拒绝了签名。", "You refused to sign in the simulated wallet."],
   wallet_silent: ["模拟钱包里没有人确认。", "Nobody answered in the simulated wallet."], insufficient_balance: ["测试币余额不足。", "There are not enough test coins."],
   coin_paused: ["模拟 USDC 的发行方暂停了转账。", "The issuer of the simulated coin stopped transfers."], coin_blocked: ["有账户被模拟 USDC 的发行方冻结。", "The issuer of the simulated coin froze an account."],
-  expired: ["报价已过期。", "The quote is over."]};
+  no_gas: ["测试 ETH 不够付手续费。", "There is not enough test ETH for the fee of the chain."], expired: ["报价已过期。", "The quote is over."], reservation_over: ["预留已结束。", "The reservation is over."],
+  unreachable: ["连不上卖家或测试链。", "The seller or the test chain could not be reached."], busy: ["卖家没有空位。", "The seller had no free place."], paused: ["卖家暂停了接单。", "The seller stopped taking orders."],
+  listing_changed: ["卖家刚刚改了挂牌。", "The seller had just changed the listing."], price_changed: ["价格刚刚变了。", "The price had just changed."], bad_record: ["本机的订单记录已损坏。", "The record of this order on this computer is damaged."], seller_changed: ["卖家的状态变了。", "The seller's state had changed."]};
 const NEXT = {wait: ["等待，不用操作", "Wait. Nothing to do"], look: ["查询原单，不要重新下单", "Look up this order. Do not order again"], order_again: ["可以重新下单", "You can order again"],
   read: ["读取回答，不再付款", "Read the answer. Nothing more is paid"], decide: ["验收或拒收", "Accept or reject"], refund: ["可以全额退款", "You can take back all of it"], none: ["不用再做什么", "Nothing left to do"]};
 const ENDS = {quote: ["报价到期", "The quote ends"], delivery: ["交付期限", "Delivery is due"], review: ["验收期结束", "The review ends"]};
 const NOT_A_PAYMENT = ["授权不是付款。它只允许合约在你下单时取走这么多，自己不会扣钱。同一合约的下一单会用掉它，或改成新的金额。",
   "An allowance is not a payment. It only lets the contract take this much when you place an order, and takes nothing by itself. The next order with the same contract uses it or sets a new amount."];
-const BY = {direct: ["直连", "direct"], market: ["市场", "market"]}, PAID_BY = {"": ["固定价", "fixed price"], by_use: ["按量，旧规则", "by use, earlier rule"], staged: ["按量，分段确认", "by use, confirmed in steps"]};
+const BY = {direct: ["直连", "direct"], market: ["市场", "market"]}, PAID_BY = {"": ["固定价", "fixed price"], nodes: ["固定价，绑定机器", "fixed price, bound to machines"], by_use: ["按量，旧规则", "by use, earlier rule"], staged: ["按量，分段确认", "by use, confirmed in steps"]};
 
 // Both languages, one below the other. A screen reader is told which is which.
 function both(parent, [chinese, english], cls) {
@@ -82,7 +84,7 @@ function paymentCard(parent, payment) {
     mark.append(chinese + " · ", el("span", "", english));
     mark.lastChild.lang = "en";
     top.append(mark);
-    const why = (p.state === "unknown" ? UNKNOWN_ABOUT[p.about] : STOPPED[p.code]) || ["", ""];
+    const why = p.state === "unknown" && UNKNOWN_ABOUT[p.about] || STOPPED[p.code] || ["", ""];
     both(root, [why[0] + meaning, (why[1] && why[1] + " ") + inEnglish]);
     const facts = el("dl", "facts", null, root), fact = (name, value, cls) => {
       const box = el("div", cls, null, facts);
@@ -102,12 +104,25 @@ function paymentCard(parent, payment) {
   if (clock) { clock.dataset.ends = endOf(p.order, until); countDown(clock); }
   return card;
 }
+// A new order was refused because of an earlier one. That one is named, and the button only looks at it.
+const LOOK = "查询原单 Look up this order";
+function originalOrder(parent, error) {
+  return kept(parent, "original", [error.code, error.order], root => {
+    root.classList.add("payment");
+    root.setAttribute("role", "alert");
+    both(root, [error.message, "No new order was made and nothing was paid now. An earlier order comes first."]);
+    const row = el("div", "row", null, root);
+    orderNumber(row, error.order);
+    button(row, LOOK, "do", () => findOrder(error.order));
+  });
+}
 const contractName = name => {
   const [, way, kind] = /^(direct|market)_?(.*)$/.exec(name) || [];
   return way && PAID_BY[kind] ? [BY[way][0] + "，" + PAID_BY[kind][0], BY[way][1] + ", " + PAID_BY[kind][1]] : [name, name];
 };
-// Above the list: what a contract may still take, whichever order it was made for.
+// Above the list: what a contract may still take, whichever order it was made for. null: the chain cannot be asked.
 function allowanceNote(parent, allowances) {
+  if (allowances === null) return kept(parent, "allowances", null, root => { both(root, ["授权余额未知：暂时读不到测试链。", "Allowances unknown: the test chain cannot be read now."]); });
   if (!allowances || !allowances.length) { for (const old of [...parent.children]) if (old.classList.contains("allowances")) old.remove(); return null; }
   return kept(parent, "allowances", allowances, root => {
     both(el("h3", "", null, root), ["还有没用掉的授权", "An allowance is left"]);

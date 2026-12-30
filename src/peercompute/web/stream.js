@@ -17,9 +17,10 @@ function paidFor({payment, over, trouble}) {
   return (trouble || "").includes("没有付款") ? trouble : "没有付款。" + (trouble || "") + (payment.state === "authorised_unpaid" ? "授权还在，但授权不是付款，不会自己扣钱。" : "") + "可以重新下单。";
 }
 async function lookUp(id) {
-  if (!id.startsWith("0x")) return api("streams/request/" + id).catch(e => { if (e.code !== "no_record") throw e; return {over: true, payment: {state: "not_authorised"}}; });
+  const never = e => { if (e.code !== "no_record") throw e; return {over: true, payment: {state: "not_authorised"}}; };  // written down before anything is paid
+  if (!id.startsWith("0x")) return api("streams/request/" + id).catch(never);
   const found = (await api("streams")).orders.find(v => v.order === id);
-  return found ? {...found, over: !found.writing} : {over: true};
+  return found ? {...found, over: !found.writing} : api("orders/" + id).then(o => ({...o, over: true}), never);
 }
 async function settled() {
   const id = unsettled, now = id ? paidFor(await lookUp(id)) : null;
@@ -39,11 +40,11 @@ async function recall() {
   else {
     const now = said && await settled().catch(() => null);
     if (now == null) return doubtful();
-    if (now !== true) toast("已核实：" + START + "没有生效。" + now, true);
+    toast("已核实：" + START + (now === true ? "已经生效，没有重复操作。" : "没有生效。" + now), now !== true);
   }
   if (watching) await watch(watching);
 }
-addEventListener("load", () => recall().catch(e => toast(e.message, true)));
+if (typeof addEventListener === "function") addEventListener("load", () => recall().catch(e => toast(e.message, true)));
 const FINISHED = {complete: "已写完", limit: "达到长度上限", stopped: "由你停止", unconfirmed: "等不到确认，提前结束"};
 const unitPrice = m => "每千字符 输入 " + money(m.input_price) + "，输出 " + money(m.output_price) + " " + COIN ;
 const highest = (m, asked, most) => (BigInt(m.input_price) * BigInt(asked) + BigInt(m.output_price) * BigInt(most)) / 1000n;
@@ -178,16 +179,20 @@ async function watch(key) {
   clearTimeout(streamTimer);
   if (watching !== key || $("streams").hidden) return;
   const again = pause => { streamTimer = setTimeout(() => watch(key).catch(e => toast(e.message, true)), pause); };
-  let said;
-  try { said = await api("streams/request/" + key); } catch (error) {
-    if (error.code === "offline") again(3000); else watching = null;
-    throw error;
+  const root = $("s-live");
+  let said, lost = null;
+  try { said = root.said = await api("streams/request/" + key); } catch (error) {
+    if (error.code === "no_record") watching = null; else again(3000);
+    if (error.code === "no_record" || !root.childElementCount || unsettled !== key) throw error;
+    lost = error;  // what was heard last may be wrong by now
+    said = {...root.said, over: false, payment: {...root.said.payment, state: "unknown", about: null, allowance: null, charged: null, final: false, next: "look", until: null}};
   }
-  const root = $("s-live"), fresh = !root.childElementCount, paid = paidFor(said);
+  const fresh = !root.childElementCount, paid = paidFor(said);
   if (unsettled === key && paid !== null) {
     remember(null);
     if (doubts.has("streams")) doubts.get("streams").over();
   }
+  if (said.over && said.code === "maybe_paid" && said.blocked_by && !unsettled) remember(said.blocked_by);  // that one first
   if (fresh) {  // the button stays the same one, so that it can be clicked while words arrive
     const panel = el("div", "panel stack", null, root);
     el("div", "stack", null, panel);
@@ -220,12 +225,12 @@ async function watch(key) {
   limit.hidden = halt.hidden || !choice.hidden || !said.view.if_ended_now;
   box.replaceChildren();
   paymentCard(card, said.payment);
-  const unsure = said.payment && said.payment.state === "unknown", unread = said.over && paid === true && said.view && said.view.answer == null && said.view.actions.includes("fetch");
+  const unsure = said.payment && said.payment.state === "unknown", unread = said.over && paid === true && said.payment.next === "read";
   if (paid === true && said.code === "unsure") said.trouble = null;  // it was not known then, and is now
   const top = el("div", "row spread", null, box), cut = said.over && said.view && said.view.finish === "unconfirmed";
   el("h2", "", "这次回答", top);
-  top.append(pill(unsure && said.over ? "待核实" : said.trouble ? "没有完成" : unread ? "已付款，还没有读完" : cut ? "提前结束" : said.over ? "已收完" : said.order ? "正在接收" : "正在付款", unsure || unread ? "amber" : said.trouble ? "red" : said.over && !cut ? "green" : "amber"));
-  if (said.view) { meters(box, said.view); purse(box, said.view); }
+  top.append(pill(unsure && (said.over || lost) ? "待核实" : said.trouble ? "没有完成" : unread ? "已付款，还没有读完" : cut ? "提前结束" : said.over ? "已收完" : said.order ? "正在接收" : "正在付款", unsure || unread ? "amber" : said.trouble ? "red" : said.over && !cut ? "green" : "amber"));
+  if (said.view && (paid || !said.payment)) { meters(box, said.view); purse(box, said.view); }  // "locked" only if it is
   if (said.text) el("pre", "", said.text, box);
   if (fresh) root.scrollIntoView();  // the answer, its cost and the button to stop, not the form above
   if (cut) note(box, "卖家没有等到你的确认，回答提前结束，可能不完整。只按已写出的部分计费。", "amber");
@@ -234,7 +239,8 @@ async function watch(key) {
     if ($("s-form").again) $("s-form").again();  // the limit may be another one by now
   } else if (said.trouble) note(box, said.trouble, "amber");
   if (unread) note(box, "付款已经确认，没有重复付款。回答还没有读完：请在下面的订单点“接着读取”，不再付款。", "amber");
-  if (said.over && unsettled === key) doubtful();
+  if ((said.over || lost) && unsettled) doubtful();
+  if (lost) throw lost;
   if (said.over) { watching = null; await Promise.all([loadStreamList(), loadState()]); return; }
   again(400);
 }
@@ -279,7 +285,8 @@ function showStreamList({offered, orders, used, allowances}) {
   if (!offered) { note(root, "这条测试链没有按量计费合约。固定价订单不受影响。"); return; }
   allowanceNote(root, allowances);
   const box = el("div", "panel", null, root);
-  pairs(box, [["按量订单已花费", usd(used.spent)], ["未结订单最多还会花", usd(used.held)]]);
+  if (used) pairs(box, [["按量订单已花费", usd(used.spent)], ["未结订单最多还会花", usd(used.held)]]);
+  else el("p", "dim", "测试链没有回应，暂时算不出花费和授权余额。", box);
   if (!orders.length) el("p", "empty", "还没有按量订单。写好问题并点“核对并开始”，回答会边写边出现在这里。", box);
   for (const v of orders) {
     const card = el("article", "panel stack", null, root), top = el("div", "row spread", null, card);
@@ -288,12 +295,17 @@ function showStreamList({offered, orders, used, allowances}) {
     top.append(pill(...(v.writing ? ["正在接收", "amber"] : DONE[v.state] || DONE.unknown)));
     const look = v.payment && v.payment.next === "look" && !v.writing ? parent => button(parent, "查询原单 Look up this order", "do", () => checkOrder(v)) : () => {};
     paymentCard(card, v.payment);
-    if (!v.counted) { note(card, v.trouble, "red"); look(card); continue; }
+    if (!v.counted) {  // the card says it already if it is only the chain that does not answer
+      if (!v.payment || v.payment.code !== "unreachable") note(card, v.trouble, "red");
+      look(card);
+      continue;
+    }
     const track = steps(card, streamSteps(v));
-    meters(card, v);
+    const none = v.payment && v.state === "None";  // the chain knows nothing of it: no sum is locked, used or given back
+    if (!none) meters(card, v);
     if (v.if_ended_now) purse(card, v);
     const undecided = ["Funded", "Delivered"].includes(v.state), both = c => c ? "输入 " + c.input + " + 输出 " + c.output + " 字符，" + usd(c.cost) : "还没有";
-    pairs(card, [["本机计数", both(v.counted)], ["卖家计数", both(v.reported)], ["已确认收到", v.confirmed ? both(v.confirmed) : "旧规则，不分段确认"], ...(undecided ? stakeLines(v) : []), ["结束原因", FINISHED[v.finish]], ["断线重连", v.reconnects ? v.reconnects + " 次" : null],
+    if (!none) pairs(card, [["本机计数", both(v.counted)], ["卖家计数", both(v.reported)], ["已确认收到", v.confirmed ? both(v.confirmed) : "旧规则，不分段确认"], ...(undecided ? stakeLines(v) : []), ["结束原因", FINISHED[v.finish]], ["断线重连", v.reconnects ? v.reconnects + " 次" : null],
       ["验收期还剩", v.state === "Delivered" ? span(v.review_in) : null], ["退给你", undecided ? null : usd(v.back)], ["其中维护费", undecided ? null : usd(v.fee)], ["Gas（另付）", v.if_ended_now ? null : ether(v.gas)]]);
     if (v.count_differs) note(card, "双方计数不同。你可以按本机计数结算，差额各担一半。", "amber");
     if (v.state === "Funded" && v.deliver_in != null && !v.writing) note(card, v.deliver_in ? "钱还锁在合约里。卖家最迟 " + span(v.deliver_in) + "后要交付，逾期你可以全额退款，不需要卖家同意。" : "卖家没有按时交付。你可以全额退款，不需要卖家同意。", v.deliver_in ? "" : "amber");
