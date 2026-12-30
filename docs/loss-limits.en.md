@@ -194,7 +194,7 @@ If an order is refused, the buyer's program says `error: ` and ends with exit co
 
 | Case | First words | What happens |
 |---|---|---|
-| Above the buyer's limit | `over your loss limit` | No allowance, no payment. The slot of a quote by use is given back |
+| Above the buyer's limit | `over your loss limit` | No allowance, no payment. A slot that is already taken is given back |
 | The limit is written wrongly | `invalid loss limit` | The seller is not asked for a quote |
 | The loss cannot be computed | `loss cannot be computed` | No allowance, no payment |
 | Unknown whether an earlier payment arrived | `payment unknown` | It only looks, and does not pay again |
@@ -209,7 +209,7 @@ Orders that exist already:
 | Paid | Goes on whatever the limit is now, even if it is written wrongly | The same |
 | Quote signed, not paid | Checked again with the limit of this call. Above it: no payment, and the slot is given back | The signed quote is kept |
 | Unknown whether paid, with a limit | `buyer.mjs`: if the payment is found, the order goes on. Only when the quote is over and the chain has no payment, it counts as not paid and a new order is possible. `client.mjs` keeps no record and only names the order | |
-| Limit written wrongly | No new order | No new quotes, but open orders are finished |
+| Limit written wrongly | No new order | Says so on standard error when it starts. No new quotes, but open orders are finished |
 
 ### Preparation
 
