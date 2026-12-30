@@ -2,7 +2,7 @@
 
 > **仅限本机模拟链、虚构数据和测试币，没有运行真实模型，也没有接入真实 USDC。** 合约未经审计。
 
-相关：[买家怎样退出](buyer-shield.zh-CN.md) · [怎样保护卖家](seller-shield.zh-CN.md) · [分段确认、争议与更正](metered-disputes.zh-CN.md) · [争议登记与复核](disputes.zh-CN.md)
+相关：[买家怎样退出](buyer-shield.zh-CN.md) · [怎样保护卖家](seller-shield.zh-CN.md) · [分段确认、争议与更正](metered-disputes.zh-CN.md) · [争议登记与复核](disputes.zh-CN.md) · [每单损失限额](loss-limits.zh-CN.md)
 
 买家在“我的订单”里点“争议中心”，卖家在控制台的“争议中心”里点“查看”。两边从同一个链上区块读取，看到的时间线、倒计时、退路和金额相同。
 

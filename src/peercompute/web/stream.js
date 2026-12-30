@@ -8,13 +8,7 @@ const letters = text => Array.from(text).length;  // as the contract counts: cha
 const COUNTED = "按字符计费，不是按 token：一个汉字、字母、标点、空格或换行各算一个字符，组合表情可能算几个。最高支出先锁进合约，只按实际用量付款，其余退回。";
 const ruleOf = m => COUNTED + (m.step ? "本机每收到一段就自动确认字数。已确认的部分必须付款，拒收也不退；没确认的最多 " + m.step + " 字符，有分歧时差额各担一半。确认只表示收到，不代表认可质量，也不是验收。" + m.patience + " 秒等不到确认，回答就此结束。"
   : "这个卖家用的是旧规则，不能分段确认：双方计数不同时，先付双方都认可的部分，差额各担一半。");
-const least = (a, b) => a < b ? a : b;
-// The most either side can lose by what the other one says, as the contract splits it.
-function stakes(m, asked, cap) {
-  if (!m.step) return null;
-  const later = least((BigInt(m.output_price) * BigInt(m.step) + 999n) / 1000n, cap), first = least(highest(m, asked, m.step), cap);
-  return [["确认前争议，各方最多损失", usd((first + 1n) / 2n)], ["确认后争议，各方最多损失", usd((later + 1n) / 2n)], ["不按时提出异议，最多多付", usd(first)]];
-}
+let costOfForm = null;  // asks what the order in the form could cost
 
 // What an order that is still open has cost and can still cost, whatever the seller says.
 function purse(parent, v) {
@@ -55,7 +49,21 @@ function showStreamForm(sellers) {
   preview.type = "checkbox"; preview.id = "s-preview";
   const text = el("textarea", "", null, el("label", "", "你的问题（卖家能看到，请勿填写隐私内容）", box));
   text.id = "s-text"; text.value = kept;
-  const sum = el("div", "", null, box), rule = el("p", "note", null, box), chosen = () => sellers.find(r => r.node === pick.value);
+  const sum = el("div", "", null, box), cost = el("div", "stack", null, box), told = el("div", "", null, box), rule = el("p", "note", null, box), chosen = () => sellers.find(r => r.node === pick.value);
+  cost.id = "s-cost"; told.id = "s-refused"; told.setAttribute("aria-live", "polite");
+  const wanted = c => c.bad ? null : {listing: chosen().node, revision: chosen().revision, input: c.asked, output: c.n};
+  let blocked = null;
+  costOfForm = latest(what => api("streams/exposure", what), got => {
+    // What was true before stays in sight while the next answer is on its way, but does not look like it.
+    cost.setAttribute("aria-busy", String(got === "waiting")); told.setAttribute("aria-busy", String(got === "waiting"));
+    if (got === "waiting") return;
+    cost.replaceChildren(); told.replaceChildren();
+    blocked = null;
+    if (!got) return;
+    if (got.error) { note(cost, "暂时算不出争议时会损失多少。" + got.error.message, "amber"); return; }
+    showCost(cost, got.said);
+    blocked = blockedBy(told, got.said, {asked: count().asked, steps: sellers.map(r => r.metered.step), rates: sellers.map(r => r.metered.output_price), answer: n => { most.value = n; changed(); most.focus(); }});
+  });
   const count = () => {
     const m = chosen().metered, n = /^[1-9]\d{0,8}$/.test(most.value.trim()) ? Number(most.value) : 0, asked = letters(text.value);
     const cap = n ? highest(m, asked, n) : null, wanted = halt.value.trim(), stop = wanted ? units(wanted) : null, early = stop != null && cap != null && BigInt(stop) < cap;
@@ -64,24 +72,30 @@ function showStreamForm(sellers) {
       : early && n && BigInt(stop) < least ? "“花到多少就停”不能低于问题加第一段的价格 " + usd(least) + "。" : !n || n > m.max_output ? "回答长度须为 1 到 " + m.max_output + " 字符。" : !asked ? "请先写问题。" : asked > m.max_input ? "问题最多 " + m.max_input + " 字符。" : null;
     return {m, n, asked, bad, cap, stop: early ? stop : null, first: m.step && n ? {length: Math.min(m.step, n), cost: least} : null};
   };
-  const show = () => {
+  const draw = () => {
     const c = count();
     sum.replaceChildren();
     first.hidden = !c.first;
     if (c.first) offer.textContent = "先看前 " + c.first.length + " 字符再决定，最多花 " + usd(c.first.cost) + "。看到后约有 " + c.m.patience + " 秒点“继续”，不点就此结束。";
-    pairs(sum, [["单价", unitPrice(c.m)], ["问题", c.asked + " 字符"], ["最高支出（会锁定）", c.cap == null ? "—" : usd(c.cap), "big"], ["花到多少就停", c.stop && usd(c.stop)], ...(c.cap == null || !c.asked ? [] : stakes(c.m, c.asked, c.cap) || [])]);
+    pairs(sum, [["单价", unitPrice(c.m)], ["问题", c.asked + " 字符"], ["最高支出（会锁定）", c.cap == null ? "—" : usd(c.cap), "big"], ["花到多少就停", c.stop && usd(c.stop)]]);
     rule.textContent = ruleOf(c.m);
+    costOfForm.want(wanted(c));
   };
-  for (const node of [pick, most, halt, preview, text]) node.addEventListener("input", () => { streamKey = null; show(); });
-  show();
+  const changed = () => { streamKey = null; draw(); };
+  for (const node of [pick, most, halt, preview, text]) node.addEventListener("input", changed);
+  root.again = () => { costOfForm.forget(); draw(); };
+  draw();
   button(box, "核对并开始", "do", async () => {
     const c = count(), r = chosen(), trying = Boolean(c.first && preview.checked);
     if (c.bad) throw new Error(c.bad);
     if (c.cap < 1n) throw new Error("金额太小，无法下单。");
+    const {exposure, limit} = await costOfForm.now(wanted(c));
+    if (blocked) { blocked.focus(); return; }
+    if (exposure && exposure.locked !== String(c.cap)) throw new Error("卖家刚刚改过单价或条件，没有付款。请刷新挂牌后重新核对。");
     if (!await ask({title: "锁定最高支出并开始", yes: "付款并开始", agree: "我同意这个计量单位、最高支出和争议规则。", warn: ruleOf(c.m) + "验收期内不操作，视为接受卖家的计数。",
       lines: [["卖家", r.name + " · " + brief(r.seller)], ["单价", unitPrice(c.m)], ["问题", c.asked + " 字符"], ["回答最多", c.n + " 字符"], ["锁定金额，也是最高支出", usd(c.cap)], ["花到多少就停", c.stop && usd(c.stop)], ["先看一段", trying ? "前 " + c.first.length + " 字符，不点“继续”最多花 " + usd(c.first.cost) : null],
         ["模型配置", r.terms.revision + " · " + r.terms.quantization], ["权重摘要（卖家自报）", r.terms.weights_sha256 === "none" ? "没有提供" : brief(r.terms.weights_sha256)], ["交付期限", span(c.m.delivery_window)], ["验收期", span(c.m.review_window)],
-        ...(stakes(c.m, c.asked, c.cap) || []), ["没用到的部分", "结算时退回"], ["维护费", "从卖家收入中扣 1%，你不多付"],
+        ...(exposure ? lossLines(exposure, limit) : []), ["没用到的部分", "结算时退回"], ["维护费", "从卖家收入中扣 1%，你不多付"],
         ["Gas（另付，估计）", gasNow && "最多约 " + ether(gasNow.expected) + "，现有 " + ether(gasNow.balance)]]})) return;
     streamKey ||= crypto.randomUUID();  // kept until it worked: a second try finds the same order
     const key = streamKey;
@@ -146,7 +160,10 @@ async function watch(key) {
   if (said.text) el("pre", "", said.text, box);
   if (fresh) root.scrollIntoView();  // the answer, its cost and the button to stop, not the form above
   if (cut) note(box, "卖家没有等到你的确认，回答提前结束，可能不完整。只按已写出的部分计费。", "amber");
-  if (said.trouble) note(box, said.trouble, "amber");
+  if (REFUSED_FOR[said.code]) {
+    refusedBy(box, {code: said.code, message: said.trouble}, true).setAttribute("role", "alert");
+    if ($("s-form").again) $("s-form").again();  // the limit may be another one by now
+  } else if (said.trouble) note(box, said.trouble, "amber");
   if (said.over) { watching = null; await Promise.all([loadStreamList(), loadState()]); return; }
   const again = pause => { streamTimer = setTimeout(() => watch(key).catch(e => { toast(e.message, true); if (e.code === "offline") again(3000); }), pause); };
   again(400);
@@ -195,7 +212,7 @@ function showStreamList({offered, orders, used}) {
     meters(card, v);
     if (v.if_ended_now) purse(card, v);
     const undecided = ["Funded", "Delivered"].includes(v.state), both = c => c ? "输入 " + c.input + " + 输出 " + c.output + " 字符，" + usd(c.cost) : "还没有";
-    pairs(card, [["本机计数", both(v.counted)], ["卖家计数", both(v.reported)], ["已确认收到", v.confirmed ? both(v.confirmed) : "旧规则，不分段确认"], ["争议时最多损失", v.at_risk && undecided ? usd(v.at_risk[v.confirmed.output ? "after_a_confirmation" : "before_first_confirmation"].seller) : null], ["结束原因", FINISHED[v.finish]], ["断线重连", v.reconnects ? v.reconnects + " 次" : null],
+    pairs(card, [["本机计数", both(v.counted)], ["卖家计数", both(v.reported)], ["已确认收到", v.confirmed ? both(v.confirmed) : "旧规则，不分段确认"], ...(undecided ? stakeLines(v) : []), ["结束原因", FINISHED[v.finish]], ["断线重连", v.reconnects ? v.reconnects + " 次" : null],
       ["验收期还剩", v.state === "Delivered" ? span(v.review_in) : null], ["退给你", undecided ? null : usd(v.back)], ["其中维护费", undecided ? null : usd(v.fee)], ["Gas（另付）", v.if_ended_now ? null : ether(v.gas)]]);
     if (v.count_differs) note(card, "双方计数不同。你可以按本机计数结算，差额各担一半。", "amber");
     if (v.state === "Funded" && v.deliver_in != null && !v.writing) note(card, v.deliver_in ? "钱还锁在合约里。卖家最迟 " + span(v.deliver_in) + "后要交付，逾期你可以全额退款，不需要卖家同意。" : "卖家没有按时交付。你可以全额退款，不需要卖家同意。", v.deliver_in ? "" : "amber");

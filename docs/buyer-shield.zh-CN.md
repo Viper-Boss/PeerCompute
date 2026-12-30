@@ -2,7 +2,7 @@
 
 > **仅限本机模拟链、虚构数据和测试币，没有运行真实模型。** 确认收到不等于认可质量，也不是验收。程序不能证明卖家运行了哪个模型。
 
-相关：[买方预算保护](budget.zh-CN.md) · [分段确认、争议与更正](metered-disputes.zh-CN.md) · [流式与按量计费](streaming.zh-CN.md)
+相关：[买方预算保护](budget.zh-CN.md) · [分段确认、争议与更正](metered-disputes.zh-CN.md) · [流式与按量计费](streaming.zh-CN.md) · [每单损失限额](loss-limits.zh-CN.md)
 
 ## 1. 流程
 

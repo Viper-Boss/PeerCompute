@@ -719,7 +719,7 @@ def hall_app(hall: Hall) -> FastAPI:
     app = new_app({"/": "hall.html", "/static/ui.css": "ui.css", "/static/ui.js": "ui.js", "/static/hall.js": "hall.js",
                    "/static/fees.js": "fees.js", "/static/checks.js": "checks.js", "/static/stream.js": "stream.js",
                    "/static/market.js": "market.js", "/static/wallet.js": "wallet.js", "/static/orders.js": "orders.js",
-                   "/static/case.js": "case.js"})
+                   "/static/case.js": "case.js", "/static/limit.js": "limit.js"})
 
     @app.get("/api/state")
     def state():
