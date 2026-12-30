@@ -12,8 +12,8 @@
 
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { Chain, FORMAT, LOOKS, agreed, announced, ask, buyerLimit, bytes, call, charge, checkOffer, checkReceipt, digestOf, fromBoard, giveBack, hex,
-  keccak, need, now, number, parse, requireBuyer, run, same, saltedDigest, sign, units, unsure, utf8, wait, write } from "./client.mjs";
+import { Chain, FORMAT, agreed, announced, arrived, ask, buyerLimit, bytes, call, charge, checkOffer, checkReceipt, digestOf, fromBoard, giveBack, hex,
+  keccak, need, now, number, parse, requireBuyer, run, same, saltedDigest, sign, units, utf8, wait, write } from "./client.mjs";
 
 const QUOTES = { staged: "StagedQuote", metered: "MeteredQuote", fixed: "Quote" };
 const AGAIN = ["running", "busy", "chain_unavailable", "rate_limited"]; // the seller may say yes a moment later
@@ -99,8 +99,10 @@ class Order {
    *  in the options `o` it is not paid once more, only looked for: a buyer who limits an order need not ask what a repetition does. */
   async pay(unchanged, o) {
     const { chain, places, record } = this, limited = Object.hasOwn(o, "lossLimit");
+    const look = () => arrived(chain, record.contract, record.id, record.rule, this.quote.expiresAt);
+    if (limited && record.paying && !record.started && !record.receipt) return look(); // also if the chain does not answer at all
     for (let i = 0; (await this.standing()).state === "None"; i++) {
-      if (limited && record.paying) return this.look();
+      if (limited && record.paying) return look();
       const count = (when) => chain.rpc("eth_getTransactionCount", chain.me, when);
       if (await count("pending") !== await count("latest")) {
         if (i > 20) throw new Error("a payment of this account is still under way; ask again later with the same record");
@@ -127,20 +129,9 @@ class Order {
           throw error;
         }
       }
+      if (limited) return look();
     }
     return true;
-  }
-  /** The outcome of a payment is unknown: true if it is there, false once it is certain that it never will be. */
-  async look() {
-    for (let i = 0; i < LOOKS; i++) {
-      if (i) await wait(500);
-      try {
-        if ((await this.standing()).state !== "None") return true;
-        const { timestamp } = await this.chain.rpc("eth_getBlockByNumber", "latest", false);
-        if (Number(timestamp) > this.quote.expiresAt) return (await this.standing()).state !== "None"; // again, as in `pay`
-      } catch {} // a chain that does not answer leaves it unknown
-    }
-    throw unsure(this.record.id);
   }
   /** Looks at the buyer's own limit. If it refuses, no record is left, and the slot goes back: nothing was sent for a payment. */
   async within(o) {
