@@ -127,7 +127,8 @@ def before(look: Look, order_id: str | None, asked: int, *, contract: Chain | No
     about = _unclear(look.home, contract, order_id, payment_sent, expires_at, now) if record else None
     left = look.allowance(contract)  # after that: what was under way there may be in a block by now
     if about:
-        return _said("unknown", order_id, asked, left or None, None, about=about, code=code, next="wait" if working else "look",
+        paid = 0 if about == "authorisation" else None  # an allowance takes nothing by itself
+        return _said("unknown", order_id, asked, left or None, paid, about=about, code=code, next="wait" if working else "look",
                      until=None if passed(expires_at, now) else _until("quote", expires_at, now))
     over = now is not None and passed(expires_at, now)
     if record and payment_sent is not False:

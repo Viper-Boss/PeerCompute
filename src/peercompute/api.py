@@ -512,7 +512,10 @@ class Requests:
             except (BuyerError, ChainError, *UNREACHABLE) as error:
                 found.append({"order": order_id, "state": "unknown", "actions": [], "trouble": explain(error).message,
                               "payment": payment.cannot_be_asked(order_id, code=explain(error).code)})
-        return {"offered": bool(self.buyers), "orders": found, "used": self.used() if self.buyers else None,
+        used = None
+        with suppress(ChainError, *UNREACHABLE):  # the orders are named all the same
+            used = self.used() if self.buyers else None
+        return {"offered": bool(self.buyers), "orders": found, "used": used,
                 "gas": self._gas() if self.buyers else None, "allowances": look.allowances(self.chain)}
 
     def _gas(self) -> dict | None:
