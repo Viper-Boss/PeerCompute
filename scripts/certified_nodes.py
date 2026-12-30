@@ -76,7 +76,7 @@ class CertifiedRun(MarketRun):
 
     def offered(self, *options) -> list[tuple[str, str]]:
         """Seller and state of the check, in the order in which the buyer sees them."""
-        found = self.market_list("buyer", *options)["listings"]
+        found = self.ask_sellers("buyer", "list", *options)["listings"]
         names = {self.ref(name): name for name in SELLERS}
         return [(names[e["listing"]], e["operator_check"]["status"].split(" (")[0]) for e in found]
 
@@ -132,7 +132,7 @@ class CertifiedRun(MarketRun):
         check("the revoked seller sells without any verifier", ANSWER in self.cli("buyer", *self.order("alice")).stdout)
 
     def compared(self) -> list[dict]:
-        found = json.loads(self.cli("buyer", "market", "compare", "--probe", "--verifiers", "trust.toml").stdout)["rows"]
+        found = self.ask_sellers("buyer", "compare", "--probe", "--verifiers", "trust.toml")["rows"]
         names = {self.ref(name): name for name in SELLERS}
         return [{**row, "seller": names[row["node"]]} for row in found]
 

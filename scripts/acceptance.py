@@ -29,6 +29,7 @@ from peercompute.chain import ChainError
 from peercompute.devchain import find_anvil
 from peercompute.procs import interrupt_on_termination, kill_tree
 
+BROWSER = Path(__file__).resolve().parents[1] / "tests" / "acceptance_browser.cjs"
 WORDS = {"bob": "the sellers private words", "buyer": "the buyers private words", "reviewer": "the reviewers private words"}
 KINDS = {"listing": "挂牌", "normal": "正常", "seller": "卖家违约", "buyer": "买家违约", "cut": "断线", "refund": "退款", "kept": "付款受阻",
          "dispute": "争议", "recovery": "恢复", "leaving": "退出"}
@@ -295,8 +296,7 @@ class AcceptanceRun(NoCenterRun):
         plan.write_text(json.dumps({"shots": PICTURES, "out": str(self.pictures.resolve()), "private": self.secrets(), "pages": {
             name: f"http://127.0.0.1:{page.port}/#key={page.http.headers['x-peercompute-key']}" for name, page in (("hall", self.hall), ("console", console))}}),
             encoding="utf-8")
-        script = Path(__file__).resolve().parents[1] / "tests" / "acceptance_browser.cjs"
-        done = subprocess.run(["node", str(script), str(plan)], capture_output=True, encoding="utf-8", timeout=self.left("pictures"))
+        done = subprocess.run(["node", str(BROWSER), str(plan)], capture_output=True, encoding="utf-8", timeout=self.left("pictures"))
         if done.returncode:
             raise Failed("no pictures", "pages in the browser", exit_code=done.returncode)
 
@@ -350,8 +350,9 @@ def missing(pictures: bool) -> str | None:
         find_anvil()
     except ChainError:
         return "缺少本机测试链程序。请先运行：npm ci --prefix contracts"
-    if pictures and not shutil.which("node"):
-        return "截图需要 Node.js 和 Playwright。不加 --pictures 也能完成演练。"
+    if pictures and not (shutil.which("node") and subprocess.run(["node", str(BROWSER), "--check"], capture_output=True).returncode == 0):
+        return ("截图需要 Node.js 和 Playwright。请先运行：npm install -g playwright，再运行：playwright install chromium。"
+                "不加 --pictures 也能完成演练。")
 
 
 def main() -> int:

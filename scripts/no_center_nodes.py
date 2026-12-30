@@ -313,7 +313,8 @@ class NoCenterRun(StreamingRun):
 
     def one_seller_gone(self, check, new_order) -> None:
         kill_tree(self.programs["bob"])
-        check("only the other one is offered", set(self.listed()) == {self.ref("alice")})
+        offered, others = self.offers(gone=[self.ref("bob")])
+        check("only the other one is offered", set(offered) == {self.ref("alice")} and others.get(self.ref("bob")) == "unreachable")
         self.cli("dora", *self.order("bob", 3), code=1)
         self.purchase("alice", check)
 

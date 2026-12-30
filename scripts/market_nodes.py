@@ -68,8 +68,9 @@ class MarketRun(Run):
         self.programs[name] = self.start(name, "provider", "run", "provider.toml", *(["--market"] if name != "direct" else []))
 
     def wait_ready(self, name: str) -> None:
-        url = f"http://127.0.0.1:{self.ports[name][0]}/v0/info"
-        self.wait_for(self.programs[name], lambda: answers(url), "seller")
+        public, admin = self.ports[name]
+        url = f"http://127.0.0.1:{public}/v0/info"
+        self.wait_for(self.programs[name], lambda: answers(url) and is_open(admin), "seller")
 
     def publish(self, name: str) -> None:
         self.cli(name, "market", "publish", "provider.toml", "chat")
@@ -77,9 +78,13 @@ class MarketRun(Run):
     def ref(self, name: str) -> str:
         return f"{self.parties[name]}/chat"
 
+    def offers(self, gone=()) -> tuple[dict[str, int], dict[str, str]]:
+        """The revision of each listing that can be bought now, and why the others cannot."""
+        found = self.ask_sellers("buyer", "list", "--available", gone=gone)
+        return {e["listing"]: e["revision"] for e in found["listings"]}, {e["listing"]: e["now"] for e in found["not_taking_orders"]}
+
     def listed(self) -> dict[str, int]:
-        found = self.market_list("buyer", "--available")["listings"]
-        return {e["listing"]: e["revision"] for e in found}
+        return self.offers()[0]
 
     def order(self, seller: str, revision: int = 1, *options) -> list:
         return ["market", "buy", self.ref(seller), "--revision", revision, "--max-spend", PRICE,
@@ -173,11 +178,11 @@ class MarketRun(Run):
     def not_for_sale(self, check, new_order) -> None:
         admin = ("--admin-port", self.ports["bob"][1])
         self.cli("bob", "provider", "pause", *admin)
-        check("a paused seller is not offered", self.listed() == {self.ref("alice"): 1})
+        check("a paused seller is not offered", self.offers() == ({self.ref("alice"): 1}, {self.ref("bob"): "paused"}))
         self.cli("buyer", *self.order("bob"), code=1)
         self.cli("bob", "provider", "resume", *admin)
         self.cli("bob", "market", "withdraw", "chat")
-        check("a withdrawn listing is not offered", self.listed() == {self.ref("alice"): 1})
+        check("a withdrawn listing is not offered", self.offers() == ({self.ref("alice"): 1}, {}))
         check("buying it is refused", "withdrawn" in self.cli("buyer", *self.order("bob"), code=1).stderr)
 
     def outdated(self, check, new_order) -> None:
