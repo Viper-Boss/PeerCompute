@@ -444,7 +444,7 @@ class Hall:
             if draft.state == "reserved":
                 with suppress(BuyerError, ConnectionError):
                     draft.service.release(draft.entry.listing.url, draft.order_id)
-                draft.state, draft.trouble = "failed", explain(error)
+                draft.state, draft.trouble, draft.paid_out = "failed", explain(error), False
             raise
 
     def reserve(self, draft_id: str) -> dict:
