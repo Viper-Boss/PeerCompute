@@ -1,6 +1,7 @@
 """Regression tests for `limit_nodes.public_info_hides_limit` and its HTTP response wrapper."""
 
 import copy
+import json
 from types import SimpleNamespace
 
 import limit_nodes
@@ -66,13 +67,15 @@ def _set_path(obj: dict, path: tuple[str, ...], value) -> None:
     cur[path[-1]] = value
 
 
-def _resp(status_code: int, payload=None, *, bad_json: bool = False):
+def _resp(status_code: int, payload=None, *, bad_json: bool = False, raw_text: str | None = None):
+    text = raw_text if raw_text is not None else ("{" if bad_json else json.dumps(payload))
+
     def parse():
         if bad_json:
             raise ValueError("invalid json")
-        return payload
+        return json.loads(text)
 
-    return SimpleNamespace(status_code=status_code, json=parse)
+    return SimpleNamespace(status_code=status_code, text=text, json=parse)
 
 
 @pytest.mark.parametrize("path", ADDRESS_PATHS)
@@ -125,6 +128,9 @@ def test_known_address_value_at_wrong_or_nested_path_fails():
         lambda d: d["terms"].__setitem__("loss_cap", 1),
         lambda d: d.__setitem__("LOSS", "none"),
         lambda d: d.__setitem__("notice", "Loss limit enabled"),
+        lambda d: d.__setitem__(f"cap{LIMIT}", True),
+        lambda d: d["terms"].__setitem__(f"k{LIMIT}", 1),
+        lambda d: d.__setitem__("extra", [{f"k{LIMIT}": True}]),
     ],
 )
 def test_static_nested_renamed_key_and_text_leaks_fail(mutator):
@@ -134,6 +140,24 @@ def test_static_nested_renamed_key_and_text_leaks_fail(mutator):
     mutator(leaked)
     assert limit_nodes.public_info_hides_limit(leaked, copy.deepcopy(leaked), LIMIT, expected) is False
     assert limit_nodes.public_info_hides_limit(base, leaked, LIMIT, expected) is False
+
+
+@pytest.mark.parametrize(
+    "raw_dup",
+    [
+        lambda b: '{"notice":"8550",' + json.dumps(b)[1:],
+        lambda b: json.dumps(b).replace('"terms": {', '"terms": {"x": "8550", "x": "ok", ', 1),
+        lambda b: json.dumps(b)[:-1] + ', "extra": [{"v": "8550", "v": "ok"}]}',
+    ],
+)
+def test_duplicate_json_keys_hiding_limit_fail(raw_dup):
+    """Duplicate JSON keys overwriting an earlier limit value must be rejected during parsing."""
+    base, expected = _base_info()
+    ok = _resp(200, base)
+    dup_resp = _resp(200, raw_text=raw_dup(base))
+    assert limit_nodes.public_info_responses_hide_limit(dup_resp, dup_resp, LIMIT, expected) is False
+    assert limit_nodes.public_info_responses_hide_limit(ok, dup_resp, LIMIT, expected) is False
+    assert limit_nodes.public_info_responses_hide_limit(dup_resp, ok, LIMIT, expected) is False
 
 
 def test_differential_boolean_and_type_changes_fail():

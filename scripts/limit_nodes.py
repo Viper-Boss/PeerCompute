@@ -111,12 +111,38 @@ def public_info_hides_limit(
             return all(clean(item, (*path, "[]")) for item in node)
         if isinstance(node, dict):
             return all(
-                isinstance(key, str) and "loss" not in key.lower() and clean(val, (*path, key))
+                isinstance(key, str) and "loss" not in key.lower() and needle not in key and clean(val, (*path, key))
                 for key, val in node.items()
             )
         return False
 
     return clean(after, ())
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    out: dict[str, object] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("duplicate key")
+        out[key] = value
+    return out
+
+
+def _reject_json_constant(_value: str) -> None:
+    raise ValueError("non-finite constant")
+
+
+def _parse_json_response(resp) -> tuple[bool, object]:
+    try:
+        raw = resp.text
+    except (AttributeError, UnicodeDecodeError, ValueError):
+        return False, None
+    if not isinstance(raw, str):
+        return False, None
+    try:
+        return True, json.loads(raw, object_pairs_hook=_no_duplicate_keys, parse_constant=_reject_json_constant)
+    except (ValueError, TypeError):
+        return False, None
 
 
 def public_info_responses_hide_limit(
@@ -128,10 +154,9 @@ def public_info_responses_hide_limit(
     """Validate HTTP 200 JSON `/v0/info` responses and check that neither exposes the private limit."""
     if getattr(before_resp, "status_code", None) != 200 or getattr(after_resp, "status_code", None) != 200:
         return False
-    try:
-        before_data = before_resp.json()
-        after_data = after_resp.json()
-    except (ValueError, TypeError):
+    ok_before, before_data = _parse_json_response(before_resp)
+    ok_after, after_data = _parse_json_response(after_resp)
+    if not ok_before or not ok_after:
         return False
     return public_info_hides_limit(before_data, after_data, limit, expected_addresses)
 
