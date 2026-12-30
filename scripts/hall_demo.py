@@ -9,6 +9,8 @@ Measurements, a mistake of the meter and its correction are made up as well, to 
 `--one-card` adds two more sellers whose models share one made-up card and do not fit on it together.
 `--strange-text` adds a seller whose listing contains HTML, to see that it is shown as text.
 `--linked` lets alice send the buyer a few test coins first, so that the buyer's orders raise her score no more.
+`--line` puts a line between the buyer's hall and the test chain that a test can cut, see chain_line.py. --json then names its
+control address, which also understands {"do": "restart"}: the hall ends, or is killed with "kill": true, and starts again.
 """
 
 import argparse
@@ -18,15 +20,17 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
 
+from chain_line import ChainLine
 from demo import CLI, answers, free_port, is_open, wait_for
 
 from peercompute.chain import Chain, Deployment
 from peercompute.local import load_or_create_key
-from peercompute.procs import interrupt_on_termination, spawn, stop
+from peercompute.procs import interrupt_on_termination, kill_tree, spawn, stop
 
 SELLERS = {"alice": ("模拟模型 A", 250_000), "bob": ("模拟模型 B", 180_000), "carol": ("模拟模型 A", 320_000)}
 MEASURED = {"bob": "一次误判，已由计量方更正，卖家也登记过异议", "carol": "模拟计量显示产出超过保守产能"}
@@ -108,19 +112,21 @@ def main() -> int:
     parser.add_argument("--one-card", action="store_true", help="two more models that share one simulated card")
     parser.add_argument("--json", type=Path, help="write the two addresses and the buyer's folder into this new file, for a test")
     parser.add_argument("--wallet", action="store_true", help="with --json, too, ask in the simulated wallet before every payment")
+    parser.add_argument("--line", action="store_true", help="with a line between the hall and the chain that a test can cut")
     options = parser.parse_args()
     sellers = {**SELLERS, **({"mallory": (STRANGE, 100_000)} if options.strange_text else {})}
     if options.one_card:
         sellers |= {name: said[:2] for name, said in ONE_CARD.items()}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as name:
-        root, processes = Path(name), []
+        root, processes, line, changing = Path(name), [], None, threading.RLock()
         env = {**os.environ, "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1", "PEERCOMPUTE_RPC": f"http://127.0.0.1:{(chain_port := free_port())}"}
 
         def start(node, *command):
-            log = open(root / f"{len(processes)}.log", "w", encoding="utf-8")
-            with log:
-                processes.append(spawn([*CLI, *map(str, command)], cwd=root / node, env=env, stdout=log, stderr=subprocess.STDOUT))
-            return processes[-1], root / f"{len(processes) - 1}.log"
+            log = root / f"{len(list(root.glob('*.log')))}.log"
+            through = {"PEERCOMPUTE_RPC": line.url} if line and node == "buyer" else {}
+            with open(log, "w", encoding="utf-8") as out:
+                processes.append(spawn([*CLI, *map(str, command)], cwd=root / node, env=env | through, stdout=out, stderr=subprocess.STDOUT))
+            return processes[-1], log
 
         def run(node, *command):
             done = subprocess.run([*CLI, *map(str, command)], cwd=root / node, env=env, capture_output=True,
@@ -148,11 +154,20 @@ def main() -> int:
             trust.write_text(f'environment = "test"\nmeters = ["{run("meter", "meter", "address")}"]\n', encoding="utf-8")
             return "--verifiers", trust, "--evidence", root / "corrected.json", "--evidence", files["carol"]
 
-        def page(node, *command):
-            port = free_port()
+        def page(node, *command, port=None):
+            port = port or free_port()
             process, log = start(node, *command, "--port", port)
             wait_for(lambda: is_open(port), process, "page", time.monotonic() + 60)
             return re.search(r"http://\S+#key=\S+", log.read_text(encoding="utf-8"))[0]
+
+        def restart(kill=False):
+            """The hall once more, at the same port and over the same folder. Its page has a new key."""
+            with changing:
+                old = processes.pop(processes.index(of_hall[0]))
+                kill_tree(old) if kill else stop(old)
+                where = page("buyer", *of_hall[1:], port=int(re.search(r":(\d+)/", told["hall"])[1]))
+                of_hall[0], told["hall"] = processes[-1], where
+            return {"hall": where}
 
         try:
             for node in ("operator", "meter", "buyer", *sellers):
@@ -183,15 +198,23 @@ def main() -> int:
                 process, _ = start(node, "provider", "run", "provider.toml", "--market")
                 wait_for(lambda url=f"http://127.0.0.1:{public}/v0/info": answers(url), process, "seller", time.monotonic() + 60)
                 run(node, "market", "publish", "provider.toml", "chat")
-            hall = page("buyer", "market", "hall", "--wallet" if options.wallet or not options.json else "--no-wallet", "--simulate-segments", *measure())
+            command = ["market", "hall", "--wallet" if options.wallet or not options.json else "--no-wallet", "--simulate-segments", *measure()]
+            if options.line:
+                line = ChainLine(env["PEERCOMPUTE_RPC"], {"restart": restart})
+            hall = page("buyer", *command)
+            of_hall = [processes[-1], *command]
             console = page("alice", "provider", "console", "--admin-port", ports["alice"][1])
             shared = page("dora", "provider", "console", "--admin-port", ports["dora"][1]) if options.one_card else None
             print(f"\n买家交易大厅： {hall}\n卖家控制台：   {console}\n" + (f"共用显卡的卖家：{shared}\n" if shared else "") + "\n在浏览器打开以上完整地址。按 Ctrl+C 结束，所有测试数据会一并删除。"
                   "\n仅限本机模拟链和测试币，回答也是模拟的。", flush=True)
+            told = {"hall": hall, "console": console, "chain": env["PEERCOMPUTE_RPC"], "card": shared,
+                    "home": str(root / "buyer" / ".peercompute" / "buyer"), "line": line and line.control}
             if options.json:
-                options.json.write_text(json.dumps({"hall": hall, "console": console, "chain": env["PEERCOMPUTE_RPC"], "card": shared,
-                                                    "home": str(root / "buyer" / ".peercompute" / "buyer")}), encoding="utf-8")
-            while all(p.poll() is None for p in processes):
+                options.json.write_text(json.dumps(told), encoding="utf-8")
+            while True:
+                with changing:
+                    if any(p.poll() is not None for p in processes):
+                        break
                 time.sleep(0.5)
             print("有程序意外结束。")
             return 1
@@ -201,6 +224,8 @@ def main() -> int:
             print("正在关闭……", flush=True)
             for process in reversed(processes):
                 stop(process)
+            if line:
+                line.close()
 
 
 if __name__ == "__main__":
