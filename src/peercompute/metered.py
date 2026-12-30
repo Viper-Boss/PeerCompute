@@ -438,7 +438,7 @@ class MeteredBuyer:
     def _prepare(self, stream: Stream, recorded: bool, seats: str | None, before_payment: Callable[[], None] | None) -> int:
         """Everything up to the payment, and how much the contract may take then."""
         offer = stream.offer
-        if self.chain.block_time() > offer.quote.expiresAt:
+        if self.chain.now() > offer.quote.expiresAt:  # there may have been others before this one
             raise ChainError("InvalidQuote: the quote has expired; nothing was authorised or paid")
         if self.chain.balance(self.address) < offer.cap:
             raise BuyerError(f"insufficient balance: need {offer.cap}")

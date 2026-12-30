@@ -119,7 +119,10 @@ def made_here(home: Path, chain: Chain) -> bool:
 def turn(chain: Chain, wait: float):
     """Alone with the allowance of this wallet for this contract, from looking at it until the payment that uses it has its receipt or
     is unknown. An approval replaces the one before, so two programs would otherwise take it from each other. Everything that was
-    known before has to be looked at again inside. Taken after the locks of a folder and before the one for a number, see chain._send."""
+    known before has to be looked at again inside. Taken after the locks of a folder and before the one for a number, see chain._send.
+
+    The seller is asked once more meanwhile, and perhaps the owner of the wallet. If that takes long, the other program gives up after
+    its own wait and has sent nothing."""
     try:
         held = desk.take("allowance", chain.account.address, chain.deployment.escrow, wait=min(max(0, wait), desk.ALLOWANCE))
     except LockedError:
