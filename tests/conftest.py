@@ -86,6 +86,7 @@ def world(rpc, tmp_path):
     )
 
     def advance(seconds):
+        """To be past a deadline, go 5 seconds further, not 1: a computer may set its clock back a little meanwhile."""
         chain.w3.provider.make_request("evm_increaseTime", [seconds])
         chain.w3.provider.make_request("evm_mine", [])
 

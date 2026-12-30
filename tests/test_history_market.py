@@ -21,7 +21,7 @@ def test_fee_replay_and_seller_boundaries(fair):
     for ref, action in [(a, "confirm"), (a, "reject"), (a, "refund"), (b, "confirm")]:
         p = f.buy(entry(f, ref))
         if action == "refund":
-            f.advance(61)
+            f.advance(65)
         else:
             assert f.buyer.collect(p).ok
         f.buyer.close(action, p.order_id)

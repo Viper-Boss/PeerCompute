@@ -476,7 +476,7 @@ def test_expired_lock_needs_a_new_consent(exchange):
     dora.publish()
     with pytest.raises(BuyerError, match="listing changed"):
         negotiation.locked(x.buyer, x.entry(dora), order, PRICE, x.tape())
-    x.advance(61)
+    x.advance(65)
     with pytest.raises(ProtocolError, match="expired"):
         negotiation.locked(x.buyer, entry, order, PRICE, x.tape())
     with pytest.raises(BuyerError, match="no such"):
