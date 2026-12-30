@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import AfterValidator, Field
 
 from .buyer import BuyerError, LossUnknown, OverLossLimit, ProviderRefused, UnusableRecord
-from .chain import UNREACHABLE, ChainError, NotSigned, Unsure
+from .chain import UNREACHABLE, ChainError, Conflict, NodeSaid, NotSigned, Unsure
 from .disputes import DisputeError
 from .failover import Blocked
 from .local import LockedError
@@ -93,10 +93,23 @@ DISPUTES = {
     "case_closed": "这个争议已经结束，不再接受登记。", "too_late": "已超过登记期限。",
 }
 REFUSALS |= {"dispute_" + code: words for code, words in DISPUTES.items()}
+# Names in the answers of the node, the contracts and the coin. Nothing else of what they say is looked at: "price" or "the limit" can be
+# about anything there.
+NODE_PHRASES = (
+    ("WrongState", "state_changed", "订单状态已变化，请刷新后再看。"),
+    ("BelowConfirmed", "confirmed", "已经确认收到的部分不能再争议。"), ("NotLess", "same_count", "双方计数相同，不需要按本机计数结算。"),
+    ("TooLate", "too_late", "已超过期限，不能再这样操作。"), ("TooEarly", "too_early", "还没到允许操作的时间。"),
+    ("InsufficientBalance", "insufficient_balance", "测试币余额不足。"),
+    ("account is blacklisted", "coin_blocked", "有账户被模拟 USDC 的发行方冻结，这次转账没有发生，没有扣款。"),
+    ("Pausable: paused", "coin_paused", "模拟 USDC 的发行方已暂停转账。没有扣款，请稍后再试。"),
+    ("insufficient funds", "no_gas", "测试 ETH 不足，无法支付手续费。请先用 dev faucet 领取。"),
+)
 # Words of this program itself, looked for in this order.
 PHRASES = (
     ("missing among the events", "incomplete", "测试链节点漏掉了部分事件，暂不显示账目。请稍后再试。"),
-    ("have no record here", "older_records", "链上有你付过款的订单，但本机没有记录，可能恢复了旧备份。为避免重复付款，先不下新单。请运行 buyer reconcile 对账。"),
+    ("have no record here", "older_records", "这个钱包在链上有付过款的订单，但这个文件夹里没有记录：可能恢复了旧备份，"
+     "也可能是另一个文件夹或程序在用同一个钱包。为避免重复付款，先不下新单，这次没有付款。请运行 buyer reconcile 查看是哪些订单；"
+     "看过之后，先关闭使用这个文件夹的程序，再运行 buyer reconcile --accept，就可以继续下单。"),
     ("refused in the wallet", "wallet_refused", "你在模拟钱包里拒绝了签名。没有发送交易，没有付款。"),
     ("nobody answered in the wallet", "wallet_silent", "模拟钱包里一直没有人确认，请求已作废。没有发送交易，没有付款。"),
     ("switched to another account", "wallet_account", "模拟钱包切换到了另一个账户，没有签名。请换回原来的账户，再重新核对。"),
@@ -134,14 +147,8 @@ PHRASES = (
     ("cannot reserve", "old_seller", "卖家的程序版本太旧，不能预留名额，没有付款。"),
     ("different request", "other_request", "这份报价已用于另一个问题，请重新获取报价。"),
     ("price", "bad_price", "卖家的报价没有通过价格核对，没有付款。"),
-    ("WrongState", "state_changed", "订单状态已变化，请刷新后再看。"),
-    ("BelowConfirmed", "confirmed", "已经确认收到的部分不能再争议。"), ("NotLess", "same_count", "双方计数相同，不需要按本机计数结算。"),
-    ("TooLate", "too_late", "已超过期限，不能再这样操作。"), ("TooEarly", "too_early", "还没到允许操作的时间。"),
-    ("InsufficientBalance", "insufficient_balance", "测试币余额不足。"),
-    ("account is blacklisted", "coin_blocked", "有账户被模拟 USDC 的发行方冻结，这次转账没有发生，没有扣款。"),
-    ("Pausable: paused", "coin_paused", "模拟 USDC 的发行方已暂停转账。没有扣款，请稍后再试。"),
+    *NODE_PHRASES,
     ("was exchanged since", "other_chain", "测试链已经换过，与启动时核对的不是同一条。没有发送交易，请重新启动本程序。"),
-    ("insufficient funds", "no_gas", "测试 ETH 不足，无法支付手续费。请先用 dev faucet 领取。"),
 )
 
 
@@ -172,6 +179,19 @@ NOT_CONFIRMED = {
 }
 
 
+# Two programs used one wallet at the same moment, see chain.Conflict. This is about any transaction, also one that ends an order that is paid.
+CONFLICTS = {
+    "number_taken": "另一个程序同时在用同一个钱包，先用掉了这个交易序号，所以测试链没有接受这次交易。这次操作没有生效，与价格无关，程序也不会自动重发。",
+    "displaced": "另一个程序用同一个钱包发出的交易占用了同一个序号，并已经入块。这次操作没有生效，以后也不会生效，与价格无关，程序也不会自动重发。",
+    "wallet_busy": "另一个程序正在使用同一个钱包，或刚刚改动了它的授权。为避免冲突，这次操作没有继续，没有生效，与价格无关。请稍后再试。",
+}
+# The same about the payment of an order.
+NOT_PAID = {
+    "number_taken": "这一单没有付款。另一个程序同时在用同一个钱包，先用掉了这个交易序号，所以测试链没有接受这笔交易。卖家的报价没有问题。要继续，请重新下单。",
+    "displaced": "这一单没有付款，以后也不会扣款。另一个程序用同一个钱包发出的交易占用了同一个序号，并已经入块。卖家的报价没有问题。要继续，请重新下单。",
+    "wallet_busy": "这一单没有付款。另一个程序正在使用同一个钱包，或刚刚改动了它的授权。卖家的报价没有问题。要继续，请稍后重新下单。",
+}
+
 UNSURE = "测试链没有回应，这次操作可能已经生效，也可能还没有。待核实：请稍后刷新，按原来的订单或挂牌核对，先不要重复操作。"
 MAYBE_PAID = "待核实：测试链上还没有看到付款。报价到期前仍可能入账，请勿重复购买。"
 ALLOWING = "待核实：授权测试币的交易已经发出，还没有结果。这一单还没有付款，请先不要重复操作。"
@@ -190,6 +210,11 @@ def _own_limit(error: BuyerError, authorised: bool) -> Problem:
                    f"没有付款。请重新设置限额。{left}", 409)
 
 
+def unpaid(trouble: Problem) -> Problem:
+    """What stopped the payment of an order, said about the order."""
+    return Problem(trouble.code, NOT_PAID[trouble.code], trouble.status) if trouble.code in NOT_PAID else trouble
+
+
 def of_payment(payment: dict, trouble: Problem | None) -> tuple[str | None, str | None]:
     """Words and code for how a payment stands. What a job heard while it was unknown does not count once it is certain."""
     if payment["state"] == "unknown":
@@ -197,6 +222,8 @@ def of_payment(payment: dict, trouble: Problem | None) -> tuple[str | None, str 
             trouble.code if trouble else "maybe_paid")
     if trouble and trouble.unsure:
         trouble = None
+    if trouble and trouble.code in NOT_PAID and payment["state"] != "confirmed":
+        return NOT_PAID[trouble.code], trouble.code
     if payment["code"] == "expired" and trouble is None:
         return NEVER_PAID, "expired"
     if trouble is None and payment["state"] in ("not_authorised", "authorised_unpaid") and payment["next"] != "wait":
@@ -222,6 +249,13 @@ def explain(error: BaseException) -> Problem:
                        REFUSALS.get(error.code, "卖家拒绝了这次请求。"), 409, error.retry_after)
     if isinstance(error, Unsure):
         return Problem("unsure", UNSURE, 503, unsure=True)
+    if isinstance(error, Conflict):
+        return Problem(error.code, CONFLICTS[error.code])
+    if isinstance(error, NodeSaid):
+        for phrase, code, words in NODE_PHRASES:
+            if phrase in str(error):
+                return Problem(code, words)
+        return Problem("chain_refused", "测试链拒绝了这次交易，它没有生效。这不表示报价有问题。请刷新后查看订单状态。")
     if isinstance(error, DisputeError):
         return Problem("dispute_" + error.code, DISPUTES[error.code])
     if isinstance(error, Blocked):
@@ -233,8 +267,9 @@ def explain(error: BaseException) -> Problem:
     if isinstance(error, LockedError):
         return Problem("locked", "另一个程序正在处理订单，请稍后再试。")
     if isinstance(error, (BuyerError, ProtocolError, ChainError)):
+        quoted = isinstance(error.__cause__, (NodeSaid, *UNREACHABLE)) and "token approval succeeded" in str(error)
         for phrase, code, words in PHRASES:
-            if phrase in str(error):
+            if code == "approved_only" if quoted else phrase in str(error):
                 return Problem(code, words)
         if isinstance(error, NotSigned):
             return Problem("wallet", "模拟钱包没有通过核对，拒绝签名。没有发送交易。")

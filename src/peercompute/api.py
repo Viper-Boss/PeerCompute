@@ -292,7 +292,7 @@ class Requests:
         """The record of an order is written before it is paid. Without one it was not, or the record was lost since."""
         buyer = self.buyers.get(kind)
         contracts = [buyer.chain] if buyer else self.chain.contracts()
-        if any(chain.order(order_id).state != "None" for chain in contracts) or self.chain.sending():
+        if any(chain.order(order_id).state != "None" for chain in contracts) or any(chain.under_way(order_id) for chain in contracts):
             raise Problem("record_lost", "这个请求已经付过款，但本机的订单记录丢了，所以不会再付一次。请先运行 buyer reconcile 对账。", 409)
 
     def _guarded(self, job: Job, work: Callable[[], None]) -> None:
@@ -425,8 +425,8 @@ class Requests:
                     with suppress(BuyerError, ChainError, *UNREACHABLE):
                         buyer.stop(SimpleNamespace(order_id=job.order, url=entry.listing.url))  # the seller need not keep the slot
                 raise
-        except BaseException:
-            wallet.take_back(buyer.chain, lock, job.order)
+        except BaseException as error:
+            wallet.take_back(buyer.chain, lock, job.order, error)
             raise
         finally:
             if buyer.record(job.order) is None:  # certainly unpaid: another seller may be asked
