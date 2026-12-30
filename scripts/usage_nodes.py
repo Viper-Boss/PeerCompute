@@ -375,6 +375,8 @@ confirm_wait = {PATIENCE}
 
     def other_text(self, check, order, said):
         answers = {s["seller"] for s in self.signed("ben")[self.signed_before:]}
+        self.results[-1]["says"]["answers"] = sorted(answers)
+        answers -= {"over"}  # the last try can come when the seller has just stopped to wait
         check("the seller's program refuses the confirmation", answers == {"other_text"})
         seen = self.view("ben", order)
         check("nothing beyond one step was handed out", (seen["finish"], seen["counted"]["output"], seen["confirmed"]["output"]) == ("unconfirmed", STEP, 0))
