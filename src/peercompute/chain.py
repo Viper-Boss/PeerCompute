@@ -222,8 +222,9 @@ class Chain:
         if type(self) is kind:
             return self
         if kind not in self._others:
-            self._others[kind] = kind(self._rpc_url, self.deployment, self.account)
-            self._others[kind].base_escrow = self.base_escrow
+            other = kind(self._rpc_url, self.deployment, self.account)
+            other.base_escrow, other._send_lock = self.base_escrow, self._send_lock  # one account, so one transaction after the other
+            self._others[kind] = other
         return self._others[kind]
 
     def markets(self) -> list["MarketChain"]:
@@ -236,7 +237,9 @@ class Chain:
         if self.deployment.escrow == self.base_escrow:
             return self
         if Chain not in self._others:
-            self._others[Chain] = Chain(self._rpc_url, replace(self.deployment, escrow=self.base_escrow), self.account)
+            other = Chain(self._rpc_url, replace(self.deployment, escrow=self.base_escrow), self.account)
+            other._send_lock = self._send_lock
+            self._others[Chain] = other
         return self._others[Chain]
 
     def contracts(self) -> list["Chain"]:

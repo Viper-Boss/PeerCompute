@@ -12,7 +12,7 @@ import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 import httpx
 import pytest
@@ -487,6 +487,24 @@ def test_requests_at_the_same_time_do_not_stop_each_other(rpc, tmp_path):
         desk.close()
         for w in sellers.values():
             w.close()
+
+
+def test_two_contracts_do_not_use_the_same_transaction_number(by_use, monkeypatch):  # noqa: F811
+    """One wallet pays through several contracts. Both sign at the same moment, if nothing keeps them apart."""
+    chain = by_use().buyer().chain
+    one, two = chain.settlement_contracts()[:2]
+    both, real = threading.Barrier(2), chain.account.sign_transaction
+
+    def sign(tx):
+        with suppress(threading.BrokenBarrierError):
+            both.wait(1)
+        return real(tx)
+
+    monkeypatch.setattr(type(chain.account), "sign_transaction", lambda self, tx: sign(tx))
+    with ThreadPoolExecutor(2) as pool:
+        sent = [pool.submit(c.approve, 7) for c in (one, two)]
+        assert all(s.result(30) for s in sent)
+    assert (one.allowance(), two.allowance(), count(chain, chain.account.address)) == (7, 7, 2)
 
 
 def test_who_is_about_to_pay_waits_for_the_other_kind(by_use):  # noqa: F811
