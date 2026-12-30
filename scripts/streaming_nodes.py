@@ -5,7 +5,7 @@
 Like `market_nodes.py`: separate programs on this computer, a new test chain, worthless tokens, no real model. A
 caller uses the local address of `market api`; the caller, that program and the seller are cut off or killed while an
 answer is written. The machines of the seller and the network between them exist only inside its program.
-Different counts of both sides cannot be shown here, because these programs count honestly; see tests/test_streaming.py.
+Different counts of both sides cannot be shown here, because these programs count honestly; see usage_nodes.py.
 """
 
 import json
