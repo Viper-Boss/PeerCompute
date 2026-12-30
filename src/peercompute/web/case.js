@@ -3,9 +3,9 @@
 const SELLER_SIDE = Boolean($("cases"));
 const caseApi = SELLER_SIDE
   ? {view: order => api("case", {order}), check: (order, files) => api("case-check", {order, files}), files: (order, all) => api("case-evidence", {order, with_answer: all}),
-    enter: (order, body) => api("appeal", {order, ...body})}
+    path: () => "appeal", wrap: (order, body) => ({order, ...body})}
   : {view: order => api("orders/" + order + "/case"), check: (order, files) => api("orders/" + order + "/case/check", {files}),
-    files: (order, all) => api("orders/" + order + "/case/evidence", {with_answer: all}), enter: (order, body) => api("orders/" + order + "/dispute", body)};
+    files: (order, all) => api("orders/" + order + "/case/evidence", {with_answer: all}), path: order => "orders/" + order + "/dispute", wrap: (_, body) => body};
 const WHO = {buyer: SELLER_SIDE ? "买家" : "你", seller: SELLER_SIDE ? "你" : "卖家", anyone: "任何人", contract: "合约", maintenance: "维护费账户", "somebody else": "其他地址",
   "trusted reviewer": "你信任的复核方", "unknown reviewer": "其他复核方，不采信", reviewer: "复核方"};
 const HAPPENED = {paid: "锁定款项", counted: "上报字数", delivered: "交付（只有摘要上链）", confirmed: "已签名确认收到", objected: "提出异议", fee: "扣除维护费", kept: "转账失败，款项由合约留给", settled: "结算", refunded: "全额退款", rejected: "拒收"};
@@ -127,7 +127,9 @@ async function enterCase(order, entry, holds) {
   if (!holds.answer) delete words.extra;
   const said = await ask({...words, lines: [["订单号", brief(order)], ["款项", "不变"]]});
   if (!said) return false;
-  const done = await caseApi.enter(order, {entry, text: said.text, with_answer: said.extra, agreed: true});
+  // Sent again with the same words it is found, and not entered twice.
+  const done = await change(caseApi.path(order), caseApi.wrap(order, {entry, text: said.text, with_answer: said.extra, agreed: true}), {
+    name: words.yes, about: order + entry, happened: async () => { const now = await caseApi.view(order); return now.timeline.some(e => e.what === entry) || (now.sending ? null : false); }, again: () => SELLER_SIDE ? loadCases() : null});
   toast(done.already ? "之前已经登记过，没有重复登记。" : "已登记。正文只保存在本机。");
   return true;
 }

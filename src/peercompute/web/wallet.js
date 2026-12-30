@@ -70,7 +70,9 @@ const coins = (units, p) => money(units) + " " + COIN;
         shown = el("section", "stack", null, null);
         shown.id = "owed";
         note(shown, "有 " + usd(sum) + " 没能转给你（可能当时币被暂停，或账户被冻结）。款项由合约替你留着，只能转到你的账户。", "amber");
-        button(el("div", "row", null, shown), "领取待领款项", "do", async () => { await api("owed/collect", {}); toast("已领取。"); await Promise.all([look(), loadState()]); }).id = "owed-collect";
+        button(el("div", "row", null, shown), "领取待领款项", "do", async () => {
+          const said = await change("owed/collect", {}, {name: "领取待领款项", happened: async () => { const now = await api("owed"); return !now.owed.length || (now.sending ? null : false); }, again: () => Promise.all([look(), loadState()])});
+          toast(said.collected.length ? "已领取。" : "没有待领款项，可能已经领取过。"); await Promise.all([look(), loadState()]); }).id = "owed-collect";
         $("orders").before(shown);
       }
     } catch { /* an earlier version, or no answer just now */ }

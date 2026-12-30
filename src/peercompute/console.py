@@ -20,6 +20,9 @@ POSTS = {
 }
 
 
+UNSURE = "这次操作可能已经生效，也可能还没有。待核实：请先核对现在的状态，不要重复操作。"
+
+
 class Console:
     def __init__(self, home: Path, admin_port: int, client=None):
         self._home, self._base = home, f"http://127.0.0.1:{admin_port}"
@@ -27,9 +30,12 @@ class Console:
 
     def call(self, method: str, path: str, body: dict | None = None) -> dict:
         headers = {"Authorization": f"Bearer {load_or_create_token(self._home)}"}
+        asked = method != "GET"  # for something that has an effect, so without a clear answer nobody knows whether it did
         try:
             response = self._http.request(method, self._base + path, headers=headers, json=body)
-        except httpx.HTTPError:
+        except httpx.HTTPError as error:
+            if asked and not isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout)):
+                raise Problem("provider_silent", "没有收到卖家程序的回应，" + UNSURE, 503, unsure=True) from None
             raise Problem("provider_down", "连不上卖家程序。请确认 provider run 正在运行，管理端口也一致。", 503) from None
         try:
             said = response.json()
@@ -45,9 +51,10 @@ class Console:
         if code == "invalid":
             raise Problem("bad_settings", REFUSALS["bad_settings"], 422)
         if code == "chain_unavailable":
-            raise Problem("chain_unavailable", "卖家程序暂时连不上测试链。请稍后刷新，查看是否已生效。", 503)
-        if response.status_code >= 500 and code not in REFUSALS:  # no refusal: something may have been done before it broke
-            raise Problem("provider_failed", "卖家程序出错了，这次操作可能已经生效，也可能没有。请刷新后核对，并查看它的终端。", 502)
+            raise Problem("chain_unavailable", "卖家程序暂时没有得到测试链的回应" + ("，" + UNSURE if asked else "。请稍后刷新。"), 503, unsure=asked)
+        if response.status_code == 200 or response.status_code >= 500 and code not in REFUSALS:
+            # No refusal: something may have been done before it broke.
+            raise Problem("provider_failed", "卖家程序出错了，请查看它的终端。" + (UNSURE if asked else ""), 502, unsure=asked)
         raise Problem(code if code in REFUSALS else "refused", REFUSALS.get(code, "卖家程序没有接受这次操作。"), 409)
 
     def state(self) -> dict:

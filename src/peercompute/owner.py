@@ -19,9 +19,10 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from web3.exceptions import ContractLogicError
 
 from . import casefile, disputes, idle, market, settlement
-from .chain import UNREACHABLE, ChainError, StagedOrder
+from .chain import UNREACHABLE, ChainError, StagedOrder, Unsure
 from .config import ProviderConfig
 from .income import Income
 from .protocol import Delivery, fee_on
@@ -79,6 +80,7 @@ class Agreed(Wanted):
 class Listed(Wanted):
     name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")
     lifetime: int = Field(86400, ge=300, le=30 * 86400)
+    revision: int | None = Field(None, ge=0)  # that the page showed, 0 for none: of two windows only one gets its way
 
 
 class AppealWanted(Wanted):
@@ -197,6 +199,10 @@ class Owner:
         if rules:
             permitted = idle.allowed(self.home, config, service.address)
         try:
+            sending = service.chain.sending()  # before the rest: what ends meanwhile must not look as if it never happened
+        except UNREACHABLE:
+            sending = None
+        try:
             listings = self._listings()
         except (ChainError, *UNREACHABLE):
             listings = None
@@ -213,6 +219,7 @@ class Owner:
             "idle": rules and {**{k: getattr(rules, k) for k in IdleWanted.model_fields if k != "version"},
                                "allowed": permitted, "listing": rules.listing},
             "orders": self.orders(), "listings": listings, "income": income,
+            "sending": sending,  # a transaction is under way, so what is not seen yet may still come
         }
 
     def orders(self) -> list[dict]:
@@ -299,9 +306,11 @@ class Owner:
         """Payments to this seller that failed when an order ended. They go to its own address, and cost only gas."""
         try:
             return {"collected": settlement.collect(self.service.chain)}
-        except ChainError as error:  # the chain answered; it is the coin that refuses
-            if any(word in str(error) for word in ("paused", "blacklisted")):
+        except ChainError as error:
+            if any(word in str(error) for word in ("paused", "blacklisted")):  # the chain answered; it is the coin that refuses
                 raise Refused(409, "still_blocked", "the coin still refuses this payment") from None
+            if isinstance(error.__cause__, ContractLogicError):  # certainly nothing was moved
+                raise Refused(409, "still_kept", "the coin refuses the payment, or somebody else collected it") from None
             raise
 
     # -- changing -----------------------------------------------------------------------------------
@@ -396,6 +405,8 @@ class Owner:
                 if listing != entry.listing:
                     market.publish(chain, listing, entry.expires_at - chain.block_time())
                 done.append({"name": entry.listing.name, "updated": True})
+            except Unsure:
+                done.append({"name": entry.listing.name, "updated": None})
             except (ChainError, market.BuyerError, *UNREACHABLE) as error:
                 log.warning("listing not changed: %s", type(error).__name__)
                 done.append({"name": entry.listing.name, "updated": False})
@@ -406,6 +417,9 @@ class Owner:
         if not self.service.chain.fee_bps:
             raise Refused(409, "needs_market", "listings need --market")
         with self._lock:
+            if wanted.revision is not None and wanted.revision != next(
+                    (e.revision for e in self._own() if e.listing.name == wanted.name), 0):
+                raise Refused(409, "listing_moved", "the listing was changed meanwhile")
             listing = market.listing_from(self.service.config, wanted.name, self.service.chain)
             done = market.publish(self.service.chain, listing, wanted.lifetime)
         self.service.announcer.look_again()
