@@ -139,7 +139,7 @@ async function watch(key) {
   box.replaceChildren();
   const top = el("div", "row spread", null, box), cut = said.over && said.view && said.view.finish === "unconfirmed";
   el("h2", "", "这次回答", top);
-  top.append(pill(said.trouble ? "没有完成" : said.over ? "已收完" : said.order ? "正在接收" : "正在付款", said.trouble ? "red" : said.over && !cut ? "green" : "amber"));
+  top.append(pill(said.trouble ? "没有完成" : cut ? "提前结束" : said.over ? "已收完" : said.order ? "正在接收" : "正在付款", said.trouble ? "red" : said.over && !cut ? "green" : "amber"));
   if (said.view) { meters(box, said.view); purse(box, said.view); }
   if (said.text) el("pre", "", said.text, box);
   if (fresh) root.scrollIntoView();  // the answer, its cost and the button to stop, not the form above
