@@ -17,7 +17,19 @@ import httpx
 from pydantic import ValidationError
 
 from . import budget as limits
-from .buyer import ORDER_ID, RETRY, BuyerError, BuyerService, ProviderRefused, UnusableRecord, check_url, require_all_known
+from . import losslimit
+from .buyer import (
+    ORDER_ID,
+    RETRY,
+    BuyerError,
+    BuyerService,
+    ProviderRefused,
+    UnusableRecord,
+    check_url,
+    loss_limit,
+    require_all_known,
+    require_loss_limit,
+)
 from .chain import UNREACHABLE, ChainError, MeteredChain, NotSigned
 from .compat import Incompatible, agree
 from .fleet import SeatProof, check_proof
@@ -28,6 +40,7 @@ from .protocol import (
     UNIT,
     NOWHERE,
     MeteredOffer,
+    MeteredQuote,
     Progress,
     ProtocolError,
     QuoteRequest,
@@ -39,6 +52,7 @@ from .protocol import (
     SignedStop,
     SignedStream,
     StagedOffer,
+    StagedQuote,
     StreamEnd,
     StreamRead,
     StreamRequest,
@@ -122,6 +136,16 @@ class Tariff:
         said = {"input_price": "inputPrice", "output_price": "outputPrice", "delivery_window": "deliveryWindow",
                 "review_window": "reviewWindow", "step": "step", "patience": "patience"}
         return next((name.replace("_", " ") for name, field in said.items() if getattr(self, name) != getattr(quote, field, None)), None)
+
+    def quote(self, max_input: int, max_output: int) -> MeteredQuote | StagedQuote:
+        """What a quote for this would say about the money, before any seller is asked for one. It binds nobody."""
+        nobody = "0x" + 20 * "00"
+        said = {"buyer": nobody, "seller": nobody, "token": nobody, "unit": UNIT, "inputPrice": self.input_price,
+                "outputPrice": self.output_price, "maxInput": max_input, "maxOutput": max_output, "termsHash": NOWHERE,
+                "expiresAt": 0, "deliveryWindow": self.delivery_window, "reviewWindow": self.review_window, "nonce": NOWHERE}
+        if self.step is None:
+            return MeteredQuote(**said)
+        return StagedQuote(**said, step=self.step, patience=self.patience, node=NOWHERE)
 
     def cost(self, input_units: int, output_units: int) -> int:
         return (self.input_price * input_units + self.output_price * output_units) // 1000
@@ -256,7 +280,7 @@ class MeteredBuyer:
     def __init__(self, chain: MeteredChain, home: Path, client=None):
         self._base = BuyerService(chain, home, client=client)  # for its careful way to call a seller
         self.chain, self.address, self.escrow = chain, self._base.address, chain.deployment.escrow
-        self.orders, self._writing = home / self.folder, threading.Lock()
+        self.home, self.orders, self._writing = home, home / self.folder, threading.Lock()
         self._used_gas: dict[str, tuple[str, str]] = {}
 
     def tariff(self, url: str) -> Tariff | None:
@@ -295,6 +319,7 @@ class MeteredBuyer:
     # -- up to the payment --------------------------------------------------------------------------
     def quote(self, url: str, seller: str, max_input: int, max_output: int, max_spend: int, weights: str | None = None) -> MeteredOffer:
         """A signed quote with a slot that is kept for a short time. Nothing is paid."""
+        loss_limit(self.home)  # if it cannot be read, no slot is taken for nothing. The prices are not known here yet
         asked = QuoteRequest(buyer=self.address, maxInput=max_input, maxOutput=max_output, issuedAt=int(time.time()),
                              nonce=new_salt())
         raw = self._base._call("POST", check_url(url) + f"/v0/{self.name}/quotes", SignedQuoteRequest(
@@ -324,7 +349,16 @@ class MeteredBuyer:
                 raise ProtocolError(problem)
         require_signer(quote, self.escrow, offer.signature, quote.seller)
         self._check_binding(offer)
+        try:
+            self.require_loss_limit(quote)
+        except BuyerError:
+            self.decline(url, offer)
+            raise
         return offer
+
+    def require_loss_limit(self, quote) -> None:
+        """Refuses an order that could cost this buyer more in a dispute than it allows, see losslimit.py."""
+        require_loss_limit(self.home, quote)
 
     def _own_rules(self, offer: MeteredOffer) -> tuple[tuple[str, bool], ...]:
         return ()
@@ -382,6 +416,7 @@ class MeteredBuyer:
                 if self.chain.balance(self.address) < offer.cap:
                     raise BuyerError(f"insufficient balance: need {offer.cap}")
                 self.chain.require_gas(sum(limits.GAS.values()))  # also for the decision at the end
+                self.require_loss_limit(quote)  # before the allowance
                 if self.chain.allowance() < offer.cap:
                     self.chain.approve(offer.cap)
                 if seats:
@@ -389,6 +424,7 @@ class MeteredBuyer:
                 self._check_binding(offer)
                 if before_payment:
                     before_payment()
+                self.require_loss_limit(quote)  # and last, because the limit may be lowered at any time
             except BaseException:
                 if not stream.payment_sent and not self._sending():
                     self._forget(stream)
@@ -587,7 +623,7 @@ class MeteredBuyer:
             "reported": reported and {"input": reported[0], "output": reported[1], "cost": str(charge(quote, *reported))},
             # Unknown until the whole answer arrived: what is missing here may only be on its way.
             "count_differs": None if not whole else bool(reported and any(a > b for a, b in zip(reported, counted, strict=True))),
-            "max_output": quote.maxOutput, "cost": str(cost), "cap": str(stream.offer.cap),
+            "max_output": quote.maxOutput, "cost": str(cost), "cap": str(stream.offer.cap), "exposure": losslimit.at_stake(quote),
             "fee": str(fee_on(cost, bps)), "fee_percent": "1" if bps else "0", "back": str(stream.offer.cap - cost),
             "first_ms": stream.first_ms, "chars_per_s": stream.speed, "reconnects": stream.reconnects,
             "gas": self._gas(stream, order.state),

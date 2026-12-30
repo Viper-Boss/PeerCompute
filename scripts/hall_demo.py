@@ -106,7 +106,7 @@ def main() -> int:
     parser.add_argument("--strange-text", action="store_true")
     parser.add_argument("--linked", action="store_true")
     parser.add_argument("--one-card", action="store_true", help="two more models that share one simulated card")
-    parser.add_argument("--json", type=Path, help="write the two addresses into this new file, for a test")
+    parser.add_argument("--json", type=Path, help="write the two addresses and the buyer's folder into this new file, for a test")
     parser.add_argument("--wallet", action="store_true", help="with --json, too, ask in the simulated wallet before every payment")
     options = parser.parse_args()
     sellers = {**SELLERS, **({"mallory": (STRANGE, 100_000)} if options.strange_text else {})}
@@ -189,7 +189,8 @@ def main() -> int:
             print(f"\n买家交易大厅： {hall}\n卖家控制台：   {console}\n" + (f"共用显卡的卖家：{shared}\n" if shared else "") + "\n在浏览器打开以上完整地址。按 Ctrl+C 结束，所有测试数据会一并删除。"
                   "\n仅限本机模拟链和测试币，回答也是模拟的。", flush=True)
             if options.json:
-                options.json.write_text(json.dumps({"hall": hall, "console": console, "chain": env["PEERCOMPUTE_RPC"], "card": shared}), encoding="utf-8")
+                options.json.write_text(json.dumps({"hall": hall, "console": console, "chain": env["PEERCOMPUTE_RPC"], "card": shared,
+                                                    "home": str(root / "buyer" / ".peercompute" / "buyer")}), encoding="utf-8")
             while all(p.poll() is None for p in processes):
                 time.sleep(0.5)
             print("有程序意外结束。")

@@ -11,3 +11,6 @@ license = "none"
 backend = "simulated"
 max_prompt_chars = 8000
 max_output_tokens = 512
+
+# [limits]                # your own; never published
+# max_loss = 125000       # refuse orders whose buyer could make you lose more than this (base units, before the fee)

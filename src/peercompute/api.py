@@ -17,6 +17,7 @@ import os
 import sqlite3
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -30,21 +31,21 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import comparison, failover, negotiation, recovery, selection, wallet
+from . import comparison, failover, losslimit, negotiation, recovery, selection, wallet
 from . import market as trading
 from .budget import GAS
-from .buyer import BuyerError, BuyerService, ProviderRefused, require_all_known, stored_purchase
+from .buyer import BuyerError, BuyerService, OverLossLimit, ProviderRefused, loss_limit, require_all_known, stored_purchase
 from .chain import UNREACHABLE, ChainError, MarketChain, NotSigned
 from .compat import Incompatible
 from .local import LockedError, hold_lock
 from .metered import MeteredBuyer, StagedBuyer, Stream, Tariff, TooLow, whole
 from .protocol import FINISH, ProtocolError, digest, units
 from .tape import Tape
-from .webui import MAYBE_PAID, UNDER_WAY, Problem, explain, label
+from .webui import MAYBE_PAID, UNDER_WAY, Problem, explain, label, plain
 
 log = logging.getLogger("peercompute.api")
 TRY = 3  # sellers that are asked in turn, as long as nothing was paid
-GO_ON = {"busy", "unconfirmed", "paused", "full", "too_many_reservations", "rate_limited"}
+GO_ON = {"busy", "unconfirmed", "paused", "full", "too_many_reservations", "rate_limited", "seller_loss_limit"}
 ANY_STEP = -1
 OVER = ("Settled", "Rejected", "Refunded")
 
@@ -92,6 +93,28 @@ class Job:
         self.text += piece
 
 
+class Shown:
+    """Tariffs kept for some seconds, only to show what an order could cost while somebody types. A seller answers a limited
+    number of requests, for all its buyers together. Whatever leads to a payment asks anew and checks the signed quote."""
+
+    SECONDS, MOST = 10, 50
+
+    def __init__(self):
+        self._lock, self._kept = threading.Lock(), OrderedDict()
+
+    def get(self, key: tuple, ask: Callable[[], Tariff | None]) -> Tariff | None:
+        with self._lock:
+            kept = self._kept.setdefault(key, SimpleNamespace(lock=threading.Lock(), until=0.0, tariff=None))
+            self._kept.move_to_end(key)
+            while len(self._kept) > self.MOST:
+                self._kept.popitem(last=False)
+        with kept.lock:  # who comes meanwhile waits for the same answer
+            if time.monotonic() >= kept.until:
+                kept.tariff = ask()  # after a failure the next one asks again
+                kept.until = time.monotonic() + self.SECONDS
+            return kept.tariff
+
+
 class Requests:
     def __init__(self, chain: MarketChain, home: Path, *, budget: int | None = None, client=None, trust=None, evidence=(), workers: int = 4,
                  relay=None):
@@ -103,7 +126,7 @@ class Requests:
         self.buyers = {kind.name: kind(contract, home, client) for kind, contract in kinds if contract}
         self._lock, self._order_locks = threading.RLock(), {}
         self._pool = ThreadPoolExecutor(workers, thread_name_prefix="api")
-        self._only = None
+        self._only, self._shown = None, Shown()
         home.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(home / "requests.sqlite", check_same_thread=False, isolation_level=None)
         # `cap`: the most it can cost. `cost`: what it did cost, once that is final. No question is kept here.
@@ -162,6 +185,21 @@ class Requests:
                 held += cap if cost is None else cost
         return {"budget": self.budget and str(self.budget), "spent": str(spent), "held": str(held),
                 "left": None if self.budget is None else str(max(0, self.budget - spent - held))}
+
+    def at_stake(self, listing: str, revision: int, most_in: int, most_out: int) -> dict:
+        """What an order paid by use could cost by the prices announced some seconds ago at most. Asks for no quote and takes no
+        place. Only to look at: nothing is decided by it."""
+        entry = trading.at_revision(self.chain, listing, revision)  # another revision is noticed at once
+
+        def ask() -> Tariff | None:
+            return Tariff.best(BuyerService(self.chain, self.home, client=self.client).info(entry.listing.url, timeout=3), self.chain.deployment)
+
+        tariff = self._shown.get((entry.ref, entry.revision), ask) if self.buyers else None
+        if tariff is None:
+            raise Problem("not_metered", "这个卖家不提供按量计费。", 409)
+        if most_in > tariff.max_input or most_out > tariff.max_output:
+            raise Problem("too_long", "问题或回答长度超过卖家允许的上限。没有付款。", 400)
+        return losslimit.compare(self.home, tariff.quote(most_in, most_out))
 
     # -- one request --------------------------------------------------------------------------------
     @staticmethod
@@ -261,6 +299,7 @@ class Requests:
                 and (wish.model == "auto" or e.listing.terms.model == wish.model) and wish.listing in (None, e.ref)]
 
     def _new(self, job: Job, wish: Wish) -> None:
+        loss_limit(self.home)  # a limit that cannot be read refuses every order
         require_all_known(self.chain, self.home, self.chain.account.address)  # before a seller keeps a place for nothing
         offers = self._offers(wish)
         if not offers:
@@ -290,9 +329,11 @@ class Requests:
                 job.why = "asked for" if wish.billing == "fixed" else (
                     "the seller does not sell by use" if self.buyers else "this market has no contract for paying by use")
                 return self._fixed(job, wish, service, entry)
-            except (ProviderRefused, ConnectionError, Problem, Incompatible) as error:
-                if job.order or not (isinstance(error, (ConnectionError, Problem, Incompatible)) or error.code in GO_ON):
+            except (ProviderRefused, ConnectionError, Problem, Incompatible, OverLossLimit) as error:
+                if job.order or isinstance(error, ProviderRefused) and error.code not in GO_ON:
                     raise
+                if isinstance(error, OverLossLimit):  # known from the prices alone: another seller may fit
+                    asked -= 1
                 trouble = error
         raise trouble
 
@@ -324,6 +365,7 @@ class Requests:
         if wish.stop_at and wish.stop_at < tariff.cost(most_in, min(tariff.step, most)):  # the signed quote is looked at again
             raise Problem("budget_too_small", "“花到多少就停”低于问题加第一段的价格，无法保证不超支。没有付款。", 402)
         buyer = self.buyers["staged" if tariff.step else "metered"]
+        buyer.require_loss_limit(tariff.quote(most_in, most))  # before a slot is taken. The signed quote is looked at again
         offer = buyer.quote(entry.listing.url, entry.seller, most_in, most, wish.max_spend)
         listed = (offer.terms, offer.binding) == (entry.listing.terms, entry.listing.binding)
         if not listed or (other := tariff.differs(offer.quote)):
@@ -376,6 +418,7 @@ class Requests:
         priced = negotiation.request_priced(service, entry, wish.max_spend, Tape(service.chain)) if entry.listing.pricing else None
         offer = priced.offer if priced else service.request_offer(entry.listing.url, wish.max_spend, entry.seller)
         trading.check_against_listing(offer, entry, priced)
+        service.require_loss_limit(offer.quote)  # nothing is reserved yet, so another seller may be asked
 
         def guard(order_id: str) -> None:
             failover.guard(service.chain, self.home, wish.prompt, entry.seller, order_id)
@@ -465,7 +508,8 @@ class Requests:
             raise Problem("no_record", "本机没有这个请求的记录。", 404)
         order = job.order if job.stream else None
         return {"order": order, "text": job.stream.text if job.stream else job.text, "over": job.over,
-                "trouble": job.trouble and job.trouble.message, "view": self.view(order) if order else None}
+                "trouble": job.trouble and job.trouble.message,
+                **({"code": job.trouble.code} if job.trouble else {}), "view": self.view(order) if order else None}
 
     def text(self, order_id: str) -> dict:
         _, stream = self._stream(order_id)
@@ -513,12 +557,6 @@ class Requests:
         except TooLow as error:
             raise Problem("too_low", f"已确认的部分加下一段最多要花 {plain(error.least)} 模拟 USDC，上限不能更低。你可以立即停止。", 409) from None
         return self.view(order_id)
-
-
-def plain(units_of_coin: int) -> str:
-    """1700 -> 0.0017"""
-    whole, rest = divmod(units_of_coin, 1_000_000)
-    return f"{whole}.{rest:06}".rstrip("0").rstrip(".")
 
 
 def affordable(tariff: Tariff, input_units: int, spend: int) -> int:

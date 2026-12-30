@@ -91,10 +91,15 @@ async function main() {
   const money = await balance(hall);
   await console_.reload();
   await cases.getByRole("button", {name: "查看"}).first().click();
+  // The list comes late. What one opens as soon as the case shows the appeal must not be shut by it.
+  let go; const late = new Promise(done => { go = done; });
+  await console_.route(/\/api\/cases$/, async r => { await late; await r.continue(); });
+  setTimeout(go, 3000);
   await enter(console_, "申诉", "登记申诉");
   await place(console_).getByText("已申诉，待复核").waitFor({timeout: 15000});
   assert.equal(await console_.getByText("这段文字只留在本机").count(), 0, "one's own words only when asked for");
   await place(console_).getByRole("button", {name: "看我写的说明"}).click();
+  go(); await console_.waitForTimeout(1000);
   assert.equal(await place(console_).locator(".said b").count(), 0, "words are not turned into the page");
   await place(console_).getByText("<b>这段文字只留在本机</b>").waitFor();
   await good(console_, place(console_), "case-seller-narrow");

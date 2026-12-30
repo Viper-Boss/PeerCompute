@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import ValidationError
 
-from . import recovery
+from . import exposure, losslimit, recovery
 from .backends import is_loopback
 from .chain import UNREACHABLE, Chain, ChainError, NotSigned, Order
 from .fleet import SeatProof, check_proof
@@ -54,6 +54,35 @@ class ProviderRefused(BuyerError):
     def __init__(self, code: str, message: str, retry_after: int | None = None):
         super().__init__(f"{code}: {message}" + (f"; try again in {retry_after} s" if retry_after else ""))
         self.code, self.retry_after = code, retry_after
+
+
+class OverLossLimit(BuyerError):
+    """This order could cost more in a dispute than the buyer allows for one. Said before anything is authorised or paid."""
+
+    def __init__(self, loss: int, limit: int):
+        super().__init__(f"this order could cost you {loss} base units in a dispute, more than the {limit} you allow for one order")
+        self.loss, self.limit = loss, limit
+
+
+class LossUnknown(BuyerError):
+    """There is a limit for the loss of one order, but it cannot be compared: so there is no new order."""
+
+
+def loss_limit(home: Path) -> exposure.BuyerLimit | None:
+    try:
+        return losslimit.load(home)
+    except losslimit.Damaged as error:
+        raise LossUnknown(f"{error}; no new order until then") from None
+
+
+def require_loss_limit(home: Path, quote) -> None:
+    """Reads the file each time: the limit may have been lowered, or the file damaged, a moment ago."""
+    try:
+        exposure.require_buyer(loss_limit(home), quote)
+    except exposure.OverLimit as over:
+        raise OverLossLimit(over.loss, over.limit) from None
+    except exposure.Unknown:
+        raise LossUnknown("what this order could cost in a dispute cannot be computed, so your limit refuses it") from None
 
 
 class UnusableRecord(BuyerError):
@@ -311,6 +340,7 @@ class BuyerService:
             if guard and self.chain.order(order_id).state == "None":
                 guard(order_id)
             if purchase is None:
+                self._require_new_within(url, offer, reserve)
                 require_all_known(self.chain, self.home, self.address)
                 if (held := self.chain.balance(self.address)) < offer.quote.amount:
                     raise BuyerError(f"insufficient balance: have {held}, need {offer.quote.amount}")
@@ -325,12 +355,31 @@ class BuyerService:
             self._pay(purchase, before_payment, reserve)
         return purchase
 
+    def require_loss_limit(self, quote) -> None:
+        """Refuses an order that could cost this buyer more in a dispute than it allows, see losslimit.py."""
+        require_loss_limit(self.home, quote)
+
+    def _require_new_within(self, url: str, offer: Offer, reserved: bool) -> None:
+        """Before anything is written down. An order whose payment is on its way or done is not a new one."""
+        order_id = digest(offer.quote, self.escrow)
+        if self.chain.order(order_id).state != "None":
+            return
+        self.chain.require_quiet(order_id)
+        try:
+            self.require_loss_limit(offer.quote)
+        except BuyerError:
+            if reserved:  # maybe before this call
+                with suppress(BuyerError, ConnectionError):
+                    self.release(url, order_id)
+            raise
+
     def _slot_request(self, order_id: str, release: bool) -> dict:
         request = SlotRequest(orderId=order_id, release=int(release), issuedAt=int(time.time()))
         return SignedSlotRequest(request=request, signature=sign(request, self.escrow, self.chain.account)).model_dump()
 
     def reserve(self, url: str, offer: Offer) -> Reservation:
         """Have a slot kept for this quote. Repeating it gets the same reservation. Nothing is paid."""
+        self.require_loss_limit(offer.quote)  # nobody keeps a slot for an order that would be refused
         order_id = digest(offer.quote, self.escrow)
         raw = self._call("POST", f"{check_url(url)}/v0/reservations", self._slot_request(order_id, False))
         try:
@@ -373,6 +422,8 @@ class BuyerService:
             if self.chain.block_time() > purchase.offer.quote.expiresAt:
                 raise ChainError("InvalidQuote: the quote has expired; nothing was authorised or paid")
             self.chain.require_quiet(purchase.order_id)  # an earlier attempt may have sent it already
+            if purchase.payment_sent is not False:  # it is not paid once more, but nothing is given back or forgotten either
+                self.require_loss_limit(purchase.offer.quote)
             try:
                 self._prepare(purchase, before_payment, reserve)
             except BaseException as error:  # also if the user stops it: nothing was paid, so nobody should wait for this slot
@@ -417,6 +468,7 @@ class BuyerService:
                 self.reserve(purchase.url, purchase.offer)
             if before_payment:
                 before_payment()
+            self.require_loss_limit(purchase.offer.quote)  # last, because the limit may be lowered at any time
 
         check()
         # An earlier attempt may have got as far as the authorisation. Only this buyer can make the escrow
