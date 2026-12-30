@@ -54,6 +54,17 @@ class SimulatedBackend:
             yield f"这是第 {number} 句模拟文字。"
 
 
+def _lines(response: httpx.Response) -> Iterator[str]:
+    """Lines end with CR or LF only. `iter_lines` also ends them at U+2028 or U+0085, which may stand inside JSON, and
+    makes each byte that is not UTF-8 a character of its own, which the buyer would have to pay."""
+    rest = b""
+    for chunk in response.iter_bytes():
+        *lines, rest = (rest + chunk).replace(b"\r", b"\n").split(b"\n")
+        for line in lines:
+            yield line.decode("utf-8")
+    yield rest.decode("utf-8")
+
+
 class OpenAIBackend:
     """llama.cpp server, Ollama or anything else with /v1/chat/completions, on this machine only."""
 
@@ -93,16 +104,24 @@ class OpenAIBackend:
         try:
             with self.client.stream("POST", self.url, json=body) as response:
                 response.raise_for_status()
-                for line in response.iter_lines():
+                half = ""
+                for line in _lines(response):
                     if not line.startswith("data:"):
                         continue
                     if (said := line[5:].strip()) == "[DONE]":
+                        half.encode("utf-8")  # an error if there is one
                         return
                     choices = json.loads(said)["choices"]
                     if choices and (piece := choices[0]["delta"].get("content")):
                         if not isinstance(piece, str):
                             raise TypeError
-                        yield piece
+                        # Some servers send an emoji in two halves (UTF-16), one in each piece. It is one character.
+                        piece = (half + piece).encode("utf-16", "surrogatepass").decode("utf-16", "surrogatepass")
+                        half = piece[-1] if "\ud800" <= piece[-1] <= "\udbff" else ""
+                        piece = piece[:-1] if half else piece
+                        piece.encode("utf-8")
+                        if piece:
+                            yield piece
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
             raise BackendError(f"model server failed: {type(error).__name__}") from None
         raise BackendError("model server stopped before the end")
