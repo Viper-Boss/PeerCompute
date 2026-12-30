@@ -141,7 +141,7 @@ flowchart TD
     P --> R[Inference, delivery, settlement<br/>the limit is not looked at any more]
 ```
 
-The check is inside the program, not on the page. The page, the commands, the local API and code that uses the classes directly all pass the same check. It looks at the final quote with the seller's signature, not at what a page showed.
+This is how the Python programs do it. The [Node examples](#7-node-examples) check for themselves. The check is inside the program, not on the page. The page, the commands, the local API and code that uses the classes directly all pass the same check. It looks at the final quote with the seller's signature, not at what a page showed.
 
 ## 6. What to do when an order is refused
 
@@ -169,7 +169,136 @@ The page names only what helps by itself, with the number. For the order by use 
 
 A shorter question does not help here, so it is not named.
 
-## 7. Results of the exercise
+## 7. Node examples
+
+The three Node programs in `interop/` can limit the loss per order, too. They use no Python code and work the loss out by themselves, by the rules of section 2.
+
+**The limit binds only the program that got it, and only in this call.**
+
+- It is a rule on your computer, not a rule of the contract. Whoever has the key can pay with another program.
+- It is not sent to the seller, to the buyer or to the board, and it is not written into the record of the order.
+- The Node programs do not read the folder of the Python program: neither `loss-limit.json` nor `provider.toml`. A buyer who uses both has to give the limit to both.
+- Give it each time. A call without it has no limit.
+
+Where it goes:
+
+| Program | Role | Where the limit is given |
+|---|---|---|
+| `client.mjs trade` | Buyer, fixed price or earlier rule by use | Option `"lossLimit": {"most": "125000", "silent": false}` |
+| `buyer.mjs buy` | Buyer, confirmed in steps; also the earlier rule or a fixed price | The same |
+| `seller.mjs serve` | Seller, by use | Config `"max_loss": "4100"` |
+
+Amounts are base units, written as **digits in quotation marks**: 31 digits at most and no needless zeros in front. Without the quotation marks they are refused, because a large number could lose its last digits. `silent` means "count what I lose if I do not object in time". It is `true` if it is left out.
+
+If an order is refused, the buyer's program says `error: ` and ends with exit code 1:
+
+| Case | First words | What happens |
+|---|---|---|
+| Above the buyer's limit | `over your loss limit` | No allowance, no payment. The slot of a quote by use is given back |
+| The limit is written wrongly | `invalid loss limit` | The seller is not asked for a quote |
+| The loss cannot be computed | `loss cannot be computed` | No allowance, no payment |
+| Unknown whether an earlier payment arrived | `payment unknown` | It only looks, and does not pay again |
+| Above the seller's limit | `over the seller's loss limit` | The seller signs no quote and does not say its limit |
+
+If the refusal comes after the allowance and before the payment, the test-coin allowance may remain.
+
+Orders that exist already:
+
+| Order | Buyer's program | Seller's program |
+|---|---|---|
+| Paid | Goes on whatever the limit is now, even if it is written wrongly | The same |
+| Quote signed, not paid | Checked again with the limit of this call. Above it: no payment, and the slot is given back | The signed quote is kept |
+| Unknown whether paid, with a limit | `buyer.mjs`: if the payment is found, the order goes on. Only when the quote is over and the chain has no payment, it counts as not paid and a new order is possible. `client.mjs` keeps no record and only names the order | |
+| Limit written wrongly | No new order | No new quotes, but open orders are finished |
+
+### Preparation
+
+Run this in the root folder of the project. Start the test chain and give the buyer test coins. Replace `0x…` by the address that the command before it shows.
+
+```bash
+uv run peercompute dev chain                                            # terminal 1, keep it running
+```
+
+```bash
+echo '{"rpc": "http://127.0.0.1:8545", "key": "node-buyer-key", "deployment": "deployment.json", "address": true}' \
+  | node interop/client.mjs trade                                       # terminal 2, shows the buyer's address
+uv run peercompute dev faucet 0x… --amount 5000000                      # test coins
+```
+
+### Buyer, fixed price
+
+The seller is the Python program. One answer costs 250000.
+
+```bash
+SELLER=$(uv run peercompute provider address)
+uv run peercompute dev faucet "$SELLER" --amount 0
+uv run peercompute provider run config/provider.simulated.toml          # terminal 3, keep it running
+```
+
+```bash
+SELLER=$(uv run peercompute provider address)
+cat > fixed.json <<END
+{"rpc": "http://127.0.0.1:8545", "key": "node-buyer-key", "deployment": "deployment.json",
+ "way": "direct", "url": "http://127.0.0.1:8700", "seller": "$SELLER", "metered": false,
+ "prompt": "Hi", "maxTokens": 32, "maxSpend": 250000, "end": "confirm",
+ "lossLimit": {"most": "250000", "silent": true}}
+END
+node interop/client.mjs trade < fixed.json
+```
+
+Without a word from you the whole 250000 is lost, so the limit has to be `250000`. Change it to `249999` and run it again: it is refused and nothing is paid. For a lower limit write `{"most": "125000", "silent": false}`. Then you promise to reject in time yourself.
+
+### Seller, by use
+
+```bash
+cat > seller.json <<END
+{"rpc": "http://127.0.0.1:8545", "key": "node-seller-key", "deployment": "deployment.json", "home": "node-orders",
+ "way": "direct", "port": 8020, "rules": ["staged"], "input_price": 100000, "output_price": 400000,
+ "step": 20, "patience": 30, "max_input": 2000, "max_output": 2000, "delivery_window": 600, "review_window": 600,
+ "quote_ttl": 120, "slots": 1, "pieces": ["这是", "一段", "模拟回答。"], "piece_ms": 100,
+ "max_loss": "4100"}
+END
+node interop/seller.mjs address < seller.json                           # shows the seller's address
+uv run peercompute dev faucet 0x… --amount 0                            # for the transaction fees
+node interop/seller.mjs serve seller.json                               # terminal 4, keep it running
+```
+
+A step has 20 characters here. For a question of 2 characters, W is 8200 before the first confirmation. The seller loses 4100 at most, which is exactly the limit. With one character more, W is 8300 and the seller refuses.
+
+### Buyer, confirmed in steps
+
+Replace `0x…` by the address of the seller above.
+
+```bash
+cat > order.json <<END
+{"rpc": "http://127.0.0.1:8545", "key": "node-buyer-key", "deployment": "deployment.json", "record": "order-1.json",
+ "way": "direct", "url": "http://127.0.0.1:8020", "seller": "0x…", "prompt": "Hi", "maxOutput": 500,
+ "maxSpend": 1000000, "end": "confirm", "lossLimit": {"most": "8200", "silent": true}}
+END
+node interop/buyer.mjs buy < order.json
+```
+
+The buyer loses 8200 at most. That equals the limit, so the order goes through. With `8199` it is refused. For another order choose another file name as `record`.
+
+`buyer.mjs act`, which accepts, disputes or refunds later, does not look at the limit.
+
+### Only look at the loss
+
+`exposure` needs no network and no key. It only computes the quotes that it is given:
+
+```bash
+node interop/client.mjs exposure <<END
+[{"kind": "fixed", "quote": {"amount": 250000}, "lossLimit": {"most": "125000", "silent": false}},
+ {"kind": "staged", "quote": {"unit": "0x65d44089dd21d30d8c6b4eea3956cfad72111a7db7a3d2f051cdab48706d39aa", "inputPrice": 100000, "outputPrice": 400000, "maxInput": 2, "maxOutput": 500, "step": 20},
+  "lossLimit": {"most": "8199", "silent": true}, "max_loss": "4100"}]
+END
+```
+
+The answers come in the same order. `exposure` has the numbers of section 2. `buyer_fits` and `seller_fits` say whether the loss is within the limit, and are `null` without a limit. Here `buyer_fits` is `true` for the first one. For the second one `buyer_fits` is `false` and `seller_fits` is `true`.
+
+A real quote is in the record file of `buyer.mjs`, under `offer.quote`.
+
+## 8. Results of the exercise
 
 <!-- drill:en -->
 In `scripts/limit_nodes.py` buyers, sellers and the hall each have a folder, a key and a process of their own. They meet only over local HTTP and on the test chain. The drill works out the losses again from the rules of the contract, without the code of the program.
@@ -198,13 +327,13 @@ The last three are lies as in the [usage fraud exercise](usage-fraud.zh-CN.md). 
 All of it ran on one computer, with a fixed text instead of a model. Other networks were not tried.
 <!-- /drill:en -->
 
-## 8. Limits of this protection
+## 9. Limits of this protection
 
 - **Whoever lies still gains something**, but not more than this number. The contract cannot see the text and does not know who is right.
 - If you count only the loss after an objection and then do not object, you can lose about twice the limit.
 - The limit is per order. The same person can come back with the next one.
 - A lower limit leaves fewer sellers. With a fixed price the whole price may be lost, so a low limit may leave nothing to buy.
-- **The buyer's limit is no rule of the contract.** It binds every PeerCompute program that orders from that folder: the pages, the commands, the local API and direct use of the Python classes. But whoever holds the buyer's key can sign a payment with another program. The two separate Node examples in `interop/` do not read the file.
+- **The buyer's limit is no rule of the contract.** It binds every PeerCompute program that orders from that folder: the pages, the commands, the local API and direct use of the Python classes. But whoever holds the buyer's key can sign a payment with another program. The Node programs in `interop/` do not read the file. They [get a limit of their own](#7-node-examples).
 - **The seller's limit can be found out roughly.** The program never sends the number. But a buyer who asks for quotes of different sizes sees which ones are refused.
 - **A refused order can use up a quote.** A seller allows each buyer three reservations or quotes by use without a payment in ten minutes. That rule is not new. An order that your own limit refuses only after the seller was asked counts, so you may have to wait for up to ten minutes. The page refuses earlier, from the announced price, and then usually no quote is used up.
 - **The message that gives the slot back can get lost.** Then the slot stays taken until it runs out. For an order by use that is 30 seconds after the last moment to pay.
@@ -212,18 +341,18 @@ All of it ran on one computer, with a fixed text instead of a model. Other netwo
 - A refusal after the allowance can leave a test-coin allowance, without any payment.
 - Tried on a local test chain only. The contract is unaudited.
 
-## 9. Earlier orders and versions
+## 10. Earlier orders and versions
 
 - Paid orders are not touched. If a limit is set or lowered later, they are still delivered, accepted, disputed and refunded.
 - Records of earlier orders need no conversion. The page computes the possible loss of an order by use from its quote.
 - Without the file, or without `[limits]`, everything works as before.
-- Earlier versions of the program do not know the limit. After going back, a buyer's limit has no effect. A seller has to delete `[limits]` first, or the earlier program does not start.
+- Earlier versions of the program do not know the limit. After going back, a buyer's limit has no effect. Earlier Node programs ignore `lossLimit` and `max_loss` **without a word**. A seller has to delete `[limits]` first, or the earlier program does not start.
 - The other side may use an earlier version. Each side checks only its own limit.
 
-## 10. Run it again
+## 11. Run it again
 
 ```bash
-uv run pytest tests/test_exposure.py tests/test_loss_limits.py tests/test_loss_limits_ui.py
+uv run pytest tests/test_exposure.py tests/test_loss_limits.py tests/test_loss_limits_ui.py tests/test_node_loss_limits.py
 uv run python scripts/limit_nodes.py          # the exercise with separate programs, about a minute
 uv run python scripts/limit_nodes.py --json   # the whole report
 ```
