@@ -72,6 +72,8 @@ class Line:
 
         class Server(ThreadingHTTPServer):
             daemon_threads = True
+            # Concurrent short-lived connections need a consistent listen backlog across Python versions.
+            request_queue_size = 128
 
             def handle_error(self, *_):
                 pass
