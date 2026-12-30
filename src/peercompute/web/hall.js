@@ -38,13 +38,14 @@ async function loadMarket(fresh = true) {
     return;
   }
   $("found").textContent = "正在询问卖家…";
+  if (!rows.length) showWaiting();
   try {
     const said = await api("pick", {model: $("f-model").value.trim(), budget: limit, max_seconds: wait,
-      allow_unmeasured: $("f-unmeasured").checked, instead_of: replacing && replacing.order, fresh});
+      allow_unmeasured: $("f-unmeasured").checked, prefer_certified: $("f-verified").checked, instead_of: replacing && replacing.order, fresh});
     if (mine !== asking) return;  // the wish has changed meanwhile
     picked = said;
     rows = said.rows;
-  } catch (error) { if (mine === asking) $("found").textContent = "没有取到挂牌。"; throw error; }
+  } catch (error) { if (mine === asking) { $("found").textContent = "没有取到挂牌。"; if (!rows.length) showFailed(error); } throw error; }
   showMarket();
 }
 let typing = null;
@@ -82,8 +83,8 @@ function sourceOf(r) {
   if (!k) return chain + "，本机直接询问卖家";
   return chain + (k.source === "direct" ? "，直接询问卖家（没有签名声明）" : k.relayed ? "，声明经网段 A → B 转来（模拟）" : "，声明来自同一网段（模拟）");
 }
-// Where a listing comes from, how old that is, and what is known about seats and pace.
-function knownLines(r) {
+// What is known about seats and pace: each time the figure, whose it is, and a word more.
+function facts(r) {
   const k = r.relay && r.relay.source === "statement" ? r.relay : null, l = r.load, f = r.fleet, m = r.measured, s = r.streaming;
   const free = k ? k.free : f ? f.free : l.slots ? Math.max(0, l.slots - l.running - (l.reserved || 0)) : null, seats = k ? k.seats : f ? f.seats : l.slots;
   const within = k ? k.free_within_s : f ? f.free_within_s : l.free_within_s, from = k ? ["statement"] : ["seller"];
@@ -92,10 +93,16 @@ function knownLines(r) {
     mine != null ? [mine, timed(m.simulated), (m.simulated ? "模拟后端，本机计时 " : "本机 ") + m.answers + " 次" + (m.answers < 20 ? "，满 20 次才有 P95" : "")]
       : sold != null ? [sold, ["seller", ...made], "近一天，至少 " + s.samples_at_least + " 次"] : [null];
   const first = pace(m && firstChar(m), s && firstChar(s));
+  const a = (m && m.first_ms_p50 != null ? m : s) || {}, b = (m && m.chars_per_s_p50 != null ? m : s) || {};  // the buyer's own figures before the seller's
   let flow = pace(m && flowOf(m), s && flowOf(s));
   if (flow[0] == null && l.request_output_tokens_per_s_p50) flow = [l.request_output_tokens_per_s_p50 + " token/秒", ["seller", ...made], "上一分钟，至少 " + l.samples_at_least + " 次"];
-  return [["挂牌来源", sourceOf(r)], ["更新时间", since(k ? k.at : r.observed_at, 15)], ["空位", figure(free == null ? null : free + " / " + seats, from)],
-    ["排队估时", figure(wait(free, within), from)], ...queueLines(r.queue, made), ["首字延迟", figure(...first)], ["吞吐量", figure(...flow)], ...paceLine(r.pace), ...seatLines(f, true)];
+  return {at: k ? k.at : r.observed_at, free, seats, within, from, made, first, flow, ms: a.first_ms_p50, ms95: a.first_ms_p95, speed: b.chars_per_s_p50, speed5: b.chars_per_s_p5};
+}
+// Where a listing comes from, how old that is, and what is known.
+function knownLines(r) {
+  const x = facts(r);
+  return [["挂牌来源", sourceOf(r)], ["更新时间", since(x.at, 15)], ["空位", figure(x.free == null ? null : x.free + " / " + x.seats, x.from)],
+    ["排队估时", figure(wait(x.free, x.within), x.from)], ...queueLines(r.queue, x.made), ["首字延迟", figure(...x.first)], ["吞吐量", figure(...x.flow)], ...paceLine(r.pace), ...seatLines(r.fleet, true)];
 }
 function queueLines(q, made) {
   if (!q) return [];
@@ -121,71 +128,6 @@ function whyNot(c) {
 function capacitySource(c) {
   return !c.hours ? "没有独立计量" : "独立计量 " + c.hours + " 小时" + (c.simulated ? "（模拟）" : "");
 }
-function showMarket() {
-  const found = [...rows], sort = $("f-sort").value, box = $("offers"), out = $("excluded");
-  if (sort === "price") found.sort((a, b) => BigInt(a.price) < BigInt(b.price) ? -1 : 1);
-  if (sort === "score") found.sort((a, b) => (b.new ? -1 : b.score) - (a.new ? -1 : a.score));
-  box.replaceChildren();
-  out.replaceChildren();
-  showReplacing();
-  showSegments();
-  if (!picked) return;
-  $("found").textContent = "符合条件 " + found.length + " 家，排除 " + picked.excluded.length + " 家，共 " + picked.total + " 家 · 数据取自区块 " + picked.block;
-  for (const r of found) {
-    const card = el("article", "panel offer", null, box), top = el("div", "row spread", null, card), from = r.pick.sources;
-    el("h3", "said", r.terms.model, top);
-    top.append(pill(...(STATES[r.state] || ["状态未知", ""])));
-    el("div", "big num", usd(r.price), card);
-    if (sort === "rank") {
-      const next = found[r.pick.rank];
-      note(card, "推荐第 " + r.pick.rank + " 位" + (next ? "。排在下一位之前，因为" + (r.pick.ahead_because === "certified" ? "" : "前面的条件相同，而它")
-        + AHEAD[r.pick.ahead_because] : "") + "。", "green");
-    }
-    pairs(card, [
-      ["卖家", r.name + " · " + brief(r.seller), "said"],
-      ["价格来源", priceSource(r.pricing) + "，区块 " + from.price.block],
-      ...marketLines(r.pricing),
-      ["评分", r.risk.factor < 1 ? r.score.toFixed(1) + " / 100，按独立计量下调" + (r.new ? "，暂无成交" : "") : r.new ? "暂无成交，不是好评" : r.score.toFixed(1) + " / 100，按链上记录" + (r.range ? "，大致在 " + r.range.map(n => Math.round(n)).join("–") : "")],
-      ["卖家身份", !r.verified ? "无认证（自愿项）" : r.identity_mode === "verified" ? "World ID 已验证" : "模拟认证"],
-      ["预计耗时", timeSource(r.pick.time)],
-      ["产能计量", capacitySource(from.capacity)],
-      ["拒收／退款", r.rejections + " ／ " + r.refunds + (r.corrected ? "，另有 " + r.corrected + " 次拒收已更正" : "")],
-      ...knownLines(r),
-      ["按量计费", r.metered ? unitPrice(r.metered) + "，单价固定，不随市价变" : null],
-      ["交付期限", "付款后 " + span(r.delivery_window) + "，逾期可全额退款"],
-      ["输入／输出上限", r.terms.max_prompt_chars + " 字符 ／ " + r.terms.max_output_tokens + " token"]]);
-    const row = el("div", "row foot", null, card);
-    button(row, "获取报价（免费）", "do", () => getQuote(r));
-    if (r.pricing && r.pricing.negotiable) button(row, "自动议价（免费）", "plain", () => getQuote(r, true));
-    if (r.metered) button(row, "流式提问（按量）", "plain", () => { streamSeller = r.node; return show("streams"); });
-    const more = el("div", "", null, card), explain = async () => {
-      const said = await api("review", {listing: r.node});
-      if (openWhy.has(r.node)) { more.replaceChildren(); explainScore(more, said); }
-    };
-    const why = button(row, "为什么是这个分数", "plain", async () => {
-      if (openWhy.delete(r.node)) more.replaceChildren();
-      else { openWhy.add(r.node); await explain().catch(e => { openWhy.delete(r.node); throw e; }); }
-      why.setAttribute("aria-expanded", String(openWhy.has(r.node)));
-    });
-    why.setAttribute("aria-expanded", String(openWhy.has(r.node)));
-    if (openWhy.has(r.node)) explain().catch(e => toast(e.message, true));  // drawn anew, for example after a new filter
-  }
-  if (!found.length) note(box, picked.total ? "没有符合条件的挂牌。下面写明了每一家的原因。" : "市场上还没有挂牌。", "wide");
-  if (picked.excluded.length) {
-    const fold = el("details", "panel", null, out);
-    fold.open = !found.length;
-    el("summary", "", "被排除的 " + picked.excluded.length + " 家和原因", fold);
-    table(fold, [{name: "卖家"}, {name: "模型"}, {name: "原因"}], picked.excluded.map(e => {
-      const [seller, name] = e.node.split("/"), failed = e.checks.filter(c => !c.ok);
-      const cell = (text, cls) => { const s = document.createElement("span"); s.className = cls || ""; s.textContent = text; return s; };
-      return [cell(name + " · " + brief(seller), "said"), cell(e.model || "未知", "said"),
-        (failed.map(c => c.check === "available" && NOT_CONFIRMED[e.relay && e.relay.why] || whyNot(c)).join("；") || (e.price_status ? "暂无自动价：" + (NO_MARKET[e.price_status] || "行情不可用") : "暂无可确认的价格"))
-          + (e.relay && !e.relay.may_order ? lastHeard(e.relay) : "") + (e.queue && e.queue.start_within_s ? "。卖家预测" + startLine(e.queue) + "可开工，不是排位" : "")];
-    }));
-    el("p", "small dim", "未知的数据按未知处理，不会当成零或满足条件。", fold);
-  }
-}
-
 // -- the simulated passing on of listings -------------------------------------------------------------
 function showSegments() {
   const root = $("segments"), n = picked && picked.relay;
@@ -499,8 +441,7 @@ async function show(name) {
 }
 $("limits").textContent = LIMITS;
 for (const tab of ["market", "orders", "streams", "fees", "checks"]) $("tab-" + tab).addEventListener("click", () => show(tab).catch(e => toast(e.message, true)));
-for (const id of ["f-model", "f-budget", "f-wait", "f-unmeasured"]) $(id).addEventListener("input", wishChanged);
-$("f-sort").addEventListener("input", showMarket);
+for (const id of ["f-model", "f-budget", "f-wait", "f-unmeasured", "f-verified"]) $(id).addEventListener("input", wishChanged);
 button($("again"), "刷新挂牌", "plain", () => loadMarket());
 show("market").then(async () => {
   const kept = (await loadState()).drafts.find(d => d.state === "reserved" || d.state === "quoted");

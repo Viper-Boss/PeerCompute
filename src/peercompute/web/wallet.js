@@ -57,7 +57,7 @@ function walletStep(root, {plan, onSigned, onCancelled, onChange, renewed}) {
   }
   button(row, "拒绝，不签名", "plain", async () => { if (await tell(() => api("wallet/decide", {id: p.id, mark: p.mark, agreed: false})) && onCancelled) onCancelled(p); }).id = "w-no";
 }
-const coins = (units, p) => money(units) + " " + p.coin.symbol;
+const coins = (units, p) => money(units) + " " + COIN;
 
 // Shows whatever the wallet asks, wherever the page is at that moment.
 (() => {

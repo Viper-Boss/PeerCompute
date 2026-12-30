@@ -6,6 +6,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const {chromium} = require("playwright");
+const {whole} = require("./browser_help.cjs");
 const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = process.argv[3];
 (async () => {
   const browser = await chromium.launch(), seen = [];
@@ -27,7 +28,7 @@ const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = proc
     assert.equal(await page.locator("#who").textContent(), before, "no money moved");
     const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
     assert.ok(over <= 0, size + " is " + over + " px too wide");
-    if (folder) await page.screenshot({path: path.join(folder, "stages-" + size + ".png"), fullPage: true});
+    if (folder) await whole(page, path.join(folder, "stages-" + size + ".png"));
   }
   await browser.close();
   assert.deepEqual(seen, []);

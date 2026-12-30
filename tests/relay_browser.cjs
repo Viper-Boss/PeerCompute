@@ -6,6 +6,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const {chromium} = require("playwright");
+const {piece, unfold} = require("./browser_help.cjs");
 const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = process.argv[3];
 
 async function main() {
@@ -21,7 +22,7 @@ async function main() {
   const fits = async (page, what) => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth) <= 0, what + " is too wide");
   const picture = async (part, name) => {
     if (!folder) return;
-    const take = () => part.screenshot({path: path.join(folder, name + ".png")});
+    const take = () => piece(part, path.join(folder, name + ".png"));
     await take().catch(take);  // the page may draw the list anew at that very moment
   };
   const quiet = page => page.locator("#toast").waitFor({state: "hidden", timeout: 15000});
@@ -32,8 +33,9 @@ async function main() {
     const page = await open(urls.hall, width), cards = page.locator(".offer"), box = page.locator("#segments");
     await cards.first().waitFor();
     assert.equal(await cards.count(), 3);
-    const away = cards.filter({hasText: "经网段 A → B 转来（模拟）"}).first(), alice = cards.filter({hasText: "0.25 mUSD"}).first();
-    const awayPrice = await away.locator(".big").textContent();
+    for (const card of await cards.all()) await unfold(card);
+    const away = cards.filter({hasText: "经网段 A → B 转来（模拟）"}).first(), alice = page.locator('.offer[data-price="0.25"]').first();
+    const awayPrice = await away.getAttribute("data-price");
     for (const card of await cards.all()) {
       assert.match(await value(card, "更新时间").textContent(), /^\d+ 秒前$/);
       assert.match(await value(card, "空位").textContent(), /^2 \/ 2卖家签名声明/);
@@ -56,7 +58,7 @@ async function main() {
     await page.getByRole("tab", {name: "找算力"}).click();
     await page.getByRole("button", {name: "刷新挂牌"}).click();
     await cards.nth(2).waitFor();
-    await cards.filter({hasText: awayPrice}).first().getByRole("button", {name: "获取报价"}).click();
+    await page.locator('.offer[data-price="' + awayPrice + '"]').first().getByRole("button", {name: "获取报价"}).click();
     await page.getByRole("button", {name: "预留名额"}).click();
     await page.locator("#prompt").fill("断网时不该发出的问题");
     // cut: no new order on the other side, not even the reserved one
@@ -114,7 +116,7 @@ async function main() {
     await live.getByText("无法确认", {exact: true}).waitFor({timeout: 10000});
     await page.waitForTimeout(2500);  // the same statement is given to everybody for a moment
     await page.getByRole("button", {name: "刷新挂牌"}).click();
-    await cards.filter({hasText: "0.25 mUSD"}).waitFor({state: "detached"});
+    await page.locator('.offer[data-price="0.25"]').waitFor({state: "detached"});
     await live.getByRole("button", {name: "恢复网络"}).click();
     await live.getByText("2 / 2").first().waitFor({timeout: 10000});
     await page.waitForTimeout(2500);

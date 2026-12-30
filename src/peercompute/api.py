@@ -502,7 +502,7 @@ class Requests:
         try:
             buyer.lower(stream, budget)
         except TooLow as error:
-            raise Problem("too_low", f"已确认的部分加下一段最多要花 {plain(error.least)} mUSD，上限不能更低。你可以立即停止。", 409) from None
+            raise Problem("too_low", f"已确认的部分加下一段最多要花 {plain(error.least)} 模拟 USDC，上限不能更低。你可以立即停止。", 409) from None
         return self.view(order_id)
 
 

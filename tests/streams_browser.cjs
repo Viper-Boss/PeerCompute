@@ -7,6 +7,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const {chromium} = require("playwright");
+const {piece, unfold, whole} = require("./browser_help.cjs");
 const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = process.argv[3];
 
 async function main() {
@@ -27,7 +28,7 @@ async function main() {
   async function picture(page, name) {
     if (!folder) return;
     await page.evaluate(() => getSelection().removeAllRanges());
-    await page.screenshot({path: path.join(folder, name + ".png"), fullPage: true});
+    await whole(page, path.join(folder, name + ".png"));
   }
   async function agree(page, name, twice) {
     const box = page.locator("dialog"), go = box.getByRole("button", {name});
@@ -63,9 +64,10 @@ async function main() {
   let known = 0;
   for (const [size, width] of [["wide", 1280], ["narrow", 390]]) {
     const page = await open(urls.hall, width), seller = await open(urls.console, width);
-    const card = page.locator(".offer", {hasText: "0.25 mUSD"}).first();
+    const card = page.locator('.offer[data-price="0.25"]').first();
+    await unfold(card);
     await card.getByText("2 / 2，经多数机器确认").waitFor();
-    await card.getByText("无需等待").waitFor();
+    await card.getByText("无需等待").first().waitFor();
     await fits(page, "card " + size);
     await card.getByRole("button", {name: "流式提问（按量）"}).click();
     const live = page.locator("#s-live"), list = page.locator("#s-list article");
@@ -79,7 +81,7 @@ async function main() {
     await page.getByText("确认只表示收到，不代表认可质量").waitFor();
     await start("示例：<b>什么是哈希</b>", "2000");
     await page.locator("dialog").getByText("确认后争议，各方最多损失").waitFor();
-    await page.locator("dialog").getByText("0.8015 mUSD").waitFor();
+    await page.locator("dialog").getByText("0.8015 模拟 USDC").waitFor();
     if (folder) await page.screenshot({path: path.join(folder, "stream-confirm-" + size + ".png")});
     await agree(page, "付款并开始", true);
     known++;
@@ -105,7 +107,7 @@ async function main() {
     await first.getByText("已交付，待你决定").waitFor();
     assert.equal(await list.count(), known, "two clicks were one order");
     await first.getByText(size === "wide" ? "已写完" : "由你停止").waitFor();
-    assert.ok(!(await first.textContent()).includes("0.8015 mUSD，"), "only what was used");
+    assert.ok(!(await first.textContent()).includes("0.8015 模拟 USDC，"), "only what was used");
     await first.getByRole("button", {name: "查看内容"}).click();
     await first.locator("pre").nth(1).waitFor();
     assert.equal(await page.locator("#s-list pre b, #s-live pre b").count(), 0);
@@ -134,7 +136,7 @@ async function main() {
     await seller.getByText("经多数机器确认").waitFor();
     await page.getByRole("button", {name: "刷新挂牌"}).click();
     await card.waitFor();
-    if (folder) await card.screenshot({path: path.join(folder, "fleet-card-" + size + ".png")});
+    if (folder) await piece(card, path.join(folder, "fleet-card-" + size + ".png"));
     await page.context().close();
     await seller.context().close();
   }

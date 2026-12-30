@@ -19,22 +19,12 @@ from . import comparison, disputes, metering
 from . import market as trading
 from .evidence import HOUR, WEEK, trade_signals
 from .counterparties import VERDICTS
-from .insights import RULE, evaluate, rating
+from .insights import HOW_MANY_BUYERS, RULE, evaluate, rating, span
+from .insights import sample as _sample
 from .metering import OBJECTIONS
 from .protocol import ProtocolError, digest, require_signer
 
-HOW_MANY = ((0, "0"), (19, "1-19"), (49, "20-49"), (99, "50-99"), (499, "100-499"))
-HOW_MANY_BUYERS = ((0, "0"), (9, "1-9"), (19, "10-19"), (49, "20-49"), (99, "50-99"))
 NEUTRAL = rating([], 0)["score"]
-
-
-def span(n: int, steps=HOW_MANY) -> str:
-    """Roughly how many. Exact small numbers would help to find single customers."""
-    return next((name for most, name in steps if n <= most), f"{steps[-1][0] + 1}+")
-
-
-def _sample(trades) -> dict:
-    return {"orders": span(len(trades)), "buyer_addresses": span(len({t.buyer for t in trades}), HOW_MANY_BUYERS)}
 
 
 def _counting(history, entry, trades, now: int, certified: bool, factor: float) -> dict:
