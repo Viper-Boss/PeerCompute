@@ -14,7 +14,7 @@ from . import exposure
 from .exposure import BuyerLimit
 from .local import read_private, write_private
 
-FILE, VERSION = "loss-limit.json", 1
+FILE, VERSION, LONGEST = "loss-limit.json", 1, 500
 AMOUNT = r"0|[1-9][0-9]{0,30}"  # base units, as text
 
 
@@ -29,7 +29,9 @@ def load(home: Path) -> BuyerLimit | None:
     """None only if none was set."""
     path = home / FILE
     try:
-        said = json.loads(read_private(path))
+        if len(text := read_private(path)) > LONGEST:  # deep nesting can even end the program while it is parsed
+            raise Damaged
+        said = json.loads(text)
         if not isinstance(said, dict) or set(said) != {"version", "most", "silent"}:
             raise Damaged
         if type(said["version"]) is not int or said["version"] != VERSION or type(said["silent"]) is not bool:
