@@ -97,6 +97,7 @@ async function main() {
     }
     assert.equal(await box(page).count(), 0, "still not known");
     assert.equal(page.asked.length, before, "looking it up sent something");
+    await told(page).getByText("已核实").waitFor();  // said once the order is in sight, a moment after the box is gone
     return told(page).textContent();
   }
   // unsent: only the allowance is unknown, so it is certain that nothing was paid so far, and nothing else is.
@@ -117,14 +118,15 @@ async function main() {
     await rpc("evm_mine");
   }
   // The same button after a certain no. The seller frees the place of an unpaid order some seconds after its offer has run out, and
-  // refuses until then. `now`: nothing may have happened by that.
+  // refuses until then. `now`: nothing may have happened by that. wanted: null for as soon as its transaction was sent.
   async function buy(page, now, question, wanted = "已收完") {
     for (let i = 0; i < 20; i++) {
       await page.evaluate(() => $("s-live").replaceChildren());  // else the words of the time before count
       await press(page, question);
-      const end = live(page).getByText(new RegExp("^(" + wanted + ")$|卖家要求稍后再试")).first();
-      await end.waitFor({timeout: 40000});
-      if (!(await end.textContent()).includes("稍后再试")) return;
+      const refused = live(page).getByText("卖家要求稍后再试"), end = wanted ? live(page).getByText(wanted, {exact: true}).or(refused).first() : refused;
+      if (wanted) await end.waitFor({timeout: 40000});
+      else while (!await end.count()) { if ((await books()).sent > now.sent) return; await pause(100); }
+      if (!await refused.count()) return;
       assert.deepEqual(await books(), now, "refused");
       await pause(1500);
     }
@@ -264,7 +266,7 @@ async function main() {
       let order;
       await blocks(false);
       try {
-        await buy(page, before, undefined, "正在付款|待核实|正在接收");
+        await buy(page, before, undefined, null);
         await again(page, /还在付款/);
         await unknown(page);  // after half a minute
         order = (await state(page))[0];
@@ -278,7 +280,8 @@ async function main() {
         await told(page).getByText("仍待核实").waitFor();
         await page.locator("#stream-" + order.order + " .payment[data-state=unknown]").waitFor();
         await picture(page, "waiting");
-        assert.equal((await rpc("eth_getBlockByNumber", "pending", true)).transactions.length, 1, "one transaction waits");
+        const wait = (await rpc("eth_getBlockByNumber", "pending", true)).transactions.filter(t => t.from.toLowerCase() === buyer.toLowerCase());  // sellers send some, too
+        assert.deepEqual(wait.map(t => t.to.toLowerCase()), [places.staged_market.toLowerCase()], "one payment waits");
         const now = await since(before, 1, 0, 0, "waiting");
         assert.equal(now.allowed, before.allowed);
         await rpc("evm_setNextBlockTimestamp", Number(last) + 10);  // before the offer has run out, however long this took
@@ -311,6 +314,7 @@ async function main() {
       await buy(one, before, question, "待核实");
       await unknown(one);
       await line("mend");
+      await rpc("evm_mine");  // the payment is in a block, and the first window has not looked. Else the answer is that it is unknown
       await press(two, question);
       await told(two).getByText(/待核实|原单/).waitFor({timeout: 20000});
       await picture(two, "window");
