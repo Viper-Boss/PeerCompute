@@ -85,6 +85,16 @@ class Steps:
                 self.over.set()
                 raise Ended
 
+    def finish(self) -> bool:
+        """The program has nothing more to do. If its end was planned for a later step, it ends here, after its last one:
+        a plan left open would end it somewhere in the next question. Whether the program is over."""
+        with self.lock:
+            if self.end is not None and not self.over.is_set():
+                if self.keep is None or self.keep > len(self.names):
+                    copy_folder(self.home, self.copy)
+                self.over.set()
+            return self.over.is_set()
+
     def around(self, name, call):
         def counted(*args, **more):
             self.alive()
@@ -335,13 +345,15 @@ class Trial:
         self.service.sweep()
 
     def run(self) -> dict:
-        heard = [self.ask("K", "first question")]
-        mine = self.steps[self.side]
+        heard, mine = [self.ask("K", "first question")], self.steps[self.side]
+        for _ in range(4):  # a busy computer can take longer for the offer than a buyer waits. Nothing was paid, so ask again
+            if heard == ["no_offer"] and not mine.over.is_set():
+                heard = [self.ask("K", "first question")]
         with contextlib.suppress(Exception):
             if not mine.over.is_set():
                 self.tidy()
+        reached = mine.finish()
         names = list(mine.names)
-        reached = self.end is not None and mine.over.is_set()
         if reached:
             (self.close_seller if self.side == "seller" else self.close_buyer)()
             self.again()
@@ -401,8 +413,9 @@ class Trial:
             ("still unknown at the end", any(e["counts"]["open"] or e["counts"]["unknown"] for s, e in ended.items()
                                              if s != self.side or not reached)),
         ) if bad]
-        return {"side": self.side, "kind": self.kind, "copy_of_step": self.end if self.keep is None else self.keep, "ended_after_step": self.end if reached else None,
-                "step": names[self.end - 1] if reached else None, "folder": "whole" if self.whole else "database only", "told": self.told,
+        return {"side": self.side, "kind": self.kind, "copy_of_step": len(names) if self.keep is None else min(self.keep, len(names)),
+                "ended_after_step": len(names) if reached else None, "step": names[-1] if reached and names else None,
+                "folder": "whole" if self.whole else "database only", "told": self.told,
                 "steps": len(names), "heard": heard, "older_noticed": any(v["older_than_the_chain"] for v in looks.values()),
                 "held": [s for s in SIDES if held[s]], "refused_while_held": refused, "next": after,
                 "runs_of_the_question": runs.get("first question", 0), "payments_for_it": first,

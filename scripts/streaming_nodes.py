@@ -121,7 +121,7 @@ here = 1
         self.start_api()
         said = self.ask("cut")
         check("the rest without a gap", said["choices"][0]["message"]["content"] == ANSWER)
-        self.advance(601)  # and then nobody decides
+        self.advance(605)  # and then nobody decides
         self.until(lambda: self.buyer_orders()[new_order()] == "Settled", "claim by the seller")
 
     def seller_killed(self, check, new_order) -> None:

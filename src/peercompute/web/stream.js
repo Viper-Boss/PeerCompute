@@ -137,12 +137,13 @@ async function watch(key) {
   }
   limit.hidden = halt.hidden || !choice.hidden || !said.view.if_ended_now;
   box.replaceChildren();
-  const top = el("div", "row spread", null, box);
+  const top = el("div", "row spread", null, box), cut = said.over && said.view && said.view.finish === "unconfirmed";
   el("h2", "", "这次回答", top);
-  top.append(pill(said.trouble ? "没有完成" : said.over ? "已收完" : said.order ? "正在接收" : "正在付款", said.trouble ? "red" : said.over ? "green" : "amber"));
+  top.append(pill(said.trouble ? "没有完成" : cut ? "提前结束" : said.over ? "已收完" : said.order ? "正在接收" : "正在付款", said.trouble ? "red" : said.over && !cut ? "green" : "amber"));
   if (said.view) { meters(box, said.view); purse(box, said.view); }
   if (said.text) el("pre", "", said.text, box);
   if (fresh) root.scrollIntoView();  // the answer, its cost and the button to stop, not the form above
+  if (cut) note(box, "卖家没有等到你的确认，回答提前结束，可能不完整。只按已写出的部分计费。", "amber");
   if (said.trouble) note(box, said.trouble, "amber");
   if (said.over) { watching = null; await Promise.all([loadStreamList(), loadState()]); return; }
   const again = pause => { streamTimer = setTimeout(() => watch(key).catch(e => { toast(e.message, true); if (e.code === "offline") again(3000); }), pause); };

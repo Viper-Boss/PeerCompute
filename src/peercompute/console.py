@@ -46,6 +46,8 @@ class Console:
             raise Problem("bad_settings", REFUSALS["bad_settings"], 422)
         if code == "chain_unavailable":
             raise Problem("chain_unavailable", "卖家程序暂时连不上测试链。请稍后刷新，查看是否已生效。", 503)
+        if response.status_code >= 500 and code not in REFUSALS:  # no refusal: something may have been done before it broke
+            raise Problem("provider_failed", "卖家程序出错了，这次操作可能已经生效，也可能没有。请刷新后核对，并查看它的终端。", 502)
         raise Problem(code if code in REFUSALS else "refused", REFUSALS.get(code, "卖家程序没有接受这次操作。"), 409)
 
     def state(self) -> dict:

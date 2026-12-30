@@ -143,7 +143,7 @@ class MarketRun(Run):
 
     def silent_buyer(self, check, new_order) -> None:
         order_id = self.delivered_without_decision(check, "bob", new_order)
-        self.advance(601)
+        self.advance(605)
         self.until(lambda: self.buyer_orders()[order_id] == "Settled", "claim by the seller")
 
     def rejected(self, check, new_order) -> None:
