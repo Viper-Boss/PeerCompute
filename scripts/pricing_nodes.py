@@ -156,7 +156,7 @@ class PricingRun(ReservationRun):
         talks = self.json("buyer", "market", "negotiate", self.ref("anchored"), "--revision", 1, "--max-spend", ANCHOR)
         check("agreed", talks["agreed"])
         self.next_hour()
-        self.plain.w3.provider.make_request("evm_increaseTime", [601])
+        self.plain.w3.provider.make_request("evm_increaseTime", [605])
         self.plain.w3.provider.make_request("evm_mine", [])
         done = self.cli("buyer", *self.purchase("anchored", ANCHOR, "--locked", talks["order"]), code=1)
         check("an old agreement is not paid", "expired" in done.stderr)
