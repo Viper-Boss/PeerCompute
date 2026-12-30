@@ -12,7 +12,7 @@ What was paid, allowed, run and kept is counted at the chain, at the sellers and
 program says about its own order. "apart" are programs that cannot take turns, because their folders for that are different.
 
 Prints a table, or with --json a report, without a question, an answer, an address or a key. Exits with 0 only if all is as it
-should be and everything started here is gone again. About a minute and a quarter, and with --all three times that.
+should be and everything started here is gone again. About a minute and a quarter, and with --all about three.
 """
 
 import argparse
@@ -270,7 +270,6 @@ class WalletRun(RetryRun):
         self.starting, self.log_of, self.pages, self.open_ports, self.judges = threading.Lock(), {}, [], [], []
         self.now, self.lines, self.models, self.where, self.halls = {}, {}, {}, {}, {}
         self.nodes |= {name: self.nodes[whose] for name, whose in self.same.items()}
-        self.env["PEERCOMPUTE_WALLETS"] = str(self.desk("the others"))
         operator = self.nodes["operator"]
         chain = self.start("operator", "dev", "chain", "--port", self.chain_port)
         self.wait_for(chain, (operator / "deployment.json").exists, "test chain")
