@@ -1,0 +1,1222 @@
+{
+ "simulated": true,
+ "coin": "模拟 USDC（仅本机测试链，没有价值）",
+ "orders": 96,
+ "agrees": true,
+ "balances": {
+  "buyer": {
+   "before": "100",
+   "after": "37.690659"
+  },
+  "seller": {
+   "before": "0",
+   "after": "61.885769"
+  },
+  "maintenance": {
+   "before": "0",
+   "after": "0.423572"
+  }
+ },
+ "fees": {
+  "total": "0.423572",
+  "from_direct_orders": "0"
+ },
+ "contracts": [
+  {
+   "contract": "direct",
+   "fee_percent": "0",
+   "keeps_failed_payments": true,
+   "orders": 20,
+   "open": "0",
+   "kept": "0",
+   "sent_without_order": "0",
+   "balance": "0",
+   "agrees": true
+  },
+  {
+   "contract": "market",
+   "fee_percent": "1",
+   "keeps_failed_payments": true,
+   "orders": 21,
+   "open": "0",
+   "kept": "0",
+   "sent_without_order": "0",
+   "balance": "0",
+   "agrees": true
+  },
+  {
+   "contract": "node market",
+   "fee_percent": "1",
+   "keeps_failed_payments": true,
+   "orders": 21,
+   "open": "0",
+   "kept": "0",
+   "sent_without_order": "0",
+   "balance": "0",
+   "agrees": true
+  },
+  {
+   "contract": "by use, direct",
+   "fee_percent": "0",
+   "keeps_failed_payments": true,
+   "orders": 8,
+   "open": "0",
+   "kept": "0",
+   "sent_without_order": "0",
+   "balance": "0",
+   "agrees": true
+  },
+  {
+   "contract": "by use, market",
+   "fee_percent": "1",
+   "keeps_failed_payments": true,
+   "orders": 9,
+   "open": "0",
+   "kept": "0",
+   "sent_without_order": "0",
+   "balance": "0",
+   "agrees": true
+  },
+  {
+   "contract": "in steps, direct",
+   "fee_percent": "0",
+   "keeps_failed_payments": true,
+   "orders": 8,
+   "open": "0",
+   "kept": "0",
+   "sent_without_order": "0",
+   "balance": "0",
+   "agrees": true
+  },
+  {
+   "contract": "in steps, market",
+   "fee_percent": "1",
+   "keeps_failed_payments": true,
+   "orders": 9,
+   "open": "0",
+   "kept": "0",
+   "sent_without_order": "0",
+   "balance": "0",
+   "agrees": true
+  }
+ ],
+ "cases": [
+  {
+   "contract": "direct",
+   "end": "settled",
+   "trouble": null,
+   "locked": "1.234567",
+   "earned": "1.234567",
+   "back_to_buyer": "0",
+   "seller_net": "1.234567",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "direct",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "1.234567",
+   "earned": "0.617283",
+   "back_to_buyer": "0.617284",
+   "seller_net": "0.617283",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "direct",
+   "end": "silent buyer",
+   "trouble": null,
+   "locked": "1.234567",
+   "earned": "1.234567",
+   "back_to_buyer": "0",
+   "seller_net": "1.234567",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "direct",
+   "end": "late seller",
+   "trouble": null,
+   "locked": "1.234567",
+   "earned": "0",
+   "back_to_buyer": "1.234567",
+   "seller_net": "0",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "direct",
+   "end": "given back",
+   "trouble": null,
+   "locked": "1.234567",
+   "earned": "0",
+   "back_to_buyer": "1.234567",
+   "seller_net": "0",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "direct",
+   "end": "settled",
+   "trouble": "seller",
+   "locked": "1.234567",
+   "earned": "1.234567",
+   "back_to_buyer": "0",
+   "seller_net": "1.234567",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": [
+    "seller"
+   ]
+  },
+  {
+   "contract": "direct",
+   "end": "late seller",
+   "trouble": "buyer",
+   "locked": "1.234567",
+   "earned": "0",
+   "back_to_buyer": "1.234567",
+   "seller_net": "0",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": [
+    "buyer"
+   ]
+  },
+  {
+   "contract": "direct",
+   "end": "disputed",
+   "trouble": "pause",
+   "locked": "1.234567",
+   "earned": "0.617283",
+   "back_to_buyer": "0.617284",
+   "seller_net": "0.617283",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": [
+    "buyer",
+    "seller"
+   ]
+  },
+  {
+   "contract": "direct",
+   "end": "settled",
+   "trouble": null,
+   "locked": "0.000001",
+   "earned": "0.000001",
+   "back_to_buyer": "0",
+   "seller_net": "0.000001",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "direct",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "0.000001",
+   "earned": "0",
+   "back_to_buyer": "0.000001",
+   "seller_net": "0",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "direct",
+   "end": "settled",
+   "trouble": null,
+   "locked": "0.000099",
+   "earned": "0.000099",
+   "back_to_buyer": "0",
+   "seller_net": "0.000099",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "direct",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "0.000099",
+   "earned": "0.000049",
+   "back_to_buyer": "0.00005",
+   "seller_net": "0.000049",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "direct",
+   "end": "settled",
+   "trouble": null,
+   "locked": "0.0001",
+   "earned": "0.0001",
+   "back_to_buyer": "0",
+   "seller_net": "0.0001",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "direct",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "0.0001",
+   "earned": "0.00005",
+   "back_to_buyer": "0.00005",
+   "seller_net": "0.00005",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "direct",
+   "end": "settled",
+   "trouble": null,
+   "locked": "0.000101",
+   "earned": "0.000101",
+   "back_to_buyer": "0",
+   "seller_net": "0.000101",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "direct",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "0.000101",
+   "earned": "0.00005",
+   "back_to_buyer": "0.000051",
+   "seller_net": "0.00005",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "direct",
+   "end": "settled",
+   "trouble": null,
+   "locked": "0.000199",
+   "earned": "0.000199",
+   "back_to_buyer": "0",
+   "seller_net": "0.000199",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "direct",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "0.000199",
+   "earned": "0.000099",
+   "back_to_buyer": "0.0001",
+   "seller_net": "0.000099",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "direct",
+   "end": "settled",
+   "trouble": null,
+   "locked": "10",
+   "earned": "10",
+   "back_to_buyer": "0",
+   "seller_net": "10",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "direct",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "10",
+   "earned": "5",
+   "back_to_buyer": "5",
+   "seller_net": "5",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "market",
+   "end": "settled",
+   "trouble": null,
+   "locked": "1.234567",
+   "earned": "1.234567",
+   "back_to_buyer": "0",
+   "seller_net": "1.222222",
+   "maintenance_fee": "0.012345",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "market",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "1.234567",
+   "earned": "0.617283",
+   "back_to_buyer": "0.617284",
+   "seller_net": "0.611111",
+   "maintenance_fee": "0.006172",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "market",
+   "end": "silent buyer",
+   "trouble": null,
+   "locked": "1.234567",
+   "earned": "1.234567",
+   "back_to_buyer": "0",
+   "seller_net": "1.222222",
+   "maintenance_fee": "0.012345",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "market",
+   "end": "late seller",
+   "trouble": null,
+   "locked": "1.234567",
+   "earned": "0",
+   "back_to_buyer": "1.234567",
+   "seller_net": "0",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "market",
+   "end": "given back",
+   "trouble": null,
+   "locked": "1.234567",
+   "earned": "0",
+   "back_to_buyer": "1.234567",
+   "seller_net": "0",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "market",
+   "end": "settled",
+   "trouble": "seller",
+   "locked": "1.234567",
+   "earned": "1.234567",
+   "back_to_buyer": "0",
+   "seller_net": "1.222222",
+   "maintenance_fee": "0.012345",
+   "kept_and_collected_later": [
+    "seller"
+   ]
+  },
+  {
+   "contract": "market",
+   "end": "late seller",
+   "trouble": "buyer",
+   "locked": "1.234567",
+   "earned": "0",
+   "back_to_buyer": "1.234567",
+   "seller_net": "0",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": [
+    "buyer"
+   ]
+  },
+  {
+   "contract": "market",
+   "end": "disputed",
+   "trouble": "pause",
+   "locked": "1.234567",
+   "earned": "0.617283",
+   "back_to_buyer": "0.617284",
+   "seller_net": "0.611111",
+   "maintenance_fee": "0.006172",
+   "kept_and_collected_later": [
+    "buyer",
+    "maintenance",
+    "seller"
+   ]
+  },
+  {
+   "contract": "market",
+   "end": "settled",
+   "trouble": "maintenance",
+   "locked": "1.234567",
+   "earned": "1.234567",
+   "back_to_buyer": "0",
+   "seller_net": "1.222222",
+   "maintenance_fee": "0.012345",
+   "kept_and_collected_later": [
+    "maintenance"
+   ]
+  },
+  {
+   "contract": "market",
+   "end": "settled",
+   "trouble": null,
+   "locked": "0.000001",
+   "earned": "0.000001",
+   "back_to_buyer": "0",
+   "seller_net": "0.000001",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "market",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "0.000001",
+   "earned": "0",
+   "back_to_buyer": "0.000001",
+   "seller_net": "0",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "market",
+   "end": "settled",
+   "trouble": null,
+   "locked": "0.000099",
+   "earned": "0.000099",
+   "back_to_buyer": "0",
+   "seller_net": "0.000099",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "market",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "0.000099",
+   "earned": "0.000049",
+   "back_to_buyer": "0.00005",
+   "seller_net": "0.000049",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "market",
+   "end": "settled",
+   "trouble": null,
+   "locked": "0.0001",
+   "earned": "0.0001",
+   "back_to_buyer": "0",
+   "seller_net": "0.000099",
+   "maintenance_fee": "0.000001",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "market",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "0.0001",
+   "earned": "0.00005",
+   "back_to_buyer": "0.00005",
+   "seller_net": "0.00005",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "market",
+   "end": "settled",
+   "trouble": null,
+   "locked": "0.000101",
+   "earned": "0.000101",
+   "back_to_buyer": "0",
+   "seller_net": "0.0001",
+   "maintenance_fee": "0.000001",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "market",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "0.000101",
+   "earned": "0.00005",
+   "back_to_buyer": "0.000051",
+   "seller_net": "0.00005",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "market",
+   "end": "settled",
+   "trouble": null,
+   "locked": "0.000199",
+   "earned": "0.000199",
+   "back_to_buyer": "0",
+   "seller_net": "0.000198",
+   "maintenance_fee": "0.000001",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "market",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "0.000199",
+   "earned": "0.000099",
+   "back_to_buyer": "0.0001",
+   "seller_net": "0.000099",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "market",
+   "end": "settled",
+   "trouble": null,
+   "locked": "10",
+   "earned": "10",
+   "back_to_buyer": "0",
+   "seller_net": "9.9",
+   "maintenance_fee": "0.1",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "market",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "10",
+   "earned": "5",
+   "back_to_buyer": "5",
+   "seller_net": "4.95",
+   "maintenance_fee": "0.05",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "node market",
+   "end": "settled",
+   "trouble": null,
+   "locked": "1.234567",
+   "earned": "1.234567",
+   "back_to_buyer": "0",
+   "seller_net": "1.222222",
+   "maintenance_fee": "0.012345",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "node market",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "1.234567",
+   "earned": "0.617283",
+   "back_to_buyer": "0.617284",
+   "seller_net": "0.611111",
+   "maintenance_fee": "0.006172",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "node market",
+   "end": "silent buyer",
+   "trouble": null,
+   "locked": "1.234567",
+   "earned": "1.234567",
+   "back_to_buyer": "0",
+   "seller_net": "1.222222",
+   "maintenance_fee": "0.012345",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "node market",
+   "end": "late seller",
+   "trouble": null,
+   "locked": "1.234567",
+   "earned": "0",
+   "back_to_buyer": "1.234567",
+   "seller_net": "0",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "node market",
+   "end": "given back",
+   "trouble": null,
+   "locked": "1.234567",
+   "earned": "0",
+   "back_to_buyer": "1.234567",
+   "seller_net": "0",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "node market",
+   "end": "settled",
+   "trouble": "seller",
+   "locked": "1.234567",
+   "earned": "1.234567",
+   "back_to_buyer": "0",
+   "seller_net": "1.222222",
+   "maintenance_fee": "0.012345",
+   "kept_and_collected_later": [
+    "seller"
+   ]
+  },
+  {
+   "contract": "node market",
+   "end": "late seller",
+   "trouble": "buyer",
+   "locked": "1.234567",
+   "earned": "0",
+   "back_to_buyer": "1.234567",
+   "seller_net": "0",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": [
+    "buyer"
+   ]
+  },
+  {
+   "contract": "node market",
+   "end": "disputed",
+   "trouble": "pause",
+   "locked": "1.234567",
+   "earned": "0.617283",
+   "back_to_buyer": "0.617284",
+   "seller_net": "0.611111",
+   "maintenance_fee": "0.006172",
+   "kept_and_collected_later": [
+    "buyer",
+    "maintenance",
+    "seller"
+   ]
+  },
+  {
+   "contract": "node market",
+   "end": "settled",
+   "trouble": "maintenance",
+   "locked": "1.234567",
+   "earned": "1.234567",
+   "back_to_buyer": "0",
+   "seller_net": "1.222222",
+   "maintenance_fee": "0.012345",
+   "kept_and_collected_later": [
+    "maintenance"
+   ]
+  },
+  {
+   "contract": "node market",
+   "end": "settled",
+   "trouble": null,
+   "locked": "0.000001",
+   "earned": "0.000001",
+   "back_to_buyer": "0",
+   "seller_net": "0.000001",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "node market",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "0.000001",
+   "earned": "0",
+   "back_to_buyer": "0.000001",
+   "seller_net": "0",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "node market",
+   "end": "settled",
+   "trouble": null,
+   "locked": "0.000099",
+   "earned": "0.000099",
+   "back_to_buyer": "0",
+   "seller_net": "0.000099",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "node market",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "0.000099",
+   "earned": "0.000049",
+   "back_to_buyer": "0.00005",
+   "seller_net": "0.000049",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "node market",
+   "end": "settled",
+   "trouble": null,
+   "locked": "0.0001",
+   "earned": "0.0001",
+   "back_to_buyer": "0",
+   "seller_net": "0.000099",
+   "maintenance_fee": "0.000001",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "node market",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "0.0001",
+   "earned": "0.00005",
+   "back_to_buyer": "0.00005",
+   "seller_net": "0.00005",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "node market",
+   "end": "settled",
+   "trouble": null,
+   "locked": "0.000101",
+   "earned": "0.000101",
+   "back_to_buyer": "0",
+   "seller_net": "0.0001",
+   "maintenance_fee": "0.000001",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "node market",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "0.000101",
+   "earned": "0.00005",
+   "back_to_buyer": "0.000051",
+   "seller_net": "0.00005",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "node market",
+   "end": "settled",
+   "trouble": null,
+   "locked": "0.000199",
+   "earned": "0.000199",
+   "back_to_buyer": "0",
+   "seller_net": "0.000198",
+   "maintenance_fee": "0.000001",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "node market",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "0.000199",
+   "earned": "0.000099",
+   "back_to_buyer": "0.0001",
+   "seller_net": "0.000099",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "node market",
+   "end": "settled",
+   "trouble": null,
+   "locked": "10",
+   "earned": "10",
+   "back_to_buyer": "0",
+   "seller_net": "9.9",
+   "maintenance_fee": "0.1",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "node market",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "10",
+   "earned": "5",
+   "back_to_buyer": "5",
+   "seller_net": "4.95",
+   "maintenance_fee": "0.05",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "by use, direct",
+   "end": "settled",
+   "trouble": null,
+   "locked": "0.001237",
+   "earned": "0.001087",
+   "back_to_buyer": "0.00015",
+   "seller_net": "0.001087",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "by use, direct",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "0.001237",
+   "earned": "0.000962",
+   "back_to_buyer": "0.000275",
+   "seller_net": "0.000962",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "by use, direct",
+   "end": "silent buyer",
+   "trouble": null,
+   "locked": "0.001237",
+   "earned": "0.001087",
+   "back_to_buyer": "0.00015",
+   "seller_net": "0.001087",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "by use, direct",
+   "end": "late seller",
+   "trouble": null,
+   "locked": "0.001237",
+   "earned": "0",
+   "back_to_buyer": "0.001237",
+   "seller_net": "0",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "by use, direct",
+   "end": "given back",
+   "trouble": null,
+   "locked": "0.001237",
+   "earned": "0",
+   "back_to_buyer": "0.001237",
+   "seller_net": "0",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "by use, direct",
+   "end": "settled",
+   "trouble": "seller",
+   "locked": "0.001237",
+   "earned": "0.001087",
+   "back_to_buyer": "0.00015",
+   "seller_net": "0.001087",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": [
+    "seller"
+   ]
+  },
+  {
+   "contract": "by use, direct",
+   "end": "late seller",
+   "trouble": "buyer",
+   "locked": "0.001237",
+   "earned": "0",
+   "back_to_buyer": "0.001237",
+   "seller_net": "0",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": [
+    "buyer"
+   ]
+  },
+  {
+   "contract": "by use, direct",
+   "end": "disputed",
+   "trouble": "pause",
+   "locked": "0.001237",
+   "earned": "0.000962",
+   "back_to_buyer": "0.000275",
+   "seller_net": "0.000962",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": [
+    "buyer",
+    "seller"
+   ]
+  },
+  {
+   "contract": "by use, market",
+   "end": "settled",
+   "trouble": null,
+   "locked": "0.001237",
+   "earned": "0.001087",
+   "back_to_buyer": "0.00015",
+   "seller_net": "0.001077",
+   "maintenance_fee": "0.00001",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "by use, market",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "0.001237",
+   "earned": "0.000962",
+   "back_to_buyer": "0.000275",
+   "seller_net": "0.000953",
+   "maintenance_fee": "0.000009",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "by use, market",
+   "end": "silent buyer",
+   "trouble": null,
+   "locked": "0.001237",
+   "earned": "0.001087",
+   "back_to_buyer": "0.00015",
+   "seller_net": "0.001077",
+   "maintenance_fee": "0.00001",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "by use, market",
+   "end": "late seller",
+   "trouble": null,
+   "locked": "0.001237",
+   "earned": "0",
+   "back_to_buyer": "0.001237",
+   "seller_net": "0",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "by use, market",
+   "end": "given back",
+   "trouble": null,
+   "locked": "0.001237",
+   "earned": "0",
+   "back_to_buyer": "0.001237",
+   "seller_net": "0",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "by use, market",
+   "end": "settled",
+   "trouble": "seller",
+   "locked": "0.001237",
+   "earned": "0.001087",
+   "back_to_buyer": "0.00015",
+   "seller_net": "0.001077",
+   "maintenance_fee": "0.00001",
+   "kept_and_collected_later": [
+    "seller"
+   ]
+  },
+  {
+   "contract": "by use, market",
+   "end": "late seller",
+   "trouble": "buyer",
+   "locked": "0.001237",
+   "earned": "0",
+   "back_to_buyer": "0.001237",
+   "seller_net": "0",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": [
+    "buyer"
+   ]
+  },
+  {
+   "contract": "by use, market",
+   "end": "disputed",
+   "trouble": "pause",
+   "locked": "0.001237",
+   "earned": "0.000962",
+   "back_to_buyer": "0.000275",
+   "seller_net": "0.000953",
+   "maintenance_fee": "0.000009",
+   "kept_and_collected_later": [
+    "buyer",
+    "maintenance",
+    "seller"
+   ]
+  },
+  {
+   "contract": "by use, market",
+   "end": "settled",
+   "trouble": "maintenance",
+   "locked": "0.001237",
+   "earned": "0.001087",
+   "back_to_buyer": "0.00015",
+   "seller_net": "0.001077",
+   "maintenance_fee": "0.00001",
+   "kept_and_collected_later": [
+    "maintenance"
+   ]
+  },
+  {
+   "contract": "in steps, direct",
+   "end": "settled",
+   "trouble": null,
+   "locked": "0.001237",
+   "earned": "0.001087",
+   "back_to_buyer": "0.00015",
+   "seller_net": "0.001087",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "in steps, direct",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "0.001237",
+   "earned": "0.001024",
+   "back_to_buyer": "0.000213",
+   "seller_net": "0.001024",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "in steps, direct",
+   "end": "silent buyer",
+   "trouble": null,
+   "locked": "0.001237",
+   "earned": "0.001087",
+   "back_to_buyer": "0.00015",
+   "seller_net": "0.001087",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "in steps, direct",
+   "end": "late seller",
+   "trouble": null,
+   "locked": "0.001237",
+   "earned": "0",
+   "back_to_buyer": "0.001237",
+   "seller_net": "0",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "in steps, direct",
+   "end": "given back",
+   "trouble": null,
+   "locked": "0.001237",
+   "earned": "0",
+   "back_to_buyer": "0.001237",
+   "seller_net": "0",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "in steps, direct",
+   "end": "settled",
+   "trouble": "seller",
+   "locked": "0.001237",
+   "earned": "0.001087",
+   "back_to_buyer": "0.00015",
+   "seller_net": "0.001087",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": [
+    "seller"
+   ]
+  },
+  {
+   "contract": "in steps, direct",
+   "end": "late seller",
+   "trouble": "buyer",
+   "locked": "0.001237",
+   "earned": "0",
+   "back_to_buyer": "0.001237",
+   "seller_net": "0",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": [
+    "buyer"
+   ]
+  },
+  {
+   "contract": "in steps, direct",
+   "end": "disputed",
+   "trouble": "pause",
+   "locked": "0.001237",
+   "earned": "0.001024",
+   "back_to_buyer": "0.000213",
+   "seller_net": "0.001024",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": [
+    "buyer",
+    "seller"
+   ]
+  },
+  {
+   "contract": "in steps, market",
+   "end": "settled",
+   "trouble": null,
+   "locked": "0.001237",
+   "earned": "0.001087",
+   "back_to_buyer": "0.00015",
+   "seller_net": "0.001077",
+   "maintenance_fee": "0.00001",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "in steps, market",
+   "end": "disputed",
+   "trouble": null,
+   "locked": "0.001237",
+   "earned": "0.001024",
+   "back_to_buyer": "0.000213",
+   "seller_net": "0.001014",
+   "maintenance_fee": "0.00001",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "in steps, market",
+   "end": "silent buyer",
+   "trouble": null,
+   "locked": "0.001237",
+   "earned": "0.001087",
+   "back_to_buyer": "0.00015",
+   "seller_net": "0.001077",
+   "maintenance_fee": "0.00001",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "in steps, market",
+   "end": "late seller",
+   "trouble": null,
+   "locked": "0.001237",
+   "earned": "0",
+   "back_to_buyer": "0.001237",
+   "seller_net": "0",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "in steps, market",
+   "end": "given back",
+   "trouble": null,
+   "locked": "0.001237",
+   "earned": "0",
+   "back_to_buyer": "0.001237",
+   "seller_net": "0",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": []
+  },
+  {
+   "contract": "in steps, market",
+   "end": "settled",
+   "trouble": "seller",
+   "locked": "0.001237",
+   "earned": "0.001087",
+   "back_to_buyer": "0.00015",
+   "seller_net": "0.001077",
+   "maintenance_fee": "0.00001",
+   "kept_and_collected_later": [
+    "seller"
+   ]
+  },
+  {
+   "contract": "in steps, market",
+   "end": "late seller",
+   "trouble": "buyer",
+   "locked": "0.001237",
+   "earned": "0",
+   "back_to_buyer": "0.001237",
+   "seller_net": "0",
+   "maintenance_fee": "0",
+   "kept_and_collected_later": [
+    "buyer"
+   ]
+  },
+  {
+   "contract": "in steps, market",
+   "end": "disputed",
+   "trouble": "pause",
+   "locked": "0.001237",
+   "earned": "0.001024",
+   "back_to_buyer": "0.000213",
+   "seller_net": "0.001014",
+   "maintenance_fee": "0.00001",
+   "kept_and_collected_later": [
+    "buyer",
+    "maintenance",
+    "seller"
+   ]
+  },
+  {
+   "contract": "in steps, market",
+   "end": "settled",
+   "trouble": "maintenance",
+   "locked": "0.001237",
+   "earned": "0.001087",
+   "back_to_buyer": "0.00015",
+   "seller_net": "0.001077",
+   "maintenance_fee": "0.00001",
+   "kept_and_collected_later": [
+    "maintenance"
+   ]
+  }
+ ]
+}

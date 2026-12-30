@@ -265,6 +265,10 @@ class SimulatedWallet:
             return {"kind": "note", "note": said.note, "digest": said.digest, "account_address": said.sender, "order": said.order_id,
                     "escrow": said.escrow, "most_gas": str(2 * said.most_gas)}
         contract = self._contract(said.escrow)
+        if said.action == "withdraw":
+            if not (due := contract.owed(said.sender)):
+                raise WalletError("nothing is kept for this account")
+            return {"kind": "withdraw", **self._common(contract, None, 2 * said.most_gas), "back": str(due)}
         back, seller, fee = split(contract, said)
         return {"kind": said.action, **self._common(contract, said.order_id, 2 * said.most_gas), "seller": contract.order(said.order_id).seller,
                 "counted": said.counted, "back": str(back), "seller_net": str(seller), "fee": str(fee)}

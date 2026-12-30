@@ -300,7 +300,7 @@ def test_books_of_several_orders(fair):
     fair.chain._send(fair.chain.token.functions.transfer(fair.deployment.market, 7))  # a stray gift
     books = trading.ledger(fair.chain)
     assert books["books_agree"] and books["whole_market"] == {
-        "orders": {"Settled": 1, "Rejected": 1, "Funded": 1}, "locked": PRICE, "held_by_contract": PRICE + 7,
+        "orders": {"Settled": 1, "Rejected": 1, "Funded": 1}, "locked": PRICE, "kept_after_failed_payments": 0, "held_by_contract": PRICE + 7,
         "maintenance_fees_booked": FEE + 1_250, "balance_of_maintenance_address": FEE + 1_250}
     assert len(trading.ledger(fair.chain, party=fair.bob.address)["orders"]) == 1
     assert trading.ledger(fair.chain, waiting.order_id)["orders"][0]["locked"] == PRICE
