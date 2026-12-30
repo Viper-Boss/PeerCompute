@@ -42,7 +42,13 @@ for (const name of ["实扣", "授权余额"]) assert.equal(fact(unknown, name),
 assert.doesNotMatch(unknown.textContent, /没有付款|失败|[Nn]othing was paid|failed/);
 assert.match(unknown.textContent, /付款未知.*Payment unknown/);
 assert.match(fact(unknown, "下一步"), /查询原单，不要重新下单.*Do not order again/);
-assert.match(card({state: "unknown", about: "authorisation", charged: null, next: "look"}).textContent, /授权交易已经发出.*authorisation was sent/);
+const allowing = card({state: "unknown", about: "authorisation", allowance: null, charged: "0", next: "look"});  // the payment itself was certainly not sent
+assert.match(allowing.textContent, /这一单还没有付款。授权交易已经发出，没有收到回应.*not paid yet.*authorisation was sent/);
+assert.match(fact(allowing, "实扣"), /^0 模拟 USDC/);
+assert.equal(fact(allowing, "授权余额"), "未知|unknown");
+const mute = card({state: "unknown", about: null, order: null, asked: null, allowance: null, charged: null, next: "look", code: "bad_record"});  // the chain does not answer, or the record is damaged
+assert.match(mute.textContent, /记录已损坏.*没有收到回应/);
+assert.doesNotMatch(mute.textContent, /没有付款|not paid/);
 for (const [state, chinese, english] of [["not_authorised", "未授权", "Not authorised"], ["authorised_unpaid", "已授权未付款", "Authorised, not paid"], ["refused", "已拒绝", "Refused"]]) {
   const root = card({state, charged: "0", final: true, next: "order_again"});
   assert.ok(root.textContent.includes(chinese) && root.textContent.includes(english) && /没有.*付款/.test(root.textContent) && /othing was .*paid/.test(root.textContent), state);
