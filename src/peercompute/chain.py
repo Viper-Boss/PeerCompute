@@ -14,7 +14,14 @@ from urllib.parse import urlsplit
 
 from eth_utils import keccak
 from web3 import HTTPProvider, Web3
-from web3.exceptions import BadFunctionCallOutput, ContractLogicError, TransactionNotFound, Web3Exception, Web3RPCError
+from web3.exceptions import (
+    BadFunctionCallOutput,
+    ContractLogicError,
+    TimeExhausted,
+    TransactionNotFound,
+    Web3Exception,
+    Web3RPCError,
+)
 
 from . import usdc
 from .protocol import CHAIN_ID, FEE_BPS, PRICED_UNITS, STATES, UNIT, Offer, Quote, SignedProgress
@@ -383,11 +390,15 @@ class Chain:
         try:
             with suppress(TransactionNotFound):
                 return eth.get_transaction_receipt(sent)
-            if isinstance(error, Web3RPCError):
-                try:
-                    eth.get_transaction(sent)
-                except TransactionNotFound:
+            try:
+                eth.get_transaction(sent)
+            except TransactionNotFound:
+                if isinstance(error, Web3RPCError):
                     raise ChainError(explain(error)) from error  # the node knows nothing of it
+            else:  # it only has no block yet, which may be a matter of moments
+                if not isinstance(error, TimeExhausted):  # else that was waited for
+                    with suppress(TimeExhausted):
+                        return eth.wait_for_transaction_receipt(sent, timeout=5)
         except UNREACHABLE:
             pass
         raise Unsure(f"no answer about a transaction that was sent ({explain(error)})") from error
