@@ -4,12 +4,16 @@
 //   node interop/buyer.mjs buy < options.json     one order. The same `record` again goes on with the same order
 //   node interop/buyer.mjs act < options.json     {rpc, key, deployment, record, action, counted?}, see `act` below
 //
+// An optional `lossLimit` in the options of `buy` ends an order that could cost the buyer more in a dispute, before anything is
+// allowed or paid. It is neither sent to anybody nor written into the record. It counts for what is not paid yet, and it says
+// nothing about the quality of an answer.
+//
 // Node 22, no packages.
 
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { Chain, FORMAT, agreed, ask, bytes, call, charge, checkOffer, checkReceipt, digestOf, fromBoard, hex, keccak, need, now, number, run, same,
-  saltedDigest, sign, units, utf8, wait } from "./client.mjs";
+import { Chain, FORMAT, agreed, announced, arrived, ask, buyerLimit, bytes, call, charge, checkOffer, checkReceipt, digestOf, fromBoard, giveBack, hex,
+  keccak, need, now, number, parse, requireBuyer, run, same, saltedDigest, sign, units, utf8, wait, write } from "./client.mjs";
 
 const QUOTES = { staged: "StagedQuote", metered: "MeteredQuote", fixed: "Quote" };
 const AGAIN = ["running", "busy", "chain_unavailable", "rate_limited"]; // the seller may say yes a moment later
@@ -31,7 +35,7 @@ export async function connect(o) {
 // -- the record --------------------------------------------------------------------------------------
 // It holds the question and the answer, and it is what makes a repeated request the same order. Written before any money moves.
 export const save = (file, record) => {
-  writeFileSync(file + ".new", JSON.stringify(record), { mode: 0o600 });
+  writeFileSync(file + ".new", write(record), { mode: 0o600 });
   for (let i = 0; ; i++) {
     try {
       return renameSync(file + ".new", file);
@@ -71,7 +75,7 @@ class Order {
   }
   /** Also reads the evidence that `trade` of client.mjs saves, so that such an order can still be finished here. */
   static read(chain, places, file) {
-    const record = JSON.parse(readFileSync(file, "utf8"));
+    const record = parse(readFileSync(file, "utf8"));
     record.rule ??= Object.keys(QUOTES).find((rule) => record.offer.protocol === (rule === "fixed" ? FORMAT.protocol : FORMAT[rule + "_protocol"]));
     const known = Object.entries(FORMAT.contracts[record.rule].address).find(([, name]) => places[name] && same(places[name], record.contract));
     if (!known) throw new Error("this record belongs to another market or test chain");
@@ -91,10 +95,14 @@ class Order {
 
   // -- paying ----------------------------------------------------------------------------------------
   /** False only if it is certain that nothing was and nothing can be paid for this quote any more. The contract takes no
-   *  order twice, so paying the same quote once more is safe even if the answer to the first payment was lost. */
-  async pay(unchanged) {
-    const { chain, places, record } = this;
+   *  order twice, so paying the same quote once more is safe even if the answer to the first payment was lost. With a loss limit
+   *  in the options `o` it is not paid once more, only looked for: a buyer who limits an order need not ask what a repetition does. */
+  async pay(unchanged, o) {
+    const { chain, places, record } = this, limited = Object.hasOwn(o, "lossLimit");
+    const look = () => arrived(chain, record.contract, record.id, record.rule, this.quote.expiresAt);
+    if (limited && record.paying && !record.started && !record.receipt) return look(); // also if the chain does not answer at all
     for (let i = 0; (await this.standing()).state === "None"; i++) {
+      if (limited && record.paying) return look();
       const count = (when) => chain.rpc("eth_getTransactionCount", chain.me, when);
       if (await count("pending") !== await count("latest")) {
         if (i > 20) throw new Error("a payment of this account is still under way; ask again later with the same record");
@@ -105,14 +113,36 @@ class Order {
         if ((await this.standing()).state === "None") return false; // looked up after the last moment to pay, or one just paid would be missed
         continue;
       }
+      await this.within(o);
       const cap = BigInt(record.cap), [left] = await chain.read(places.token, "allowance(address,address)", ["address", "address"], [chain.me, record.contract]);
       if (number(left) < cap) await chain.send(places.token, call("approve(address,uint256)", ["address", "uint256"], [record.contract, cap]));
       await unchanged();
+      await this.within(o); // and last, directly before the payment
       this.keep({ paying: true });
       const fields = FORMAT.messages[QUOTES[record.rule]];
-      await chain.send(record.contract, call(FORMAT.contracts[record.rule].fund, fields.map(([, t]) => t), fields.map(([n]) => this.quote[n]), record.offer.signature));
+      try {
+        await chain.send(record.contract, call(FORMAT.contracts[record.rule].fund, fields.map(([, t]) => t), fields.map(([n]) => this.quote[n]), record.offer.signature));
+      } catch (error) {
+        if (!limited) throw error;
+        if (error.unpaid) {
+          this.keep({ paying: false });
+          throw error;
+        }
+      }
+      if (limited) return look();
     }
     return true;
+  }
+  /** Looks at the buyer's own limit. If it refuses, no record is left, and the slot goes back: nothing was sent for a payment. */
+  async within(o) {
+    const { url, rule, offer, contract } = this.record;
+    try {
+      requireBuyer(buyerLimit(o), rule, this.quote);
+    } catch (error) {
+      rmSync(this.file, { force: true }); // first, or a later run could pay for a slot that is gone
+      await giveBack(url, rule, offer, contract, (name, value) => this.signed(name, value));
+      throw error;
+    }
   }
 
   // -- the answer ------------------------------------------------------------------------------------
@@ -158,17 +188,17 @@ class Order {
     try {
       alive();
       const said = await fetch(`${url}/v0/${rule}/read`, { method: "POST", headers: { "content-type": "application/json" }, signal: halt.signal,
-        body: JSON.stringify({ request: read, signature: this.signed("StreamRead", read) }) });
+        body: write({ request: read, signature: this.signed("StreamRead", read) }) });
       if (!said.ok) {
-        const answer = await said.json();
+        const answer = parse(await said.text());
         throw Object.assign(new Error(`the seller refused: ${String(answer.error).slice(0, 60)}`), { code: answer.error });
       }
       for await (const piece of said.body.pipeThrough(new TextDecoderStream())) {
         alive();
-        if ((size += piece.length) > 12 * most + 100_000) throw new Error("the seller sends more than was agreed");
+        if ((size += piece.length) > 12 * Number(most) + 100_000) throw new Error("the seller sends more than was agreed");
         const lines = (rest + piece).split("\n");
         rest = lines.pop();
-        for (const line of lines.map((l) => JSON.parse(l))) {
+        for (const line of lines.map((l) => parse(l))) {
           if ("text" in line) {
             if (typeof line.text !== "string" || !line.text.isWellFormed() || line.at !== units(record.output)) throw new Error("the answer has a gap or an overlap");
             if (line.at + units(line.text) > most) throw new Error("the seller sends more than was agreed");
@@ -287,6 +317,7 @@ export function choose(info, rules) {
 /**
  * options: rpc, key, deployment, record (file), way "direct" | "market", url and seller or listing (a name on the board), prompt,
  * rules (those the buyer agrees to, in this order; ["staged"] if nothing is said), maxOutput, maxSpend, maxTokens (fixed price only),
+ * lossLimit ({"most": "8000", "silent": true}: the most that a dispute may cost, in base units; silent false: this buyer always objects in time),
  * stopAfter (characters), seconds (to wait for the answer), end "confirm" | "dispute" | "reject" | "none"
  */
 async function buy(o) {
@@ -297,7 +328,7 @@ async function buy(o) {
     let order, again = existsSync(o.record);
     if (again) {
       order = Order.read(chain, places, o.record);
-      if (JSON.stringify(order.record.wish) !== JSON.stringify(wish)) throw new Error("this record belongs to another request; it was left unchanged");
+      if (write(order.record.wish) !== write(wish)) throw new Error("this record belongs to another request; it was left unchanged");
     }
     const place = async () => {
       if (!o.listing) return { url: o.url, seller: o.seller };
@@ -305,12 +336,13 @@ async function buy(o) {
     };
     const unchanged = async () => {
       const { listing, listed } = order.record;
-      if (listing && JSON.stringify(await place()) !== listed) throw new Error("the listing changed before the payment; nothing was paid");
+      if (listing && write(await place()) !== listed) throw new Error("the listing changed before the payment; nothing was paid");
     };
-    if (again && !(await order.pay(unchanged))) again = false; // never paid, and the quote is over: the request gets a new one
+    if (again && !(await order.pay(unchanged, o))) again = false; // never paid, and the quote is over: the request gets a new one
     if (!again) {
-      order = await quote(chain, places, o, wish, await place());
-      if (!(await order.pay(unchanged))) throw new Error("the quote is over; nothing was paid");
+      const limit = buyerLimit(o); // one that cannot be read ends it before the seller is asked
+      order = await quote(chain, places, o, wish, await place(), limit);
+      if (!(await order.pay(unchanged, o))) throw new Error("the quote is over; nothing was paid");
     }
     try {
       await order.fetch({ stopAfter: o.stopAfter ?? null, seconds: o.seconds });
@@ -327,7 +359,7 @@ async function buy(o) {
 }
 
 /** A signed quote that says what this buyer agreed to, written down before anything is paid. */
-async function quote(chain, places, o, wish, placed) {
+async function quote(chain, places, o, wish, placed, limit) {
   const { url, seller, terms } = placed;
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url)) throw new Error("only sellers on this computer");
   const info = await ask(url + "/v0/info"), rule = choose(info, wish.rules), contract = places[FORMAT.contracts[rule].address[o.way]];
@@ -337,13 +369,20 @@ async function quote(chain, places, o, wish, placed) {
   let offer;
   if (rule === "fixed") offer = await ask(`${url}/v0/quotes/${chain.me}`, null);
   else {
+    if (limit) requireBuyer(limit, rule, announced(info, rule, units(o.prompt), o.maxOutput)); // no slot is taken for nothing
     const request = { buyer: chain.me, maxInput: units(o.prompt), maxOutput: o.maxOutput, issuedAt: now(), nonce: salt() };
     offer = await ask(`${url}/v0/${rule}/quotes`, { request, signature: signed("QuoteRequest", request) });
     if (offer.quote.maxInput !== request.maxInput || offer.quote.maxOutput !== request.maxOutput) throw new Error("the offer does not fit: limits");
     if (rule === "staged" && offer.quote.step > info.staged.step) throw new Error("the offer does not fit: a larger step than announced");
   }
   const { id, cap } = checkOffer(offer, { contract, token: places.token, buyer: chain.me, seller, maxSpend: o.maxSpend, kind: rule });
-  if (terms && JSON.stringify(Object.entries(terms).sort()) !== JSON.stringify(Object.entries(offer.terms).sort())) throw new Error("the offer does not fit: listing");
+  if (terms && write(Object.entries(terms).sort()) !== write(Object.entries(offer.terms).sort())) throw new Error("the offer does not fit: listing");
+  try {
+    requireBuyer(limit, rule, offer.quote);
+  } catch (error) {
+    if (rule !== "fixed") await giveBack(url, rule, offer, contract, signed); // its slot came with the quote
+    throw error;
+  }
   if (rule === "fixed" && agreed(info, "reservation")) {
     const request = { orderId: id, release: 0, issuedAt: now() };
     const kept = await ask(url + "/v0/reservations", { request, signature: signed("SlotRequest", request) });
@@ -352,7 +391,7 @@ async function quote(chain, places, o, wish, placed) {
   }
   const promptSalt = salt(), asked = { orderId: id, promptDigest: saltedDigest(promptSalt, o.prompt),
     ...(rule === "fixed" && { maxTokens: o.maxTokens }), temperatureMilli: 0, seed: 0 };
-  const record = { wish, id, rule, contract, url, offer, cap: String(cap), listing: o.listing ?? null, listed: o.listing ? JSON.stringify(placed) : null,
+  const record = { wish, id, rule, contract, url, offer, cap: String(cap), listing: o.listing ?? null, listed: o.listing ? write(placed) : null,
     prompt: o.prompt, promptSalt, request: asked, signed: signed(rule === "fixed" ? "InferenceRequest" : "StreamRequest", asked),
     paying: false, started: false, output: "", confirmed: 0, reconnects: 0 };
   save(o.record, record);

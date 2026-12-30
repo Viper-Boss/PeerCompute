@@ -289,6 +289,17 @@ def test_node_finishes_orders_of_its_earlier_program(shop, tmp_path, metered):
     assert w.act("reject", record=str(evidence))["already"] and books(w)[0] == START - price // 2
 
 
+def test_trade_asks_how_to_end_before_it_pays(shop):
+    """Nothing said means: only show the answer, as `buy` does."""
+    w = shop()
+    options = {k: v for k, v in {**w.options, **w.wish, "metered": True}.items() if k != "record"}
+    code, _, trouble = node("client.mjs", "trade", options | {"end": "refund"})
+    assert code == 1 and "end: " in trouble and paid(w.chain) == 0
+    code, said, trouble = node("client.mjs", "trade", options)
+    assert (code, said.get("state")) == (0, "Delivered"), trouble
+    assert paid(w.chain) == 1
+
+
 # -- a seller for Node, and this program buys --------------------------------------------------------
 @pytest.fixture
 def stall(rpc, tmp_path):

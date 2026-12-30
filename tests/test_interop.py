@@ -16,9 +16,10 @@ from eth_account import Account
 from eth_utils import keccak
 from test_two_nodes import finish, start
 
-from peercompute import compat, protocol
-from peercompute.chain import load_artifact
-from peercompute.market import Listing
+from peercompute import compat, devchain, protocol
+from peercompute.chain import Chain, load_artifact
+from peercompute.local import load_or_create_key
+from peercompute.market import Listing, service_id
 from peercompute.protocol import Binding, MeteredOffer, Offer, Terms, digest, fee_on, require_signer, salted_digest, sign, units
 
 HERE = Path(__file__).resolve().parents[1] / "interop"
@@ -160,3 +161,50 @@ def test_run_with_two_markets(tmp_path):
     if path := os.environ.get("INTEROP_REPORT"):
         Path(path).write_text(json.dumps(report, indent=2), encoding="utf-8")
     assert report["passed"], json.dumps(report, indent=2)
+
+
+READ = """import { pathToFileURL } from "node:url";
+const { Chain, fromBoard } = await import(pathToFileURL(process.argv[4]));
+const [, rpc, listings, contract] = process.argv, found = {};
+for (const name of ["chat", "gone", "bad", "over", "other"]) {
+  found[name] = await fromBoard(new Chain(rpc, Buffer.alloc(32, 1)), { listings, contract, name }).catch((error) => error.message);
+}
+console.log(JSON.stringify(found));"""
+
+
+def test_the_chain_says_whose_listing_it_is_and_whether_it_still_counts(rpc, tmp_path):
+    """The text of a listing is whatever its publisher wrote. A service that was withdrawn, or whose newest text is unusable, is gone."""
+    deployment, chains = devchain.deploy(rpc), []
+    for name in ("honest", "liar"):
+        account = load_or_create_key(tmp_path / name)
+        devchain.faucet(rpc, deployment, account.address, 0)
+        chains.append(Chain(rpc, deployment, account).market())
+    honest, liar = chains
+    until = honest.block_time() + 3600
+
+    def put(chain, name, said, revision=1, end=until):
+        chain.publish(service_id(name), revision, end, json.dumps(said).encode())
+
+    def text(name, **more):
+        return {"version": 1, "name": name, "url": "http://127.0.0.1:1", "market": deployment.market, "price": 5, **more}
+
+    put(honest, "chat", text("chat"))
+    put(honest, "gone", text("gone"))
+    honest.withdraw(service_id("gone"), 2)
+    put(honest, "bad", text("bad"))
+    put(honest, "bad", None, 2)
+    put(liar, "over", text("over", until=2**40), end=honest.block_time() + 30)
+    put(liar, "other", text("other", seller=honest.account.address, revision=7, until=2**40))
+    for wrong in (None, 5, [], {"name": {"toString": 1}}):
+        put(liar, "chat", wrong, liar.revision(service_id("chat")) + 1)
+    for number, market in enumerate(({"toString": 1}, None, [deployment.market], 5)):
+        put(liar, f"odd-{number}", text(f"odd-{number}", market=market))
+    honest.w3.provider.make_request("evm_mine", [])
+    done = subprocess.run(["node", "--input-type=module", "-e", READ, rpc, deployment.listings, deployment.market, str(HERE / "client.mjs")],
+                          capture_output=True, encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stderr
+    found = json.loads(done.stdout)
+    assert (found["chat"]["seller"], found["chat"]["revision"], found["chat"]["until"]) == (honest.account.address.lower(), 1, until)
+    assert found["gone"] == found["bad"] == "no such listing in this market"
+    assert (found["other"]["seller"], found["other"]["revision"], found["other"]["until"]) == (liar.account.address.lower(), 1, until)
+    assert found["over"]["until"] < until, "the end is the one of the chain"

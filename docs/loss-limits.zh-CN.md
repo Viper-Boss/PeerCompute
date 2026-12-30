@@ -139,7 +139,7 @@ flowchart TD
     P --> R[推理、交付、结算<br/>不再检查限额]
 ```
 
-检查在程序内部，不在页面里。页面、命令、本机统一 API 和直接调用程序，走的都是同一处检查。检查用的是卖家签过名的最终报价，不是页面显示的数字。
+这是 Python 程序的流程。[Node 示例](#7-node-示例)各查各的。检查在程序内部，不在页面里。页面、命令、本机统一 API 和直接调用程序，走的都是同一处检查。检查用的是卖家签过名的最终报价，不是页面显示的数字。
 
 ## 6. 被拒绝了怎么办
 
@@ -167,7 +167,136 @@ flowchart TD
 
 这个例子里缩短问题没有用，所以不会列出。
 
-## 7. 演练结果
+## 7. Node 示例
+
+`interop/` 里的三个 Node 程序也能限制每单损失。它们不使用 Python 代码，按第 2 节的规则另算一遍。
+
+**限额只约束这一次拿到它的那个程序。**
+
+- 它是本机的规则，不是合约的规则。谁有私钥，都可以用别的程序付款。
+- 它不会发给卖家、买家或公告板，也不写进订单记录。
+- Node 程序不读 Python 程序的目录：不读 `loss-limit.json`，也不读 `provider.toml`。两种都用的买家，要给两边各设一次。
+- 每次运行都要写。这次没写，就是没有限额。
+
+写法：
+
+| 程序 | 角色 | 限额写在哪里 |
+|---|---|---|
+| `client.mjs trade` | 买家，固定价或按量旧规则 | 选项 `"lossLimit": {"most": "125000", "silent": false}` |
+| `buyer.mjs buy` | 买家，分段确认，也可以是旧规则或固定价 | 同上 |
+| `seller.mjs serve` | 卖家，按量 | 配置 `"max_loss": "4100"` |
+
+金额用最小单位，写成**带引号的数字**，最多 31 位，不能有多余的 0。不带引号会被拒绝，因为大数可能丢掉末尾几位。`silent` 就是“算上我没按时异议的情况”，不写等于 `true`。
+
+拒绝时，买家程序以 `error: ` 开头报错，退出码是 1：
+
+| 情况 | 开头的字 | 结果 |
+|---|---|---|
+| 超过买家限额 | `over your loss limit` | 不授权，不付款。已经占的名额会还回去 |
+| 限额写错 | `invalid loss limit` | 不向卖家询价 |
+| 算不出损失 | `loss cannot be computed` | 不授权，不付款 |
+| 不知道上次有没有付款 | `payment unknown` | 只查询，不再付款 |
+| 超过卖家限额 | `over the seller's loss limit` | 卖家不签报价，也不说限额是多少 |
+
+如果授权之后、付款之前才被拒绝，测试币授权可能还在。
+
+已有的订单：
+
+| 订单 | 买家程序 | 卖家程序 |
+|---|---|---|
+| 已付款 | 照常做完，不管现在的限额是多少，写错了也一样 | 同左 |
+| 已签报价，没付款 | 按这次的限额再查。超过就不付款，并归还名额 | 照签过的报价履行 |
+| 不知道是否付款，且设了限额 | `buyer.mjs`：查到付款就继续。报价到期且链上没有，才算没付款，可以重新下单。`client.mjs` 不留记录，只报出订单号 | |
+| 限额写错 | 不下新单 | 启动时在标准错误里写明，不报新价，仍做完未结订单 |
+
+### 准备
+
+在项目根目录运行。先启动测试链，给买家领测试币。把 `0x…` 换成上一条命令显示的地址。
+
+```bash
+uv run peercompute dev chain                                            # 终端 1，保持运行
+```
+
+```bash
+echo '{"rpc": "http://127.0.0.1:8545", "key": "node-buyer-key", "deployment": "deployment.json", "address": true}' \
+  | node interop/client.mjs trade                                       # 终端 2，显示买家地址
+uv run peercompute dev faucet 0x… --amount 5000000                      # 领测试币
+```
+
+### 买家，固定价
+
+卖家是 Python 程序，每次 250000。
+
+```bash
+SELLER=$(uv run peercompute provider address)
+uv run peercompute dev faucet "$SELLER" --amount 0
+uv run peercompute provider run config/provider.simulated.toml          # 终端 3，保持运行
+```
+
+```bash
+SELLER=$(uv run peercompute provider address)
+cat > fixed.json <<END
+{"rpc": "http://127.0.0.1:8545", "key": "node-buyer-key", "deployment": "deployment.json",
+ "way": "direct", "url": "http://127.0.0.1:8700", "seller": "$SELLER", "metered": false,
+ "prompt": "你好", "maxTokens": 32, "maxSpend": 250000, "end": "confirm",
+ "lossLimit": {"most": "250000", "silent": true}}
+END
+node interop/client.mjs trade < fixed.json
+```
+
+什么都不做时，会损失整单 250000，所以限额要写 `250000`。把它改成 `249999` 再运行，就会拒绝，没有付款。想用更低的限额，可以写 `{"most": "125000", "silent": false}`，表示你自己会按时拒收。
+
+### 卖家，按量
+
+```bash
+cat > seller.json <<END
+{"rpc": "http://127.0.0.1:8545", "key": "node-seller-key", "deployment": "deployment.json", "home": "node-orders",
+ "way": "direct", "port": 8020, "rules": ["staged"], "input_price": 100000, "output_price": 400000,
+ "step": 20, "patience": 30, "max_input": 2000, "max_output": 2000, "delivery_window": 600, "review_window": 600,
+ "quote_ttl": 120, "slots": 1, "pieces": ["这是", "一段", "模拟回答。"], "piece_ms": 100,
+ "max_loss": "4100"}
+END
+node interop/seller.mjs address < seller.json                           # 显示卖家地址
+uv run peercompute dev faucet 0x… --amount 0                            # 领手续费
+node interop/seller.mjs serve seller.json                               # 终端 4，保持运行
+```
+
+这里每段 20 字符。问题是 2 个字时，第一次确认前 W = 8200，卖家最多少收 4100，刚好在限额内。问题多一个字，W 就是 8300，卖家会拒绝。
+
+### 买家，分段确认
+
+把 `0x…` 换成上面的卖家地址。
+
+```bash
+cat > order.json <<END
+{"rpc": "http://127.0.0.1:8545", "key": "node-buyer-key", "deployment": "deployment.json", "record": "order-1.json",
+ "way": "direct", "url": "http://127.0.0.1:8020", "seller": "0x…", "prompt": "你好", "maxOutput": 500,
+ "maxSpend": 1000000, "end": "confirm", "lossLimit": {"most": "8200", "silent": true}}
+END
+node interop/buyer.mjs buy < order.json
+```
+
+买家最多损失 8200，等于限额，可以成交。改成 `8199` 就会拒绝。要试新的一单，请换一个 `record` 文件名。
+
+以后用 `buyer.mjs act` 验收、争议或退款时，不看限额。
+
+### 只看会亏多少
+
+`exposure` 不联网，也不需要密钥。它只算给它的报价：
+
+```bash
+node interop/client.mjs exposure <<END
+[{"kind": "fixed", "quote": {"amount": 250000}, "lossLimit": {"most": "125000", "silent": false}},
+ {"kind": "staged", "quote": {"unit": "0x65d44089dd21d30d8c6b4eea3956cfad72111a7db7a3d2f051cdab48706d39aa", "inputPrice": 100000, "outputPrice": 400000, "maxInput": 2, "maxOutput": 500, "step": 20},
+  "lossLimit": {"most": "8199", "silent": true}, "max_loss": "4100"}]
+END
+```
+
+结果按同样的顺序列出：`exposure` 是第 2 节的那些数，`buyer_fits` 和 `seller_fits` 表示是否在限额内，没给限额就是 `null`。上面第一单 `buyer_fits` 是 `true`；第二单 `buyer_fits` 是 `false`，`seller_fits` 是 `true`。
+
+真实报价在 `buyer.mjs` 的记录文件里，位置是 `offer.quote`。
+
+## 8. 演练结果
 
 <!-- drill:zh -->
 `scripts/limit_nodes.py` 让买家、卖家和大厅各用自己的目录、密钥和进程，只通过本机 HTTP 和测试链往来。它按合约规则另算一遍损失，不用程序自己的算法。
@@ -196,13 +325,13 @@ flowchart TD
 全部在一台电脑上，用固定文字代替模型。没有试过其他网络。
 <!-- /drill:zh -->
 
-## 8. 限制
+## 9. 限制
 
 - **谎报的一方仍能占到便宜**，只是不会超过这个数。合约看不到正文，分不出谁说的是真话。
 - 选了“只算按时异议”却没有按时处理，损失会超过限额，约为两倍。
 - 限额按单算。同一个对手可以一单一单地来。
 - 限额越低，能成交的卖家越少。固定价单最多损失整单价格，低限额下可能一单也买不到。
-- **买家的限额不是合约的规则。** 它约束从这个目录下单的所有 PeerCompute 程序：页面、命令、本机统一 API 和直接调用 Python 类。但谁拿到买家的私钥，都可以用别的程序签名付款。`interop/` 里两个独立的 Node 示例不读这个文件。
+- **买家的限额不是合约的规则。** 它约束从这个目录下单的所有 PeerCompute 程序：页面、命令、本机统一 API 和直接调用 Python 类。但谁拿到买家的私钥，都可以用别的程序签名付款。`interop/` 里的 Node 程序不读这个文件，要[单独设限额](#7-node-示例)。
 - **卖家的限额可以被试探出来。** 程序从不发送这个数字，但买家索取不同长度的报价，看哪些被拒绝，就能知道大概在哪里。
 - **被拒绝也可能占用报价次数。** 同一个买家十分钟内最多三次没有付款的预留或按量报价，这是原有的规则。问过卖家之后才被自己的限额拒绝，也算一次，所以可能要等最多十分钟。页面会先按公布的价格拒绝，通常不会用掉次数。
 - **归还名额的消息可能丢失。** 这时名额要等到期才空出来。按量单是付款期限之后再过 30 秒。
@@ -210,18 +339,18 @@ flowchart TD
 - 授权之后才被拒绝时，可能留下一笔测试币授权，但没有付款。
 - 只在本机测试链上试过，合约未经审计。
 
-## 9. 旧订单和旧版本
+## 10. 旧订单和旧版本
 
 - 已付款的订单不受影响。之后设置或调低限额，也照常交付、验收、异议和退款。
 - 以前的订单记录不用转换。按量订单页面会照原报价算出最多损失。
 - 没有限额文件，或配置里没有 `[limits]`，行为和以前一样。
-- 旧版程序不认识限额。退回旧版后，买家的限额不再起作用。卖家要先删掉 `[limits]`，否则旧版程序不启动。
+- 旧版程序不认识限额。退回旧版后，买家的限额不再起作用。旧版 Node 程序会直接忽略 `lossLimit` 和 `max_loss`，**不报错**。卖家要先删掉 `[limits]`，否则旧版程序不启动。
 - 对方用旧版程序也能成交。限额只在自己这一边检查。
 
-## 10. 复现
+## 11. 复现
 
 ```bash
-uv run pytest tests/test_exposure.py tests/test_loss_limits.py tests/test_loss_limits_ui.py
+uv run pytest tests/test_exposure.py tests/test_loss_limits.py tests/test_loss_limits_ui.py tests/test_node_loss_limits.py
 uv run python scripts/limit_nodes.py          # 独立进程演练，约一分钟
 uv run python scripts/limit_nodes.py --json   # 完整报告
 ```
