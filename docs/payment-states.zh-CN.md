@@ -127,7 +127,7 @@ uv run peercompute buyer reconcile
 uv run peercompute buyer reconcile --accept
 ```
 
-**这些情况不能排队**，只能靠测试链拒绝后到的一笔：另一台电脑、同一台电脑的另一个用户、更早的版本、[Node 示例程序](interop.zh-CN.md)，以及锁文件夹无法写入时。结果仍然只有“没有付款”或“待核实”，不会自动重付。
+**这些情况不能排队**，同一个序号的两笔交易由测试链决定哪一笔有效：另一台电脑、同一台电脑的另一个用户、更早的版本、[Node 示例程序](interop.zh-CN.md)，以及锁文件夹无法写入时。没有成的那一单，本程序仍然只写“没有付款”或“待核实”，不会自动重付。
 
 锁文件在 `~/.peercompute/wallets`，可以用环境变量 `PEERCOMPUTE_WALLETS` 改到别处，但两个程序必须一致。文件是空的，名字是摘要，不含地址、问题或金额。
 

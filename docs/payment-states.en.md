@@ -127,7 +127,7 @@ uv run peercompute buyer reconcile
 uv run peercompute buyer reconcile --accept
 ```
 
-**These cannot line up**, and the test chain refuses whoever comes later: another computer, another user of this computer, earlier versions, the [Node example programs](interop.zh-CN.md) (page in Chinese), and any program that cannot write to the folder with the locks. The result is still only "nothing was paid" or "to be checked", and nothing is paid again by itself.
+**These cannot line up**, and the test chain decides which of two transactions with one number counts: another computer, another user of this computer, earlier versions, the [Node example programs](interop.zh-CN.md) (page in Chinese), and any program that cannot write to the folder with the locks. For the order that did not make it, this program still says only "nothing was paid" or "to be checked", and pays nothing again by itself.
 
 The locks are in `~/.peercompute/wallets`. The environment variable `PEERCOMPUTE_WALLETS` puts them elsewhere, which must be the same for both programs. The files are empty and their names are digests. They contain no address, question or amount.
 
