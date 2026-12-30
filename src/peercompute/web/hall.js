@@ -216,8 +216,10 @@ async function getQuote(r, haggle) {
   const typed = $("f-budget").value.trim(), budget = typed ? units(typed) : r.price;
   if (!budget) throw new Error("请先把预算改成正确的数字，例如 0.3。");
   if (draft) await dropQuote(true);
-  draft = await api("quotes", {listing: r.node, revision: r.revision, budget, haggle: Boolean(haggle),
-    instead_of: replacing && replacing.order});
+  try {
+    draft = await api("quotes", {listing: r.node, revision: r.revision, budget, haggle: Boolean(haggle),
+      instead_of: replacing && replacing.order});
+  } catch (error) { return refusedDraft(error); }
   showQuote();
   $("quote").scrollIntoView({behavior: "smooth", block: "start"});
 }
@@ -232,9 +234,37 @@ async function dropQuote(silent) {
   } catch (error) { if (error.code !== "no_draft") throw error; }
   if (!silent) toast("已取消。没有锁款，没有链上交易，也没有费用。");
 }
+// Refused because of a limit, by this program or by the seller: the draft is not worth anything any more, but the reason is.
+async function refusedDraft(error) {
+  if (!REFUSED_FOR[error.code]) throw error;
+  const old = draft, root = $("quote");
+  draft = old && await api("quotes/" + old.id).catch(() => null);
+  if (draft && draft.limit && !draft.limit.fits) showQuote();  // with what would help
+  else {
+    if (old) await dropQuote(true).catch(() => {});
+    draft = null;
+    clearInterval(quoteTimer);
+    root.replaceChildren();
+    refusedBy(el("div", "panel", null, root), error, false).setAttribute("role", "alert");
+  }
+  root.querySelector(".refused").focus({preventScroll: true});
+  root.scrollIntoView({behavior: "smooth", block: "start"});
+}
+// After the own limit was changed on this page, what is on it is looked at anew.
+async function limitChanged() {
+  if ($("s-form").again) $("s-form").again();
+  if (!draft) return;
+  draft = await api("quotes/" + draft.id).catch(() => null);
+  if (draft && ["quoted", "reserved"].includes(draft.state)) return showQuote();
+  draft = null;
+  clearInterval(quoteTimer);
+  $("quote").replaceChildren();
+}
 function showQuote() {
   clearInterval(quoteTimer);
   const root = $("quote"), d = draft, reserved = d.state === "reserved", started = Date.now();
+  root.typed = root.shown !== d.id ? null : $("prompt") ? $("prompt").value : root.typed;  // drawn anew, for example with another limit
+  root.shown = d.id;
   root.replaceChildren();
   const box = el("div", "panel stack", null, root), top = el("div", "row spread", null, box);
   el("h2", "said", "报价明细 · " + d.model, top);
@@ -265,15 +295,22 @@ function showQuote() {
     ["交付后拒收", money(r.back_to_you), money(r.seller_net), money(r.maintenance_fee)],
     ["逾期未交付，退款", money(d.price), "0", "0"]]);
   note(right, "付款前取消不花钱，也没有链上交易。付款后不能随意取消，交付后拒收只退回一半。");
-  if (!reserved) {
+  if (d.exposure) pairs(right, [["最高支出（会锁定）", usd(d.exposure.locked)]]);
+  showCost(right, d);
+  const blocked = blockedBy(box, d, {cheaper: async n => { $("f-budget").value = money(n); await dropQuote(true); await loadMarket(false); if (!$("wish").classList.contains("all")) $("f-more").click(); $("wish").scrollIntoView(); }});
+  if (blocked) {
+    blocked.setAttribute("role", "alert");
+    button(el("div", "row", null, box), "取消（不付款）", "plain", () => dropQuote());
+  } else if (!reserved) {
     const row = el("div", "row", null, box);
-    button(row, "预留名额（还不付款）", "do", async () => { draft = await api("quotes/" + d.id + "/reserve", {}); showQuote(); });
+    button(row, "预留名额（还不付款）", "do", async () => { try { draft = await api("quotes/" + d.id + "/reserve", {}); } catch (error) { return refusedDraft(error); } showQuote(); });
     button(row, "取消", "plain", () => dropQuote());
   } else {
     const form = el("div", "stack", null, box);
     const label = el("label", "", "你的问题（最多 " + d.max_prompt_chars + " 字符）", form), prompt = el("textarea", "", null, label);
     prompt.id = "prompt";
     if (d.instead_of && replacing && replacing.order === d.instead_of.order) prompt.value = replacing.question || "";
+    if (root.typed != null) prompt.value = root.typed;
     const small = el("div", "fields", null, form);
     const size = el("input", "", null, el("label", "", "最多输出 token（上限 " + d.max_output_tokens + "）", small));
     size.type = "number"; size.min = 1; size.max = d.max_output_tokens; size.value = Math.min(256, d.max_output_tokens);
@@ -284,14 +321,15 @@ function showQuote() {
       if ([...text].length > d.max_prompt_chars) throw new Error("问题太长了。");
       if (!Number.isInteger(most) || most < 1 || most > d.max_output_tokens) throw new Error("输出上限不正确。");
       const yes = await ask({title: "确认锁款", yes: "确认锁款 " + usd(d.price),
-        lines: [["替换原单", d.instead_of && brief(d.instead_of.order)], ["锁定金额", usd(d.price)], ["其中维护费", usd(d.fee)], ["卖家", brief(d.seller)], ["模型", d.model, "said"]],
+        lines: [["替换原单", d.instead_of && brief(d.instead_of.order)], ["锁定金额", usd(d.price)], ["其中维护费", usd(d.fee)], ["卖家", brief(d.seller)], ["模型", d.model, "said"],
+          ...(d.exposure ? lossLines(d.exposure, d.limit) : [])],
         warn: "锁款后不能随意取消。卖家逾期未交付，你可以全额退款。交付后拒收，退回 " + usd(r.back_to_you) + "。",
         agree: d.instead_of ? "原单已经结束。我同意换到这个新卖家，并按新报价锁款。" : "我已核对金额和卖家，同意把测试币锁进合约。"});
       if (!yes) return;
       const paid = () => { replacing = null; clearInterval(quoteTimer); draft = null; root.replaceChildren(); open.add(d.order); return show("orders"); };
-      await change("quotes/" + d.id + "/pay", {amount: d.price, prompt: text, max_tokens: most, agreed: true, order: d.order,
+      try { await change("quotes/" + d.id + "/pay", {amount: d.price, prompt: text, max_tokens: most, agreed: true, order: d.order,
         new_seller: d.instead_of ? d.seller : null}, {name: "锁款 " + usd(d.price), about: d.order, again: now => now ? paid() : null,
-        happened: () => api("orders/" + d.order).then(o => !["None", "unpaid", "unknown"].includes(o.state) || (o.under_way || o.phase === "paying" || o.state === "unknown" ? null : false), e => e.code === "no_record" ? false : null)});
+        happened: () => api("orders/" + d.order).then(o => !["None", "unpaid", "unknown"].includes(o.state) || (o.under_way || o.phase === "paying" || o.state === "unknown" ? null : false), e => e.code === "no_record" ? false : null)}); } catch (error) { return refusedDraft(error); }
       await paid();
     });
     button(row, "取消（不付款）", "plain", () => dropQuote());
@@ -324,7 +362,8 @@ async function show(name) {
   }
   clearTimeout(orderTimer);
   clearTimeout(streamTimer);
-  await Promise.all([loadState(), {market: async () => rows.length ? showMarket() : loadMarket(), orders: () => loadOrders(true), streams: loadStreams, fees: loadFees, checks: loadChecks}[name]()]);
+  $("own").hidden = !["market", "streams"].includes(name);
+  await Promise.all([loadState(), $("own").hidden || loadOwn(), {market: async () => rows.length ? showMarket() : loadMarket(), orders: () => loadOrders(true), streams: loadStreams, fees: loadFees, checks: loadChecks}[name]()]);
 }
 $("limits").textContent = LIMITS;
 for (const tab of ["market", "orders", "streams", "fees", "checks"]) $("tab-" + tab).addEventListener("click", () => show(tab).catch(e => toast(e.message, true)));

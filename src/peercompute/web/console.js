@@ -20,6 +20,7 @@ async function refresh(forms) {
     showLive(status, owner);
     working = [status.metered, status.staged].some(k => k && k.orders.some(x => x.state === "running"));
     showListings(owner);
+    if ($("cap-now")) redraw($("cap-now"), () => showCapNow(owner));  // a moving price moves these, too
     const rejected = owner.income && owner.income.earned.rejected;
     const open = rejected === null ? null : owner.income.waiting.orders + "/" + owner.income.working.orders;
     // A new rejection can be answered at once. The other orders wait while one of them is being read.
@@ -28,6 +29,7 @@ async function refresh(forms) {
       version = shown = owner.version;
       showPrice(owner);
       showIdle(owner, status);
+      showCap(owner);
     } else if (owner.version !== shown) {
       shown = owner.version;
       toast("设置在别处改过。保存前请先刷新页面。", true);
@@ -49,6 +51,7 @@ const SEEN = {
   publish: ["更新挂牌", (s, b) => s.owner.listings && (onBoard(s.owner, b.name) || {revision: 0}).revision > b.revision],
   withdraw: ["下架", (s, b) => s.owner.listings && (onBoard(s.owner, b.name) || {}).state !== "active"],
   recover: ["退回没有记录的订单", s => !s.status.recovery || !Object.values(s.status.recovery.waiting).includes("not_here")],
+  limits: ["修改损失限额", (s, b) => Boolean(s.owner.limits) && s.owner.limits.max_loss === b.max_loss],
   collect: ["领取待领款项", s => s.owner.income && s.owner.income.earned.kept === "0"]};
 function send(path, body = {}) {
   if (!SEEN[path]) return api(path, body);
@@ -281,6 +284,49 @@ function showIdle(o, s) {
     await send("idle-allow", {version, agreed: true}); await refresh(true); toast("已授权。");
   });
   if (i.enabled && i.allowed) button(row, "撤销授权", "danger", async () => { await send("idle-revoke"); await refresh(true); toast("已撤销，立即停止接单。"); });
+}
+// What one order may cost the seller in a dispute. Every number comes from the seller's program, which enforces the limit.
+const SALES = {fixed: "固定价", staged: "按量（分段确认）", metered: "按量（旧规则）"};
+const sellable = k => k.fits ? ["都能接", "green"] : k.smallest_fits ? ["只接较小的", "amber"] : ["一单也接不了", "red"];
+function showCapNow(o) {
+  const root = $("cap-now"), {max_loss, now} = o.limits, kinds = Object.entries(now);
+  root.replaceChildren();
+  if (!kinds.length) { note(root, "现在没有可以出售的方式。"); return; }
+  table(root, [{name: "出售方式"}, {name: "最大一单最多损失（" + COIN + "）", right: true}, {name: "按限额"}], kinds.map(([kind, k]) =>
+    [SALES[kind] || "其他", money(k.seller), max_loss == null ? "没有限额，都接" : pill(...sellable(k))]));
+  const none = max_loss == null ? [] : kinds.filter(([, k]) => !k.fits && !k.smallest_fits);
+  if (none.length === kinds.length) note(root, "按这个限额，现在一单也卖不出去。请提高限额，或降低价格、缩短每段长度。", "red").setAttribute("role", "status");
+  else if (none.length) note(root, "按这个限额，" + none.map(([kind]) => SALES[kind]).join("、") + "接不了任何订单。", "amber");
+}
+function showCap(o) {
+  const root = $("cap");
+  root.replaceChildren();
+  const box = el("div", "panel stack", null, root), top = el("div", "row spread", null, box);
+  el("h2", "", "每单损失限额", top);
+  if (!o.limits) { note(box, "这个卖家程序的版本还不支持损失限额。"); return; }
+  const old = o.limits.max_loss;
+  top.append(pill(old == null ? "没有设置" : usd(old), old == null ? "" : "green"));
+  el("p", "dim small", "买家拒收或少认字数时，一单最多会让你少收多少，按扣维护费前算。超过限额的新订单，在报价和预留名额前就会拒绝。", box);
+  const now = el("div", "stack", null, box);
+  now.id = "cap-now";
+  showCapNow(o);
+  const most = field(el("div", "fields", null, box), "一单最多损失（" + COIN + "）", old == null ? "" : money(old), "不填则不限制");
+  most.id = "cap-most"; most.inputMode = "decimal";
+  note(box, "限额不会公开，买家只会知道这一单超过了。已付款的订单不受影响，照常完成和结算。限额只管钱，不能证明买家说的是真话。");
+  const row = el("div", "row", null, box), save = async max_loss => {
+    if (!await ask({title: max_loss == null ? "移除损失限额" : "修改损失限额", lines: [["新限额", max_loss == null ? "不限制" : usd(max_loss)], ["原限额", old == null ? "没有设置" : usd(old)],
+      ...(max_loss == null ? [] : Object.entries(o.limits.now).map(([kind, k]) => [SALES[kind] || "其他", "最大一单 " + money(k.seller) + (BigInt(k.seller) <= BigInt(max_loss) ? "，在限额内" : "，超过限额")]))],
+      yes: max_loss == null ? "移除限额" : "保存限额", agree: "我同意从现在起按这个限额接受新订单。",
+      warn: "会写入配置文件。已付款的订单不受影响。" + (o.idle && o.idle.enabled ? "闲时授权会失效，需要重新授权。" : "")})) return;
+    await send("limits", {version, max_loss}); await refresh(true); toast(max_loss == null ? "限额已移除。" : "限额已保存，只管新订单。");
+  };
+  button(row, "核对并保存限额", "do", () => {
+    const text = most.value.trim(), n = /^0+(\.0{1,6})?$/.test(text) ? "0" : units(text);  // 0: only orders without any loss
+    most.setAttribute("aria-invalid", String(!n));
+    if (!n) { most.focus(); throw new Error("限额请填 0 或更大的金额，最多 6 位小数。"); }
+    return save(n);
+  });
+  if (old != null) button(row, "移除限额", "danger", () => save(null));
 }
 let listText = "";
 function showListings(o) {

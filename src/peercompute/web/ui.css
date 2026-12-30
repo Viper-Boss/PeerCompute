@@ -92,6 +92,10 @@ button.chip[aria-pressed=true] {background:var(--teal-bg); border-color:#3c6f6c;
 button.danger.halt {position:sticky; bottom:12px; z-index:3; background:#2a1d25; box-shadow:0 0 0 6px var(--face)} button.danger.halt:hover {background:var(--red-bg)}
 pre {white-space:pre-wrap; margin:0; background:var(--field); border-radius:8px; padding:14px 16px; max-height:420px; overflow:auto; font:14px/1.7 ui-monospace,Consolas,"Noto Sans CJK SC",monospace; unicode-bidi:plaintext}
 summary {cursor:pointer; font-weight:600}
+.refused {border-left:3px solid var(--warn); padding:2px 0 2px 14px} .refused h3 {color:var(--warn)}
+.refused ul {margin-block:4px 0; padding:0; list-style:none; font-size:14px} .refused li {padding:6px 0; border-top:1px solid var(--line)} .refused li>span {flex:1 1 220px}
+[aria-busy=true] {opacity:.55}
+#own .panel {margin-bottom:12px} #own h2 {font-size:15px; white-space:nowrap} #own .spread {flex-wrap:nowrap} #own .spread .link {flex:none}
 details>*+* {margin-top:12px}
 
 /* controls */

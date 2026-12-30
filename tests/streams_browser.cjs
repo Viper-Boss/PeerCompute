@@ -80,7 +80,7 @@ async function main() {
     await page.getByText("回答长度须为 1 到 2000 字符").waitFor();
     await page.getByText("确认只表示收到，不代表认可质量").waitFor();
     await start("示例：<b>什么是哈希</b>", "2000");
-    await page.locator("dialog").getByText("确认后争议，各方最多损失").waitFor();
+    await page.locator("dialog").getByText("确认过之后没按时异议，最多损失").waitFor();
     await page.locator("dialog").getByText("0.8015 模拟 USDC").waitFor();
     if (folder) await page.screenshot({path: path.join(folder, "stream-confirm-" + size + ".png")});
     await agree(page, "付款并开始", true);
