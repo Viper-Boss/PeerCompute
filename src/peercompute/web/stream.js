@@ -237,7 +237,7 @@ async function watch(key) {
   if (REFUSED_FOR[said.code]) {
     refusedBy(box, {code: said.code, message: said.trouble}, true).setAttribute("role", "alert");
     if ($("s-form").again) $("s-form").again();  // the limit may be another one by now
-  } else if (said.trouble) note(box, said.trouble, "amber");
+  } else if (said.trouble && !(said.payment && SHARED[said.payment.code])) note(box, said.trouble, "amber");
   if (unread) note(box, "付款已经确认，没有重复付款。回答还没有读完：请在下面的订单点“接着读取”，不再付款。", "amber");
   if ((said.over || lost) && unsettled) doubtful();
   if (lost) throw lost;

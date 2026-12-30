@@ -22,6 +22,10 @@ function el(tag, cls, text, parent) {
 const SHARED = {number_taken: ["另一个程序同时用了这个模拟钱包，先用掉了同一个交易序号。", "Another program used this simulated wallet at the same moment and took the same transaction number first."],
   displaced: ["另一个程序同时用了这个模拟钱包，它的交易用同一个序号入了块，取代了这一单的交易。", "Another program used this simulated wallet at the same moment. Its transaction got into a block with the same number, in place of this one."],
   wallet_busy: ["另一个程序正在用这个模拟钱包，或刚刚改动了它的授权。", "Another program was using this simulated wallet, or had just changed its allowance."]};
+// What is added to the words of the program where the reason is another program or another folder with the same wallet.
+const inEnglish = code => SHARED[code] ? " " + SHARED[code][1] + " This had no effect, and the price was not the reason." : ALSO[code] ? " " + ALSO[code] : "";
+const ALSO = {older_records: "This wallet has paid orders that are not recorded in this folder: an old backup, or another folder or program with the same wallet. No new order, nothing was paid now. Run buyer reconcile first.",
+  folder_taken: "Another program already works on the orders by use of this folder, one program at a time. Nothing was done here. Use that program, or close it first. Fixed prices are not affected."};
 let pressed = null;  // a button at work is disabled, which takes the keyboard away from it
 function button(parent, text, cls, act) {
   const node = el("button", cls, text, parent);
@@ -31,7 +35,7 @@ function button(parent, text, cls, act) {
     const held = document.activeElement === node;
     if (held) pressed = node;
     node.disabled = true;
-    try { await act(); } catch (error) { toast(error.message + (SHARED[error.code] ? " " + SHARED[error.code][1] + " This had no effect, and the price was not the reason." : ""), true); } finally {
+    try { await act(); } catch (error) { toast(error.message + inEnglish(error.code), true); } finally {
       node.disabled = false;
       if (pressed === node) pressed = null;
       if (held && node.isConnected && document.activeElement === document.body) node.focus({preventScroll: true});

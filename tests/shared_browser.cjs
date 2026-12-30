@@ -161,31 +161,40 @@ async function main() {
   }
 
   // Two halls with one wallet that cannot agree. The first one has signed when the second one gets into the chain with the same number.
+  // With one folder only one of the two may order by use (requests.lock), here always the second hall.
   async function clash(kind, width) {
     const k = KINDS[kind], other = KINDS[kind === "use" ? "fixed" : "use"], before = await books(k.contract), size = width > 1000 ? "wide" : "narrow";
-    const one = await open(width), two = await open(width, urls.second.hall);
-    await line("hold");
+    const [mine, theirs] = kind === "use" ? [urls.second, urls] : [urls, urls.second], one = await open(width, mine.hall), two = await open(width, theirs.hall);
+    await line("hold", {}, mine);
     await k.press(one, "示例问题：第一个程序 " + size);
     await sign(one);
-    await until("the first one is held", async () => (await (await fetch(urls.line)).json()).held === 1);
+    await until("the first one is held", async () => (await (await fetch(mine.line)).json()).held === 1);
     await other.press(two, "示例问题：第二个程序 " + size);
     await sign(two);
     await until("the second one is paid", async () => (await books(k.contract)).paid.length === before.paid.length + 1);
-    await line("release");
-    await tab(one, k.tab);
-    const all = (page, of) => page.evaluate(list => api(list).then(s => s.orders), of.list), order = await until("a certain no", async () => { const [now] = await all(one, k); return now && now.payment.state !== "unknown" && now.payment.next !== "wait" && now; });
-    await one.reload();
-    await tab(one, k.tab);
-    const article = one.locator(k.card + order.order), card = article.locator(".payment"), words = await card.innerText();
+    await line("release", {}, mine);
+    const all = (page, of) => page.evaluate(list => api(list).then(s => s.orders), of.list);
+    let article;
+    if (kind === "fixed") {
+      const order = await until("a certain no", async () => { const [now] = await all(one, k); return now && now.payment.state !== "unknown" && now.payment.next !== "wait" && now; });
+      await one.reload();
+      await tab(one, k.tab);
+      article = one.locator(k.card + order.order);
+    } else article = one.locator("#s-live");  // where the answer would be; an order by use that was refused is not kept in the list
+    const card = article.locator(".payment");
+    await card.getByText("已拒绝").waitFor({timeout: 30000});
+    const words = await card.innerText(), told = await article.innerText();
     assert.match(words, /另一个程序同时用了这个模拟钱包/, words);
     assert.match(words, /不是价格问题。[\s\S]*没有付款[\s\S]*Another program used this simulated wallet[\s\S]*The price was not the reason\.[\s\S]*[Nn]othing was paid/);
     assert.match(words, /由你重新下单。页面不会自动重付\s+Let the other program finish, then order again yourself/);
+    assert.match(words, /订单号\s+Order\s+0x/);
     assert.match(words, /实扣\s+Really taken\s+0 模拟 USDC/);
-    assert.doesNotMatch(await article.innerText(), /通过价格核对|失败/);
+    assert.doesNotMatch(told, /通过价格核对|失败|换个卖家/);
+    assert.equal(told.split("另一个程序同时").length, 2, "said once");
     await fine(one, "refused");
     await picture(one, article, "refused-" + size);
-    const [theirs] = await all(two, other);
-    assert.equal(theirs.payment.state, "confirmed", "the other one is not touched by it");
+    const bought = (await books(k.contract)).paid.at(-1), paid = (await all(two, other)).find(o => o.order === bought);
+    assert.equal(paid.payment.state, "confirmed", "the other one is not touched by it");
     await until("the answer for the second one", async () => (await books(k.contract)).runs === before.runs + 1);
     await since(before, k.contract, 2, 1, 1, "0", "one paid, one refused");
 
@@ -207,8 +216,20 @@ async function main() {
     await sign(one);
     await until("the answer for the first one", async () => (await books(k.contract)).runs === before.runs + 2, 60);
     const now = await since(before, k.contract, 4, 2, 2, "0", "ordered again by hand");
-    assert.ok(!now.paid.includes(order.order), "a new order, not the one that was refused");
+    assert.equal(new Set(now.paid).size, now.paid.length, "an order was paid twice");
     for (const page of [one, two]) await page.context().close();
+  }
+  // Two halls over one folder: only one of them may order by use until it is closed, and the other one says so and sends nothing.
+  async function taken() {
+    const before = await books(KINDS.use.contract), page = await open(390);
+    await KINDS.use.press(page, "示例问题：第三个");
+    await told(page).getByText("这个文件夹里已有另一个程序在处理按量订单").waitFor({timeout: 30000});
+    const words = await told(page).innerText();
+    assert.match(words, /没有付款。请在那个程序里按量下单，或先关闭它.*Another program already works on the orders by use of this folder.*Nothing was done here/);
+    assert.equal(await wallet(page).count(), 0);
+    await fine(page, "folder taken");
+    await since(before, KINDS.use.contract, 0, 0, 0, "0", "folder taken");
+    await page.context().close();
   }
   // Two halls that agree about their wallet: different orders at the same moment, and both are paid.
   async function together(width) {
@@ -229,7 +250,8 @@ async function main() {
   const cases = urls.second ? urls.apart ? {
     "two programs that cannot agree, a fixed price is refused, wide": () => clash("fixed", 1280),
     "two programs that cannot agree, an order by use is refused, narrow": () => clash("use", 390)
-  } : {"two programs that agree, wide": () => together(1280), "two programs that agree, narrow": () => together(390)} : {
+  } : {"two programs that agree, wide": () => together(1280), "two programs that agree, narrow": () => together(390),
+    ...(urls.second.home === urls.home ? {"one folder, and only one program by use": taken} : {})} : {
     "a fixed price waits for its block, wide": () => waits("fixed", 1280, "示例问题：什么是区块？"),
     "an order by use waits for its block, narrow": () => waits("use", 390, "示例问题：什么是哈希？")
   };
