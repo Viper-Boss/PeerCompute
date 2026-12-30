@@ -368,7 +368,7 @@ def test_an_order_written_down_is_not_stopped_by_one_that_is_paid_meanwhile(two,
     assert two.funded() == 2 and two.one.chain.allowance() == 0 and count(two.one.chain, two.who) == 4, "one allowance and one payment each"
 
 
-@pytest.mark.parametrize("end", ["Funded", "Refunded"])
+@pytest.mark.parametrize("end", ["Funded", "Refunded", "Rejected"])
 def test_an_order_that_stands_on_the_chain_after_all(two, end):
     """A block with the other transaction may be replaced by one with the payment. The record is gone by then."""
     one, w = two.one, two.w
@@ -376,14 +376,19 @@ def test_an_order_that_stands_on_the_chain_after_all(two, end):
     if end == "Refunded":
         w.advance(200)
         one.chain.close("refund", stream.order_id)
+    if end == "Rejected":
+        one.run(stream, wait=20)
+        one.reject(stream)
+    cost = {"Funded": stream.offer.cap, "Refunded": 0}.get(end, START - one.chain.balance(two.who))
+    assert end != "Rejected" or 0 < cost < stream.offer.cap
     (one.orders / f"{stream.order_id}.json").unlink()
     asks = Requests(one.chain, one.home)
-    asks.jobs[asks._named("key")] = Job("key", one.name, asked=int(stream.offer.cap), over=True, trouble=webui.explain(Displaced()),
+    asks.jobs[asks._named("key")] = Job("key", asked=int(stream.offer.cap), over=True, trouble=webui.explain(Displaced()),
                                         tried=(one.chain, stream.order_id, stream.offer.quote.expiresAt))
     said = asks.progress("key")
     paid = said["payment"]
     assert (said["trouble"], "code" in said, paid["state"], paid["code"]) == (None, False, "confirmed", None)
-    assert paid["charged"] == (str(stream.offer.cap) if end == "Funded" else "0"), "what it cost, not what was locked"
+    assert paid["charged"] == str(cost), "what it cost, not what was locked"
     asks.close()
 
 
