@@ -209,7 +209,7 @@ def test_different_orders_at_the_same_moment(two, folder, contract):
     one.line.release()
     first = is_paid(one.over("first"))
     if folder == "one" and told:  # only one program at a time orders by use over one folder: a no at once, before a seller was asked
-        assert told["error"] == "locked"
+        assert told["error"] == "folder_taken"
         one.end()
         assert "error" not in press()
     second = is_paid(other.fixed_over(order) if order else other.over("second"))
