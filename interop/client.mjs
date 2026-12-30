@@ -295,7 +295,7 @@ const unknown = (why) => new Error("loss cannot be computed: " + why);
  *  A fixed price and the earlier rule put the whole order at stake. With confirmations it is one step, and before the first one
  *  the question, too. A side that objects in time shares the difference; the odd unit is the seller's loss. */
 export function exposure(rule, quote) {
-  const names = { fixed: ["amount"], metered: ["maxInput", "maxOutput", "inputPrice", "outputPrice"], staged: ["maxInput", "maxOutput", "inputPrice", "outputPrice", "step"] };
+  const counted = ["maxInput", "maxOutput", "inputPrice", "outputPrice"], names = { fixed: ["amount"], metered: counted, staged: [...counted, "step"] };
   if (!Object.hasOwn(names, rule) || !quote || typeof quote !== "object") throw unknown("no rule of settlement is known for this quote");
   const q = Object.fromEntries(names[rule].map((name) => {
     const n = quote[name], exact = typeof n === "bigint" || Number.isSafeInteger(n) ? BigInt(n) : -1n; // text is no number, either
