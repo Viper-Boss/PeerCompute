@@ -6,6 +6,10 @@
 //   node interop/client.mjs selftest                 published examples of keccak-256, secp256k1, EIP-712, EIP-155
 //   node interop/client.mjs vectors                  every expected value of interop/vectors.json, computed anew
 //   node interop/client.mjs trade < options.json     one purchase, see `trade` below
+//   node interop/client.mjs exposure < cases.json    what a dispute can cost, see `exposures` below. Talks to nobody
+//
+// An optional `lossLimit` ends an order that could cost the buyer more in a dispute, before anything is allowed or paid. It comes
+// only from the options, stays on this computer, and says nothing about the quality of an answer.
 //
 // Paying by use with confirmations, and going on after a crash: buyer.mjs. Selling: seller.mjs. Both build on this file.
 //
@@ -16,6 +20,18 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 export const FORMAT = JSON.parse(readFileSync(fileURLToPath(new URL("format.json", import.meta.url)), "utf8"));
+
+// -- whole numbers in JSON ---------------------------------------------------------------------------
+/** A number that JavaScript cannot hold exactly is read as a BigInt, never as its neighbour; all others as ever. One that would be
+ *  rounded because it is written in another way becomes NaN, which nothing here takes for an amount. `strict`: digits only. */
+export const parse = (text, strict = false) => JSON.parse(text, (_, value, { source }) => {
+  if (typeof value !== "number") return value;
+  if (/^-?\d+$/.test(source)) return Number.isSafeInteger(value) ? value : BigInt(source);
+  const kept = Number.isInteger(value) ? Number.isSafeInteger(value) && /^-?\d+(\.0+|e\+?\d+)$/i.test(source) : Number.isFinite(value);
+  return kept && !strict ? value : NaN;
+});
+export const write = (value, space) => JSON.stringify(value, (_, v) => (typeof v === "bigint" ? JSON.rawJSON(String(v)) : v), space);
+const small = (n) => (n <= Number.MAX_SAFE_INTEGER ? Number(n) : n); // as `parse` would have read it
 
 // -- bytes -------------------------------------------------------------------------------------------
 export const hex = (b) => "0x" + Buffer.from(b).toString("hex");
@@ -165,6 +181,7 @@ const encode = (type, value) => {
     if (bytes(value).length !== 20) throw new Error("not an address");
     return word(number(bytes(value)));
   }
+  if (typeof value === "number" && !Number.isSafeInteger(value)) throw new Error("not a whole number that can be read exactly");
   const [, signed, bits] = /^(u?)int(\d+)$/.exec(type), n = BigInt(value), most = 1n << BigInt(signed ? bits : bits - 1);
   if (n >= most || n < (signed ? 0n : -most)) throw new Error("number out of range");
   return word(n);
@@ -187,6 +204,7 @@ export const canonical = (value) => {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
   if (value && typeof value === "object") return `{${Object.keys(value).sort().map((k) => `${canonical(k)}:${canonical(value[k])}`).join(",")}}`;
   if (typeof value === "number" && !Number.isSafeInteger(value)) throw new Error("not a whole number that can be read exactly");
+  if (typeof value === "bigint") return String(value);
   return JSON.stringify(value).replace(/[\x7f-\uffff]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
 };
 export const termsHash = (terms, binding) => {
@@ -242,9 +260,11 @@ export class Chain {
     const raw = bytes(await this.rpc("eth_call", { to, data: call(signature, types, values) }, "latest"));
     return Array.from({ length: raw.length / 32 }, (_, i) => raw.subarray(32 * i, 32 * i + 32));
   }
+  /** An error with `unpaid` came before anything was sent, or after the chain undid it. After any other one it may have worked. */
   async send(to, data) {
     const [nonce, block, gas] = await Promise.all([this.rpc("eth_getTransactionCount", this.me, "pending"),
-      this.rpc("eth_getBlockByNumber", "latest", false), this.rpc("eth_estimateGas", { from: this.me, to, data })]);
+      this.rpc("eth_getBlockByNumber", "latest", false), this.rpc("eth_estimateGas", { from: this.me, to, data })])
+      .catch((error) => Promise.reject(Object.assign(error, { unpaid: true })));
     // Not from `eth_gasPrice`: it follows what was paid lately, so that raising it raises the next answer as well.
     const gasPrice = BigInt(block.baseFeePerGas) * 2n + 10n ** 9n;
     // More than estimated: a balance that others empty before this is mined costs 17,100 more to write, three of them at an end.
@@ -253,7 +273,7 @@ export class Chain {
     for (let i = 0; i < 300; i++) {
       const mined = await this.rpc("eth_getTransactionReceipt", id);
       if (mined) {
-        if (mined.status !== "0x1") throw new Error("transaction reverted");
+        if (mined.status !== "0x1") throw Object.assign(new Error("transaction reverted"), { unpaid: true });
         return id;
       }
       await wait(100);
@@ -268,11 +288,81 @@ export class Chain {
 }
 export const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
+// -- what a dispute can cost -------------------------------------------------------------------------
+const AMOUNT = /^(0|[1-9][0-9]{0,30})$/; // base units, as text
+const unknown = (why) => new Error("loss cannot be computed: " + why);
+/** The most that one order can cost either side because of what the other one says about it, in base units and never too low.
+ *  A fixed price and the earlier rule put the whole order at stake. With confirmations it is one step, and before the first one
+ *  the question, too. A side that objects in time shares the difference; the odd unit is the seller's loss. */
+export function exposure(rule, quote) {
+  const counted = ["maxInput", "maxOutput", "inputPrice", "outputPrice"], names = { fixed: ["amount"], metered: counted, staged: [...counted, "step"] };
+  if (!Object.hasOwn(names, rule) || !quote || typeof quote !== "object") throw unknown("no rule of settlement is known for this quote");
+  const q = Object.fromEntries(names[rule].map((name) => {
+    const n = quote[name], exact = typeof n === "bigint" || Number.isSafeInteger(n) ? BigInt(n) : -1n; // text is no number, either
+    if (exact < 0n || exact >= 1n << (rule === "fixed" ? 256n : 64n)) throw unknown(`${name} is no number that the contracts take`);
+    return [name, exact];
+  }));
+  if (rule !== "fixed" && quote.unit !== UNIT) throw unknown("this quote counts something else than characters");
+  const locked = rule === "fixed" ? q.amount : charge(q, q.maxInput, q.maxOutput);
+  if (locked === 0n || q.step === 0n) throw unknown("no contract takes an order without a price or without a step");
+  const least = (a, b) => (a < b ? a : b), part = (worth) => ({ objects: worth / 2n, silent: worth, seller: worth - worth / 2n });
+  if (rule !== "staged") return { rule, locked, first: part(locked), confirmed: null };
+  const step = least(q.step, q.maxOutput), priced = BigInt(FORMAT.priced_units); // no answer is longer than agreed
+  // Rounding down once for both parts can make the last step one unit dearer than it is by itself: so it is rounded up.
+  const last = (q.outputPrice * step + priced - 1n) / priced;
+  return { rule, locked, first: part(least(charge(q, q.maxInput, step), locked)), confirmed: part(least(last, locked)) };
+}
+const worst = ({ first, confirmed }, side) => (confirmed && confirmed[side] > first[side] ? confirmed[side] : first[side]);
+
+/** The buyer's own limit from its options: {"most": "8000", "silent": true}. `silent`: also count what is lost without an objection in
+ *  time; true if nothing is said. null only if there is no such option: what cannot be read is never "no limit". */
+export function buyerLimit(o) {
+  if (!Object.hasOwn(o, "lossLimit")) return null;
+  const said = o.lossLimit, { most, silent = true } = said ?? {};
+  if (!said || Object.keys(said).some((name) => !["most", "silent"].includes(name)) || typeof most !== "string" || !AMOUNT.test(most) || typeof silent !== "boolean")
+    throw new Error('invalid loss limit: expected {"most": "8000", "silent": true}, with whole base units as text; nothing was ordered');
+  return { most: BigInt(most), silent };
+}
+/** The seller's, from its config: text in base units. */
+export function sellerLimit(config) {
+  if (!Object.hasOwn(config, "max_loss")) return null;
+  if (typeof config.max_loss !== "string" || !AMOUNT.test(config.max_loss)) throw new Error("invalid loss limit: max_loss must be whole base units as text");
+  return BigInt(config.max_loss);
+}
+export const sellerFits = (limit, rule, quote) => limit === null || worst(exposure(rule, quote), "seller") <= limit;
+/** Before every step towards a payment. As much as the limit is allowed. */
+export function requireBuyer(limit, rule, quote) {
+  if (limit === null) return;
+  const loss = worst(exposure(rule, quote), limit.silent ? "silent" : "objects");
+  if (loss > limit.most) throw new Error(`over your loss limit: a dispute could cost you ${loss} base units in this order, and you accept ${limit.most}; nothing was paid`);
+}
+/** What a seller announces, in the form of a quote: known before it keeps a slot. The signed quote is looked at again. */
+export function announced(info, rule, maxInput, maxOutput) {
+  const { unit, input_price, output_price, step } = info[rule], price = (text) => (/^\d{1,20}$/.test(text) ? BigInt(text) : null);
+  return { unit, inputPrice: price(input_price), outputPrice: price(output_price), maxInput, maxOutput, step };
+}
+/** cases: [{kind: "fixed" | "metered" | "staged", quote, lossLimit?, max_loss?}]. The answers in the same order, amounts as text. */
+function exposures(cases) {
+  return cases.map((c) => {
+    try {
+      const all = exposure(c.kind, c.quote), limit = buyerLimit(c), most = sellerLimit(c);
+      const said = (p) => p && { buyer_objects: String(p.objects), buyer_silent: String(p.silent), seller: String(p.seller), seller_if_buyer_silent: "0" };
+      return { exposure: { rule: all.rule, locked: String(all.locked), first: said(all.first), confirmed: said(all.confirmed),
+        worst: { buyer_objects: String(worst(all, "objects")), buyer_silent: String(worst(all, "silent")), seller: String(worst(all, "seller")) },
+        says_nothing_about_quality: true },
+      buyer_fits: limit && worst(all, limit.silent ? "silent" : "objects") <= limit.most, seller_fits: most === null ? null : sellerFits(most, c.kind, c.quote) };
+    } catch (error) {
+      return { error: error.message };
+    }
+  });
+}
+
 // -- talking to a seller -----------------------------------------------------------------------------
 export async function ask(url, body, seconds = 60) {
   const said = await fetch(url, { signal: AbortSignal.timeout(1000 * seconds), ...(body === undefined ? { method: "GET" } : {
-    method: "POST", headers: { "content-type": "application/json" }, body: body === null ? undefined : JSON.stringify(body) }) });
-  const answer = await said.json();
+    method: "POST", headers: { "content-type": "application/json" }, body: body === null ? undefined : write(body) }) });
+  const answer = parse(await said.text());
+  if (!said.ok && answer.error === "seller_loss_limit") throw Object.assign(new Error("over the seller's loss limit: it signed and reserved nothing for this order"), { code: answer.error });
   if (!said.ok) throw Object.assign(new Error(`the seller refused: ${String(answer.error).slice(0, 60)}`), { code: answer.error });
   return answer;
 }
@@ -287,6 +377,19 @@ export const agreed = (info, name) => { // the newest version that both sides kn
   return Math.max(...both);
 };
 export const now = () => Math.floor(Date.now() / 1000);
+/** For an order that is certainly not paid: the seller need not keep the slot until the quote is over. `signed` as in `trade`.
+ *  Only for an offer that passed every check: anybody could answer with the quote of another order, which this would then stop. */
+export async function giveBack(url, rule, offer, contract, signed) {
+  for (let i = 0; i < 3; i++) {
+    try {
+      const fixed = rule === "fixed", request = { orderId: hex(digestOf(QUOTES[rule][0], offer.quote, contract)), ...(fixed && { release: 1 }), issuedAt: now() };
+      const sent = { request, signature: signed(fixed ? "SlotRequest" : "StreamStop", request) };
+      return await ask(url + (fixed ? "/v0/reservations" : `/v0/${rule}/stop`), sent, 10);
+    } catch (error) {
+      if (error.code) return; // it has none, or wants no more requests. Later it lets go of the slot by itself
+    }
+  }
+}
 
 const QUOTES = { fixed: ["Quote", FORMAT.protocol], metered: ["MeteredQuote", FORMAT.metered_protocol], staged: ["StagedQuote", FORMAT.staged_protocol] };
 export function checkOffer(offer, { contract, token, buyer, seller, maxSpend, kind }) {
@@ -322,27 +425,32 @@ export async function fromBoard(chain, { listings, contract, name }) {
     const raw = bytes(log.data), at = Number(number(raw.subarray(64, 96))), long = Number(number(raw.subarray(at, at + 32)));
     let said;
     try {
-      said = JSON.parse(raw.subarray(at + 32, at + 32 + long).toString("utf8"));
+      said = parse(raw.subarray(at + 32, at + 32 + long).toString("utf8"));
     } catch {
       continue; // unreadable for everybody
     }
     const seller = "0x" + log.topics[1].slice(26);
     if (hex(keccak(utf8(String(said.name)))) !== log.topics[2]) continue;
-    latest.set(seller + said.name, { seller, revision: Number(number(raw.subarray(0, 32))), until: Number(number(raw.subarray(32, 64))), ...said });
+    latest.set(seller + said.name, { seller, revision: small(number(raw.subarray(0, 32))), until: small(number(raw.subarray(32, 64))), ...said });
   }
   const found = [...latest.values()].filter((l) => same(String(l.market), contract) && l.until > now() && l.name === name);
   if (found.length !== 1) throw new Error("no such listing in this market");
   return found[0];
 }
 
+export const LOOKS = 10; // half a second apart
+export const unsure = (id) => new Error(`payment unknown: whether order ${id} was paid is not known yet. It was not paid again, and nothing was given back. Look at this order before you buy anew`);
+
 /**
  * options: rpc, key (file, made on first use), deployment (file), way "direct" | "market", metered, url and seller or listing (a name on
- * the board), prompt, maxTokens, maxOutput, maxSpend, end "confirm" | "reject" | "none", save (file for the evidence)
+ * the board), prompt, maxTokens, maxOutput, maxSpend, lossLimit (see `buyerLimit`), end "confirm" | "reject" | "none", save (file for
+ * the evidence)
  */
 async function trade(o) {
   if (!existsSync(o.key)) writeFileSync(o.key, hex(randomBytes(32)), { mode: 0o600, flag: "wx" });
   const chain = new Chain(o.rpc, bytes(readFileSync(o.key, "utf8").trim())), places = JSON.parse(readFileSync(o.deployment, "utf8"));
   if (o.address) return { address: chain.me };
+  const limit = buyerLimit(o);
   if (Number(await chain.rpc("eth_chainId")) !== FORMAT.domain.chainId) throw new Error("not the local test chain");
   const kind = o.metered ? "metered" : "fixed", contract = places[FORMAT.contracts[kind].address[o.way]];
   let { url, seller } = o;
@@ -355,21 +463,43 @@ async function trade(o) {
 
   let offer;
   if (o.metered) {
+    if (limit) requireBuyer(limit, kind, announced(info, kind, units(o.prompt), o.maxOutput));
     const request = { buyer: chain.me, maxInput: units(o.prompt), maxOutput: o.maxOutput, issuedAt: now(), nonce: salt() };
     offer = await ask(url + "/v0/metered/quotes", { request, signature: signed("QuoteRequest", request) });
     if (offer.quote.maxInput !== request.maxInput || offer.quote.maxOutput !== request.maxOutput) throw new Error("the offer does not fit: limits");
   } else offer = await ask(`${url}/v0/quotes/${chain.me}`, null);
   const { id, cap } = checkOffer(offer, { contract, token: places.token, buyer: chain.me, seller, maxSpend: o.maxSpend, kind });
+  let reserved = o.metered; // there the quote brings a slot with it
+  const within = async () => {
+    try {
+      requireBuyer(limit, kind, offer.quote);
+    } catch (error) {
+      if (reserved) await giveBack(url, kind, offer, contract, signed);
+      throw error;
+    }
+  };
+  await within();
   if (o.quoteOnly) return { order: id, paid: false };
   if (!o.metered && agreed(info, "reservation")) {
     const request = { orderId: id, release: 0, issuedAt: now() };
     const kept = await ask(url + "/v0/reservations", { request, signature: signed("SlotRequest", request) });
     need("Reservation", kept.reservation, contract, kept.signature, seller);
     if (kept.reservation.orderId !== id) throw new Error("a slot for another order");
+    reserved = true;
   }
+  await within();
   await chain.send(places.token, call("approve(address,uint256)", ["address", "uint256"], [contract, cap]));
   const fields = FORMAT.messages[o.metered ? "MeteredQuote" : "Quote"];
-  await chain.send(contract, call(FORMAT.contracts[kind].fund, fields.map(([, t]) => t), fields.map(([n]) => offer.quote[n]), offer.signature));
+  await within();
+  try {
+    await chain.send(contract, call(FORMAT.contracts[kind].fund, fields.map(([, t]) => t), fields.map(([n]) => offer.quote[n]), offer.signature));
+  } catch (error) {
+    if (!limit || error.unpaid) throw error;
+    for (let i = 1; (await chain.order(contract, id, kind).catch(() => null) ?? { state: "None" }).state === "None"; i++) {
+      if (i === LOOKS) throw unsure(id);
+      await wait(500);
+    }
+  }
 
   const promptSalt = salt(), promptDigest = saltedDigest(promptSalt, o.prompt);
   let request, output = "", outputSalt, receipt, signature;
@@ -384,7 +514,7 @@ async function trade(o) {
     for await (const piece of said.body.pipeThrough(new TextDecoderStream())) {
       const lines = (rest + piece).split("\n");
       rest = lines.pop();
-      for (const line of lines.map((l) => JSON.parse(l))) {
+      for (const line of lines.map((l) => parse(l))) {
         if ("text" in line) {
           if (line.at !== units(output)) throw new Error("the answer has a gap");
           output += line.text;
@@ -402,7 +532,7 @@ async function trade(o) {
   checkReceipt(o.metered ? "UsageReceipt" : "Receipt", evidence);
   const delivered = await chain.order(contract, id, kind);
   if (delivered.outputDigest !== receipt.outputDigest) throw new Error("the contract knows another answer");
-  if (o.save) writeFileSync(o.save, JSON.stringify(evidence), { mode: 0o600 });
+  if (o.save) writeFileSync(o.save, write(evidence), { mode: 0o600 });
   if (o.end !== "none") {
     // To reject an answer that is paid by use is to dispute all of it.
     await chain.send(contract, o.metered && o.end === "reject" ? call("dispute(bytes32,uint64,uint64)", ["bytes32", "uint64", "uint64"], [id, 0, 0])
@@ -490,12 +620,12 @@ export async function run(url, commands) {
   if (!file || fileURLToPath(url) !== file) return;
   try {
     if (!Object.hasOwn(commands, command)) throw new Error("commands: " + Object.keys(commands).join(", "));
-    const done = await commands[command](() => JSON.parse(readFileSync(0, "utf8")));
-    if (done) console.log(JSON.stringify(done, null, 1));
+    const done = await commands[command]((strict) => parse(readFileSync(0, "utf8"), strict));
+    if (done) console.log(write(done, 1));
   } catch (error) {
     console.error("error: " + error.message);
     process.exitCode = 1;
   }
 }
-await run(import.meta.url, { selftest, vectors, trade: (options) => trade(options()),
+await run(import.meta.url, { selftest, vectors, trade: (options) => trade(options()), exposure: (options) => exposures(options(true)),
   check: (options) => ((o) => (checkReceipt(o.kind, o), { receipt: "fits" }))(options()) });
