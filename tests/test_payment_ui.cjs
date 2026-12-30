@@ -29,7 +29,7 @@ class Clock extends RealDate { constructor(...a) { super(...(a.length ? a : [now
 const page = {
   document: {createElement: tag => new Element(tag), getElementById: () => new Element("div"), querySelectorAll: () => [], activeElement: null, body: new Element("body")},
   location: {hash: "#key=k", pathname: "/"}, sessionStorage: {setItem() {}, getItem: () => "k"}, history: {replaceState() {}}, URLSearchParams, Node: Element, console, Date: Clock,
-  setTimeout: () => 1, clearTimeout() {}, fetch: async () => { throw new Error("nothing is asked here"); }};
+  addEventListener() {}, setTimeout: () => 1, clearTimeout() {}, fetch: async () => { throw new Error("nothing is asked here"); }};
 const read = name => fs.readFileSync(path.join(process.argv[2], name), "utf8"), wasPaid = /^const wasPaid = .*$/m.exec(read("hall.js"))[0];
 vm.runInNewContext(read("ui.js") + read("payment.js") + wasPaid + "\nObject.assign(this, {paymentCard, allowanceNote, wasPaid});", page, {timeout: 3000});
 
