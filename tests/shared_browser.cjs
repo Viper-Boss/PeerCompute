@@ -2,8 +2,9 @@
 // waits for its block, and started again. After each case the chain and the seller say what happened, not the page. Against a running
 // demonstration. What the original buttons do is in retry_browser.cjs, and the wallet's own window in wallet_browser.cjs.
 // Not part of CI: needs Playwright.
-//   uv run python scripts/hall_demo.py --line --wallet --json urls.json
+//   uv run python scripts/hall_demo.py --line --wallet [--second copy [--apart] | --second same] --json urls.json
 //   node tests/shared_browser.cjs urls.json [folder for pictures]
+// With --second there are two halls for one wallet, and other cases: with --apart they cannot agree about it, else they do.
 "use strict";
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -20,7 +21,7 @@ async function main() {
   const places = JSON.parse(fs.readFileSync(path.join(buyerFolder, "deployment.json"), "utf8"));
   const post = async (url, said) => (await fetch(url, {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(said)})).json();
   const rpc = async (method, ...params) => { const said = await post(urls.chain, {jsonrpc: "2.0", id: 1, method, params}); assert.ok(!said.error, method + JSON.stringify(said.error)); return said.result; };
-  const line = (word, more = {}) => post(urls.line, {do: word, ...more}).then(said => { assert.ok(!said.error, said.error); return said; });
+  const line = (word, more = {}, of = urls) => post(of.line, {do: word, ...more}).then(said => { assert.ok(!said.error, said.error); return said; });
   const blocks = async on => { await rpc("evm_setAutomine", on); await rpc("evm_setIntervalMining", on ? 1 : 0); if (on) await rpc("evm_mine"); };
   const until = async (what, look, seconds = 30) => { for (const end = Date.now() + 1000 * seconds; Date.now() < end; await pause(100)) { const now = await look(); if (now) return now; } throw new Error("waited in vain: " + what); };
 
@@ -156,7 +157,67 @@ async function main() {
     await page.context().close();
   }
 
-  const cases = {
+  // Two halls with one wallet that cannot agree. The first one has signed when the second one gets into the chain with the same number.
+  async function clash(kind, width) {
+    const k = KINDS[kind], other = KINDS[kind === "use" ? "fixed" : "use"], before = await books(k.contract), size = width > 1000 ? "wide" : "narrow";
+    const one = await open(width), two = await open(width, urls.second.hall);
+    await line("hold");
+    await k.press(one, "示例问题：第一个程序 " + size);
+    await sign(one);
+    await until("the first one is held", async () => (await (await fetch(urls.line)).json()).held === 1);
+    await other.press(two, "示例问题：第二个程序 " + size);
+    await sign(two);
+    await until("the second one is paid", async () => (await books(k.contract)).paid.length === before.paid.length + 1);
+    await line("release");
+    await tab(one, k.tab);
+    last = one;
+    const all = (page, of) => page.evaluate(list => api(list).then(s => s.orders), of.list), order = await until("a certain no", async () => { const [now] = await all(one, k); return now && now.payment.state !== "unknown" && now.payment.next !== "wait" && now; });
+    await one.reload();
+    await tab(one, k.tab);
+    const article = one.locator(k.card + order.order), card = article.locator(".payment"), words = await card.innerText();
+    assert.match(words, /另一个程序同时用了这个模拟钱包/, words);
+    assert.match(words, /不是价格问题。[\s\S]*没有付款[\s\S]*Another program used this simulated wallet[\s\S]*The price was not the reason\.[\s\S]*[Nn]othing was paid/);
+    assert.match(words, /由你重新下单。页面不会自动重付\s+Let the other program finish, then order again yourself/);
+    assert.match(words, /实扣\s+Really taken\s+0 模拟 USDC/);
+    assert.doesNotMatch(await article.innerText(), /价格核对|卖家的报价|失败/);
+    await fine(one, "refused");
+    await picture(one, article, "refused-" + size);
+    const [theirs] = await all(two, other);
+    assert.equal(theirs.payment.state, "confirmed", "the other one is not touched by it");
+    await until("the answer for the second one", async () => (await books(k.contract)).runs === before.runs + 1);
+    await since(before, k.contract, 2, 1, 1, "0", "one paid, one refused");
+
+    // Nothing happens by itself. A new order by hand is a new one, and goes through.
+    await pause(3000);
+    await since(before, k.contract, 2, 1, 1, "0", "nothing by itself");
+    await one.reload();
+    await k.press(one, "示例问题：第一个程序 " + size);
+    await sign(one);
+    await until("the answer for the first one", async () => (await books(k.contract)).runs === before.runs + 2, 60);
+    const now = await since(before, k.contract, 4, 2, 2, "0", "ordered again by hand");
+    assert.ok(!now.paid.includes(order.order), "a new order, not the one that was refused");
+    for (const page of [one, two]) await page.context().close();
+  }
+  // Two halls that agree about their wallet: different orders at the same moment, and both are paid.
+  async function together(width) {
+    const [a, b] = [KINDS.fixed, KINDS.use], before = await books(a.contract), one = await open(width), two = await open(width, urls.second.hall);
+    for (const [page, k] of [[one, a], [two, b]]) { await k.press(page, "示例问题：同时下单 " + k.list + width); await wallet(page).getByText("模拟钱包：确认付款").waitFor({timeout: 30000}); }
+    await Promise.all([one, two].map(page => page.locator("#w-yes").click()));
+    await until("both answers", async () => (await books(a.contract)).runs === before.runs + 2, 60);
+    await since(before, a.contract, 4, 2, 2, "0", "both");
+    for (const [page, k] of [[one, a], [two, b]]) {
+      await page.reload();
+      await tab(page, k.tab);
+      await page.locator("#" + (k.list === "orders" ? "orders" : "s-list") + " article .payment").first().getByText("已确认").waitFor({timeout: 30000});
+      await fine(page, "both");
+      await page.context().close();
+    }
+  }
+
+  const cases = urls.second ? urls.apart ? {
+    "two programs that cannot agree, a fixed price is refused, wide": () => clash("fixed", 1280),
+    "two programs that cannot agree, an order by use is refused, narrow": () => clash("use", 390)
+  } : {"two programs that agree, wide": () => together(1280), "two programs that agree, narrow": () => together(390)} : {
     "a fixed price waits for its block, wide": () => waits("fixed", 1280, "示例问题：什么是区块？"),
     "an order by use waits for its block, narrow": () => waits("use", 390, "示例问题：什么是哈希？")
   };
