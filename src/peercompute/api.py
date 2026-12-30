@@ -580,7 +580,7 @@ class Requests:
         try:
             order, now = contract.order(order_id), contract.block_time()
             if order.state != "None":  # paid at this very moment, or in a block that replaced another one
-                cost = self._cost(job.kind, order_id, int(job.asked))[0]
+                cost = order.amount - (recovery.closed(contract, order_id)[0] if order.state in OVER else 0)  # the kind is not known any more
                 return payment.after(look, contract, order_id, order, now, charged=cost, read=False, working=not over, code=code)
             stream = self.buyers[job.kind].record(order_id) if job.kind in self.buyers else None
             return payment.before(look, order_id, job.asked, contract=contract, payment_sent=bool(stream and stream.payment_sent),
