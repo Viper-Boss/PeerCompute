@@ -23,6 +23,7 @@ from web3.eth import Eth
 from web3.exceptions import Web3RPCError
 
 from peercompute import desk, failover, local, payment, reconcile, wallet, webui
+from peercompute.api import Job, Requests
 from peercompute.buyer import BuyerError, BuyerService
 from peercompute.chain import Chain, ChainError, Displaced, NodeSaid, NumberTaken, Refused, Unsure, WalletBusy, refusal
 from peercompute.discovery import Peer
@@ -56,7 +57,7 @@ def test_four_ways_not_to_pay_have_four_names():
         paid = {"state": "authorised_unpaid", "code": error.code, "next": "order_again"}
         words, code = webui.of_payment(paid, said)
         assert code == error.code and "这一单没有付款" in words and "报价没有问题" in words
-        assert webui.of_payment(paid | {"state": "confirmed"}, said)[0] == said.message
+        assert webui.of_payment(paid | {"state": "confirmed"}, said) == (None, None), "it is on the chain after all"
 
 
 # -- two programs ------------------------------------------------------------------------------------------
@@ -365,6 +366,25 @@ def test_an_order_written_down_is_not_stopped_by_one_that_is_paid_meanwhile(two,
         jobs = [pool.submit(two.w.buy, b) for b in (two.one, two.two)]
         assert len({j.result(60).order_id for j in jobs}) == 2
     assert two.funded() == 2 and two.one.chain.allowance() == 0 and count(two.one.chain, two.who) == 4, "one allowance and one payment each"
+
+
+@pytest.mark.parametrize("end", ["Funded", "Refunded"])
+def test_an_order_that_stands_on_the_chain_after_all(two, end):
+    """A block with the other transaction may be replaced by one with the payment. The record is gone by then."""
+    one, w = two.one, two.w
+    stream = w.buy(one)
+    if end == "Refunded":
+        w.advance(200)
+        one.chain.close("refund", stream.order_id)
+    (one.orders / f"{stream.order_id}.json").unlink()
+    asks = Requests(one.chain, one.home)
+    asks.jobs[asks._named("key")] = Job("key", one.name, asked=int(stream.offer.cap), over=True, trouble=webui.explain(Displaced()),
+                                        tried=(one.chain, stream.order_id, stream.offer.quote.expiresAt))
+    said = asks.progress("key")
+    paid = said["payment"]
+    assert (said["trouble"], "code" in said, paid["state"], paid["code"]) == (None, False, "confirmed", None)
+    assert paid["charged"] == (str(stream.offer.cap) if end == "Funded" else "0"), "what it cost, not what was locked"
+    asks.close()
 
 
 # -- a fixed price ------------------------------------------------------------------------------------------

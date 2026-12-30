@@ -220,9 +220,9 @@ def of_payment(payment: dict, trouble: Problem | None) -> tuple[str | None, str 
     if payment["state"] == "unknown":
         return (trouble.message if trouble else {"payment": MAYBE_PAID, "authorisation": ALLOWING}.get(payment["about"])), (
             trouble.code if trouble else "maybe_paid")
-    if trouble and trouble.unsure:
+    if trouble and (trouble.unsure or trouble.code in NOT_PAID and payment["state"] == "confirmed"):  # a block may be replaced by another
         trouble = None
-    if trouble and trouble.code in NOT_PAID and payment["state"] != "confirmed":
+    if trouble and trouble.code in NOT_PAID:
         return NOT_PAID[trouble.code], trouble.code
     if payment["code"] == "expired" and trouble is None:
         return NEVER_PAID, "expired"
