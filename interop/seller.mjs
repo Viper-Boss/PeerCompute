@@ -7,7 +7,8 @@
 // config: rpc, key, deployment, home (folder of the orders), way "direct" | "market", port, rules (["staged"], or with "metered", or [] to
 // finish open orders only), input_price, output_price (per 1000 characters), step, patience, max_input, max_output, delivery_window,
 // review_window, quote_ttl, slots, pieces (what every answer says), piece_ms, fail_at (a piece that breaks down), listing (a name, to
-// be found on the board of the market), requests_per_minute
+// be found on the board of the market), requests_per_minute, max_loss (optional, for example "8000": the most base units that a dispute
+// may cost this seller in one order. It is only for new quotes and is told to nobody; one that cannot be read stops new quotes)
 //
 // Node 22, no packages.
 
@@ -16,8 +17,8 @@ import { mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { connect, save } from "./buyer.mjs";
-import { FORMAT, UNIT, bytes, call, canonical, charge, checksummed, digestOf, hex, keccak, need, now, number, run, same, saltedDigest, sign,
-  termsHash, units, utf8, wait } from "./client.mjs";
+import { FORMAT, UNIT, bytes, call, canonical, charge, checksummed, digestOf, hex, keccak, need, now, number, parse, run, same, saltedDigest,
+  sellerFits, sellerLimit, sign, termsHash, units, utf8, wait, write } from "./client.mjs";
 
 const MAX_AGE = 120, MARGIN = 10, START_TIME = 30; // seconds: of a request, for the delivery, for the start after the last moment to pay
 const LONGEST_BODY = 200_000, READERS = 4, BEAT = 5000;
@@ -30,11 +31,17 @@ const salt = () => hex(randomBytes(32));
 class Seller {
   constructor(config, chain, places) {
     Object.assign(this, { config, chain, places, me: checksummed(chain.me), orders: new Map(), live: new Map(), readers: new Map(), busy: new Set(), sending: Promise.resolve(), quoting: Promise.resolve() });
+    try {
+      this.limit = sellerLimit(config);
+    } catch (error) {
+      this.closed = true;
+      console.error(`${error.message}. No new quotes until it is corrected; open orders are finished`);
+    }
     this.terms = { model: "simulated by the separate seller", revision: "none", weights_sha256: "none", quantization: "none", license: "none",
       backend: "simulated", max_prompt_chars: config.max_input, max_output_tokens: config.max_output };
     mkdirSync(config.home, { recursive: true, mode: 0o700 });
     for (const name of readdirSync(config.home).filter((n) => /^0x[0-9a-f]{64}\.json$/.test(n))) {
-      const order = JSON.parse(readFileSync(join(config.home, name), "utf8"));
+      const order = parse(readFileSync(join(config.home, name), "utf8"));
       if (!same(order.offer.escrow, this.contract(order.rule) ?? "")) throw new Error("this folder has orders of another market or test chain");
       if (order.state === "running") order.state = "failed"; // interrupted: refunded, and never run again
       this.orders.set(order.id, order);
@@ -67,14 +74,14 @@ class Seller {
 
   // -- what it says about itself ---------------------------------------------------------------------
   info() {
-    const c = this.config, free = this.free() > 0, terms = {};
+    const c = this.config, free = this.free() > 0, open = c.rules.length > 0 && !this.closed, terms = {};
     for (const rule of c.rules) {
       terms[rule] = { escrow: this.contract(rule), unit: UNIT, input_price: String(c.input_price), output_price: String(c.output_price), max_input: c.max_input,
         max_output: c.max_output, delivery_window: c.delivery_window, review_window: c.review_window, ...(rule === "staged" && { step: c.step, patience: c.patience }) };
     }
     return { protocol: FORMAT.protocol, capabilities: Object.fromEntries(c.rules.map((rule) => [rule, [1]])), chain_id: FORMAT.domain.chainId,
-      escrow: this.places[FORMAT.contracts.fixed.address[c.way]], token: this.places.token, seller: this.me, accepting: c.rules.length > 0,
-      price: String(this.most()), terms: this.terms, delivery_window: c.delivery_window, review_window: c.review_window, has_free_place: free, can_start: free, ...terms };
+      escrow: this.places[FORMAT.contracts.fixed.address[c.way]], token: this.places.token, seller: this.me, accepting: open,
+      price: String(this.most()), terms: this.terms, delivery_window: c.delivery_window, review_window: c.review_window, has_free_place: free, can_start: free && !this.closed, ...terms };
   }
   /** What the longest question and answer cost. A listing must name one amount; nothing is sold here for a fixed price. */
   most() {
@@ -83,7 +90,7 @@ class Seller {
   async publish() {
     const c = this.config, board = this.places.listings, service = hex(keccak(utf8(c.listing)));
     const [last] = await this.chain.read(board, "revisionOf(address,bytes32)", ["address", "bytes32"], [this.chain.me, service]);
-    const data = canonical({ version: 1, name: c.listing, url: `http://127.0.0.1:${c.port}`, market: this.places.market, price: Number(this.most()), capacity: c.slots,
+    const data = canonical({ version: 1, name: c.listing, url: `http://127.0.0.1:${c.port}`, market: this.places.market, price: this.most(), capacity: c.slots,
       delivery_window: c.delivery_window, review_window: c.review_window, terms: this.terms });
     await this.send(board, call("publish(bytes32,uint64,uint64,bytes)", ["bytes32", "uint64", "uint64"],
       [service, number(last) + 1n, (await this.time()) + 86400], hex(utf8(data))));
@@ -96,7 +103,7 @@ class Seller {
     } catch {
       throw refuse(401, "bad_signature", "not signed by the buyer of this order");
     }
-    if (issuedAt !== undefined && Math.abs(now() - issuedAt) > MAX_AGE) throw refuse(401, "stale", "signed request is too old; are both clocks right?");
+    if (issuedAt !== undefined && Math.abs(now() - Number(issuedAt)) > MAX_AGE) throw refuse(401, "stale", "signed request is too old; are both clocks right?");
   }
   order(rule, id) {
     const order = this.orders.get(id);
@@ -126,10 +133,16 @@ class Seller {
       if (known.state === "quoted" && known.pay_by > now() && (await this.standing(known)).state === "None")
         throw refuse(429, "too_many_reservations", "you already have a quote that is not paid", known.pay_by - now());
     }
+    if (this.closed) throw refuse(503, "paused", "this seller is not accepting orders");
     if (this.free() < 1) throw refuse(503, "busy", "no free slot; nothing was reserved");
     const quote = { buyer: checksummed(request.buyer), seller: this.me, token: this.places.token, unit: UNIT, inputPrice: c.input_price, outputPrice: c.output_price,
       maxInput: request.maxInput, maxOutput: request.maxOutput, ...(rule === "staged" && { step: c.step, patience: c.patience, node: NOBODY }),
       termsHash: termsHash(this.terms), expiresAt: at + c.quote_ttl, deliveryWindow: c.delivery_window, reviewWindow: c.review_window, nonce: salt() };
+    let fits = false; // also if it cannot be computed
+    try {
+      fits = sellerFits(this.limit, rule, quote);
+    } catch {}
+    if (!fits) throw refuse(409, "seller_loss_limit", "this order could cost the seller more in a dispute than it accepts for one; nothing was signed or reserved");
     const cap = charge(quote, quote.maxInput, quote.maxOutput);
     if (cap <= 0n) throw refuse(400, "bad_request", "the limit costs nothing");
     if (number(held) < cap) throw refuse(402, "insufficient_balance", "a slot is kept only for buyers who could pay");
@@ -217,7 +230,7 @@ class Seller {
     this.signedBy("Progress", progress, order.offer.escrow, signature, order.buyer);
     if (!live) return { confirmed: order.progress?.progress.outputUnits ?? 0, over: true };
     if (progress.outputUnits > live.confirmed) {
-      const text = [...live.text].slice(0, progress.outputUnits).join("");
+      const text = [...live.text].slice(0, Number(progress.outputUnits)).join("");
       if (progress.inputUnits !== order.input_units || progress.outputUnits !== units(text) || progress.textDigest !== saltedDigest(live.salt, text))
         throw refuse(409, "other_text", "this confirms something else than was written");
       this.keep(order, { progress: { progress, signature } });
@@ -334,7 +347,7 @@ function serve(seller) {
       parts.push(part);
     }
     try {
-      return await seller[action](rule, JSON.parse(Buffer.concat(parts).toString("utf8")), response);
+      return await seller[action](rule, parse(Buffer.concat(parts).toString("utf8")), response);
     } catch (error) {
       if (error.status || /chain|fetch|transaction/.test(error.message)) throw error;
       throw refuse(422, "malformed", "the request does not have the agreed form");
@@ -342,7 +355,7 @@ function serve(seller) {
   };
   return createServer((request, response) => {
     answer(request, response).then((said) => {
-      if (!response.headersSent) response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(said));
+      if (!response.headersSent) response.writeHead(200, { "content-type": "application/json" }).end(write(said));
     }).catch((error) => {
       if (response.headersSent) return response.destroy();
       // Never what was asked: a request holds the question.
@@ -354,11 +367,12 @@ function serve(seller) {
 }
 
 async function open() {
-  const config = JSON.parse(readFileSync(process.argv[3], "utf8")), { chain, places } = await connect(config);
+  const config = parse(readFileSync(process.argv[3], "utf8")), { chain, places } = await connect(config);
+  for (const [name, value] of Object.entries(config)) if (typeof value === "bigint" && !name.endsWith("_price") && name !== "max_loss") throw new Error(name + " is too large");
   for (const rule of config.rules) if (!Object.hasOwn(QUOTES, rule) || !places[FORMAT.contracts[rule].address[config.way]]) throw new Error("rules: staged, metered, where the test chain has a contract for them");
   const seller = new Seller(config, chain, places), server = serve(seller);
   await new Promise((done, failed) => server.once("error", failed).listen(config.port, "127.0.0.1", done));
-  if (config.listing && config.way === "market") await seller.publish();
+  if (config.listing && config.way === "market" && !seller.closed) await seller.publish();
   let round = seller.sweep(), ending = false;
   const timer = setInterval(() => (round = round.then(() => (ending ? null : seller.sweep()))), 500);
   const end = async () => {
