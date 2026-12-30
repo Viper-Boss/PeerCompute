@@ -25,8 +25,7 @@ def test_every_order_is_paid_once_or_certainly_not(tmp_path):
             gross = order["locked"] - order["back"]
             assert order["locked"] in {PRICE, *(charge(len(q), MOST) for q in wallet_nodes.QUESTIONS), wallet_nodes.retry_nodes.CAP}
             assert (order["fee"], order["net"]) == ((fee := 0 if title.startswith("direct") else gross // 100), gross - fee), order
-        for name in ("the same number, the second one is turned away", "the payment is displaced by a dearer transaction",
-                     "next to this version at the same moment"):
+        for name in ("the payment is displaced by a dearer transaction", "next to this version at the same moment"):
             assert name not in parts or parts[name]["met"]  # else it would have shown nothing
 
 

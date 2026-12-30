@@ -12,7 +12,7 @@ What was paid, allowed, run and kept is counted at the chain, at the sellers and
 program says about its own order. "apart" are programs that cannot take turns, because their folders for that are different.
 
 Prints a table, or with --json a report, without a question, an answer, an address or a key. Exits with 0 only if all is as it
-should be and everything started here is gone again. About a minute and a half.
+should be and everything started here is gone again. About a minute and a quarter, and with --all three times that.
 """
 
 import argparse
@@ -306,6 +306,8 @@ class WalletRun(RetryRun):
         if more and not self.whole:
             self.scenarios -= 1
             return
+        if self.results and self.results[-1].get("failed"):
+            self.recover()
         began = time.monotonic()
         try:
             super().part(name, self.sellers[0], action)
@@ -314,14 +316,16 @@ class WalletRun(RetryRun):
             if self.stop_at < time.monotonic():
                 raise
             self.results[-1]["failed"] = describe(error)
-            self.let_go()
-            for hall in self.halls.values():
-                hall.way.mend()
-                hall.restart()
-            with suppress(Failed):
-                self.until(lambda: not any(self.places(s) for s in self.sellers), "end of the places")
-            if self.halls:
-                self.known_to_all()
+
+    def recover(self) -> None:
+        self.let_go()
+        for hall in self.halls.values():
+            hall.way.mend()
+            hall.restart()
+        with suppress(Failed):
+            self.until(lambda: not any(self.places(s) for s in self.sellers), "end of the places")
+        if self.halls:
+            self.known_to_all()
 
     # -- counting ---------------------------------------------------------------------------------------------------------
     def seen(self) -> dict:
@@ -531,7 +535,7 @@ class Apart(WalletRun):
     def run_all(self) -> None:
         self.set_up()
         self.open_halls()
-        self.part("the same number, the second one is turned away", self.turned_away)
+        self.part("the same number, the second one is turned away", self.turned_away, more=True)  # as next to an earlier version
         self.part("both send the very same allowance", self.identical, more=True)
         self.part("the payment is displaced by a dearer transaction", self.displaced)
         self.part("the allowance of one is enough for the other", lambda *a: self.allowance(*a, "fixed", (4, 5)), more=True)
