@@ -16,7 +16,7 @@ from .advice import passed
 from .buyer import Blocked, Purchase, UnusableRecord, recorded_orders, stored_purchase
 from .chain import UNREACHABLE, Chain, ChainError
 from .local import LockedError, file_lock
-from .payment import damaged_for
+from .payment import damaged_for, unsettled
 
 ENDED = {"never_paid", "refunded", "rejected", "settled"}
 UNCLEAR = {"unreachable", "maybe_paid", "unreadable", "in_progress"}
@@ -60,17 +60,17 @@ def _of(chain: Chain, order_id: str, purchase: Purchase | None, path: Path, now:
     contract = chain.settling(purchase.offer.escrow)
     if contract is None:
         return None
-    return _at(contract, order_id, purchase, now)
+    return _at(contract, order_id, purchase, path.parent.parent, now)
 
 
-def _at(contract: Chain, order_id: str, purchase: Purchase, now: int) -> Standing:
+def _at(contract: Chain, order_id: str, purchase: Purchase, home: Path, now: int) -> Standing:
     quote, order = purchase.offer.quote, contract.order(order_id)
     if order.state != "None":
         return _closed_or_open(order_id, order, now)
     about = (order_id, "None", quote.seller, quote.amount)
     # The contract takes no payment for an expired quote. And if the payment was never sent, none can arrive.
-    over = purchase.payment_sent is False or passed(quote.expiresAt, now)
-    if over and not contract.sending():  # an authorisation without an answer is unclear, too
+    # An authorisation without an answer is unclear, too, but not a transaction of another program with the same wallet.
+    if unsettled(home, contract, order_id, purchase.payment_sent, quote.expiresAt, now) is None:
         return Standing(about[0], "never_paid", *about[1:])
     return Standing(about[0], "maybe_paid", *about[1:], wait=max(0, quote.expiresAt - now) + 1)
 
@@ -82,7 +82,9 @@ def elsewhere_open(chain: Chain, purchase: Purchase | None, now: int) -> bool:
         return False
     other = copy.copy(chain)
     other.escrow = chain.w3.eth.contract(address=purchase.offer.escrow, abi=chain.escrow.abi)
-    return not _at(other, purchase.order_id, purchase, now).ended
+    if (order := other.order(purchase.order_id)).state != "None":
+        return not _closed_or_open(purchase.order_id, order, now).ended
+    return purchase.payment_sent is not False and not passed(purchase.offer.quote.expiresAt, now)
 
 
 def _closed_or_open(order_id: str, order, now: int) -> Standing:

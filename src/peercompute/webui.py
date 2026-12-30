@@ -107,7 +107,9 @@ NODE_PHRASES = (
 # Words of this program itself, looked for in this order.
 PHRASES = (
     ("missing among the events", "incomplete", "测试链节点漏掉了部分事件，暂不显示账目。请稍后再试。"),
-    ("have no record here", "older_records", "链上有你付过款的订单，但本机没有记录，可能恢复了旧备份。为避免重复付款，先不下新单。请运行 buyer reconcile 对账。"),
+    ("have no record here", "older_records", "这个钱包在链上有付过款的订单，但这个文件夹里没有记录：可能恢复了旧备份，"
+     "也可能是另一个文件夹或程序在用同一个钱包。为避免重复付款，先不下新单，这次没有付款。请运行 buyer reconcile 查看是哪些订单；"
+     "看过之后，先关闭使用这个文件夹的程序，再运行 buyer reconcile --accept，就可以继续下单。"),
     ("refused in the wallet", "wallet_refused", "你在模拟钱包里拒绝了签名。没有发送交易，没有付款。"),
     ("nobody answered in the wallet", "wallet_silent", "模拟钱包里一直没有人确认，请求已作废。没有发送交易，没有付款。"),
     ("switched to another account", "wallet_account", "模拟钱包切换到了另一个账户，没有签名。请换回原来的账户，再重新核对。"),

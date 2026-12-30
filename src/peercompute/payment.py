@@ -15,8 +15,9 @@ import time
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
+from . import desk
 from .advice import passed
-from .chain import UNREACHABLE, Chain, ChainError, StagedChain, Unsure
+from .chain import UNREACHABLE, Chain, ChainError, NodeSaid, Refused, StagedChain, Unsure, WalletBusy
 from .local import LockedError, file_lock, hold_lock, read_private, write_private
 
 NOTES, KEEP = "allowances", 8  # for each contract, the newest first
@@ -29,18 +30,22 @@ NO_ANSWER = {None, "chain", "unreachable", "internal", "locked", "in_progress", 
 # -- for which order an allowance was made ------------------------------------------------------------
 def note(home: Path, chain: Chain, order_id: str, amount: int) -> None:
     """Before the allowance is asked for. Without it only the hint is missing, so that it fails stops nothing."""
-    found = [{"order": order_id, "amount": str(amount), "at": int(time.time())}, *_notes(home, chain)][:KEEP]
+    _write_notes(home, chain, [{"order": order_id, "amount": str(amount), "at": int(time.time())}, *(_notes(home, chain) or ())])
+
+
+def _write_notes(home: Path, chain: Chain, notes: list[dict]) -> None:
     with suppress(OSError):
-        write_private(home / NOTES / f"{chain.deployment.escrow}.json", json.dumps(found))
+        write_private(home / NOTES / f"{chain.deployment.escrow}.json", json.dumps(notes[:KEEP]))
 
 
-def _notes(home: Path, chain: Chain) -> list[dict]:
+def _notes(home: Path, chain: Chain) -> list[dict] | None:
+    """None: this folder has none for this contract. It may be one of an earlier version."""
     try:
         found = json.loads(read_private(home / NOTES / f"{chain.deployment.escrow}.json"))
         return [{"order": n["order"], "amount": str(int(n["amount"])), "at": int(n["at"])} for n in found
                 if re.fullmatch(r"0x[0-9a-f]{64}", n["order"])]
     except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):  # none, or damaged
-        return []
+        return None
 
 
 def _named(contract: Chain) -> str:
@@ -64,7 +69,7 @@ class Look:
                 self._left[escrow] = None
         return self._left[escrow]
 
-    def notes(self, contract: Chain) -> list[dict]:
+    def notes(self, contract: Chain) -> list[dict] | None:
         escrow = contract.deployment.escrow
         if escrow not in self._made:
             self._made[escrow] = _notes(self.home, contract)
@@ -73,7 +78,7 @@ class Look:
     def maker(self, contract: Chain) -> dict | None:
         """The note about the allowance that is there now. An allowance is used up by the order it was made for."""
         left = self.allowance(contract)
-        return next((n for n in self.notes(contract) if left is None or n["amount"] == str(left)), None) if left != 0 else None
+        return next((n for n in self.notes(contract) or () if left is None or n["amount"] == str(left)), None) if left != 0 else None
 
     def allowances(self, chain: Chain) -> list[dict] | None:
         """Every contract that may still take something. None: cannot be read."""
@@ -103,15 +108,72 @@ def _until(what: str, at: int, now: int) -> dict:
     return {"what": what, "at": at, "left_s": max(0, at - now)}
 
 
-def steady_allowance(chain: Chain) -> int:
-    """Before a payment relies on it. One that is just being taken back, for example, would let the payment fail in the next block."""
+def made_here(home: Path, chain: Chain) -> bool:
+    """Whether the allowance that is there now may be one of this folder. A folder without notes cannot know."""
+    look = Look(home)
+    return look.notes(chain) is None or look.maker(chain) is not None
+
+
+# -- paying, next to other programs with the same wallet -----------------------------------------------
+@contextmanager
+def turn(chain: Chain, wait: float):
+    """Alone with the allowance of this wallet for this contract, from looking at it until the payment that uses it has its receipt or
+    is unknown. An approval replaces the one before, so two programs would otherwise take it from each other. Everything that was
+    known before has to be looked at again inside. Taken after the locks of a folder and before the one for a number, see chain._send."""
+    try:
+        held = desk.take("allowance", chain.account.address, chain.deployment.escrow, wait=min(max(0, wait), desk.ALLOWANCE))
+    except LockedError:
+        raise WalletBusy() from None
+    try:
+        yield
+    finally:
+        desk.leave(held)
+
+
+def allowing(home: Path, chain: Chain, order_id: str, recorded: bool = False) -> bool:
+    """Whether an allowance that this folder made for this order is still under way. Another program may be changing it, too.
+
+    recorded: from before this attempt. Then a folder without notes may be one of an earlier version."""
+    if chain.allowance("pending") == chain.allowance():
+        return False
+    made = _notes(home, chain)
+    return recorded if made is None else bool(made) and made[0]["order"] == order_id
+
+
+def allow(home: Path, chain: Chain, order_id: str, amount: int, recorded: bool = False) -> int:
+    """At least this much may be taken afterwards; how much it is. Nothing is built on an allowance that is just being changed: one
+    that is being taken back, for example, would let the payment fail in the next block."""
     left = chain.allowance()
     if left != chain.allowance("pending"):
-        raise Unsure("a change of the allowance is under way")
-    return left
+        if allowing(home, chain, order_id, recorded):
+            raise Unsure("a change of the allowance is under way")
+        raise WalletBusy("it is just changing what the contract may take")  # nothing of this order was sent
+    if left >= amount:
+        return left
+    before = _notes(home, chain)
+    note(home, chain, order_id, amount)
+    try:
+        chain.approve(amount)
+    except Refused:  # nothing was allowed for this order, and what another program does must not be taken for it
+        _write_notes(home, chain, before or [])
+        raise
+    return amount
 
 
-def _unclear(home: Path, contract: Chain, order_id: str, payment_sent: bool | None, expires_at: int, now: int,
+def pay(home: Path, chain: Chain, offer, order_id: str, amount: int, left: int) -> str:
+    """The payment itself. left: what `allow` found."""
+    try:
+        done = chain.fund_offer(offer)
+    except NodeSaid as error:
+        if "InsufficientAllowance" in str(error):  # there was enough a moment ago
+            raise WalletBusy("it changed what the contract may take") from error
+        raise
+    if left > amount:  # so that whoever takes the rest back knows it for its own
+        note(home, chain, order_id, left - amount)
+    return done
+
+
+def unsettled(home: Path, contract: Chain, order_id: str, payment_sent: bool | None, expires_at: int, now: int,
              known: dict | None = None) -> str | None:
     """Of an order that stands in no block: which of its two transactions may still take effect. known: what one scan over many
     records has asked already."""
@@ -121,7 +183,8 @@ def _unclear(home: Path, contract: Chain, order_id: str, payment_sent: bool | No
         return None
     known, escrow = {} if known is None else known, contract.deployment.escrow
     if escrow not in known:
-        known[escrow] = contract.allowance("pending") != contract.allowance() and (_notes(home, contract) or [{"order": None}])[0]
+        made = _notes(home, contract)
+        known[escrow] = (made or [{"order": None}])[0] if made != [] and contract.allowance("pending") != contract.allowance() else None
     made = known[escrow]  # the newest one, if an allowance is under way
     return "authorisation" if made and made["order"] in (None, order_id) else None
 
@@ -139,7 +202,7 @@ def before(look: Look, order_id: str | None, asked: int, *, contract: Chain | No
     if contract is None:
         return _said("not_authorised" if working or code in NO_ANSWER else "refused", order_id, asked, 0, 0, final=not working, code=code,
                      next="wait" if working else "order_again")
-    about = _unclear(look.home, contract, order_id, payment_sent, expires_at, now) if record else None
+    about = unsettled(look.home, contract, order_id, payment_sent, expires_at, now) if record else None
     left = look.allowance(contract)  # after that: what was under way there may be in a block by now
     if about:
         paid = 0 if about == "authorisation" else None  # an allowance takes nothing by itself
@@ -149,7 +212,7 @@ def before(look: Look, order_id: str | None, asked: int, *, contract: Chain | No
     if record and payment_sent is not False:
         code = "expired"  # whatever was heard of it before: the contract takes no payment for this quote any more
     made = look.maker(contract)
-    mine = made["order"] == order_id if made else record and not look.notes(contract) and left == asked  # a home of an earlier version
+    mine = made["order"] == order_id if made else record and look.notes(contract) is None and left == asked  # a home of an earlier version
     state = "authorised_unpaid" if mine else "not_authorised" if working or code in NO_ANSWER else "refused"
     # With a record and a valid quote, another program could still go on with this very order.
     final = not working and (not record or over or code is not None)
@@ -213,7 +276,7 @@ def unclear(chain: Chain, home: Path, folders=tuple(FOLDERS)) -> tuple[str, str,
                 continue
             if contract is None or sent is not False and passed(until, now):  # another chain, or certain
                 continue
-            if _unclear(home, contract, path.stem, sent, until, now, known) and contract.order(path.stem).state == "None":
+            if unsettled(home, contract, path.stem, sent, until, now, known) and contract.order(path.stem).state == "None":
                 return "maybe_paid", path.stem, max(0, until - now) + 1, folder
     return None
 

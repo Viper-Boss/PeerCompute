@@ -562,7 +562,7 @@ class Hall:
                         service.release(draft.entry.listing.url, order_id)
                 raise
         except BaseException as error:
-            wallet.take_back(service.chain, lock, order_id)
+            wallet.take_back(service.chain, lock, order_id, error)
             draft.trouble = unpaid(explain(error))
             # `fund` removes the record if it is certain that nothing was paid. Otherwise the order list has it.
             draft.paid_out = (self.home / "orders" / f"{order_id}.json").exists()

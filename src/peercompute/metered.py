@@ -388,6 +388,7 @@ class MeteredBuyer:
         self.orders.mkdir(parents=True, exist_ok=True)
         with file_lock(self.orders / ".lock", wait=60):
             stream = self.record(order_id)
+            recorded = stream is not None
             if stream is None:
                 require_all_known(self.chain, self.orders.parent, self.address)
                 salt = new_salt()
@@ -414,47 +415,59 @@ class MeteredBuyer:
             self.chain.require_quiet(order_id)  # an earlier attempt may have sent the payment already
             if stream.payment_sent and self._sending():  # in the next block it may come too late, but it is still under way
                 raise Unsure("a transaction that was sent is under way")
+            paying, first = False, not stream.payment_sent
             try:
-                if self.chain.block_time() > quote.expiresAt:
-                    raise ChainError("InvalidQuote: the quote has expired; nothing was authorised or paid")
-                if self.chain.balance(self.address) < offer.cap:
-                    raise BuyerError(f"insufficient balance: need {offer.cap}")
-                self.chain.require_gas(sum(limits.GAS.values()))  # also for the decision at the end
-                self.require_loss_limit(quote)  # before the allowance
-                if payment.steady_allowance(self.chain) < offer.cap:
-                    payment.note(self.home, self.chain, order_id, offer.cap)
-                    self.chain.approve(offer.cap)
-                if seats:
-                    self._check_seat(stream, seats)
-                self._check_binding(offer)
-                if before_payment:
-                    before_payment()
-                self.require_loss_limit(quote)  # and last, because the limit may be lowered at any time
-            except BaseException:
-                if not stream.payment_sent and not self._sending():
-                    self._forget(stream)
-                raise
-            first, stream.payment_sent = not stream.payment_sent, True
-            self._save(stream)
-            try:
-                stream.fund_tx = self.chain.fund_offer(offer)
-            except Refused as error:  # by the wallet or the contract, so nothing was paid, unless something earlier is under way
-                if first:
-                    self._refused(stream)
-                elif isinstance(error, NotSigned) and not self._sending():
-                    self._forget(stream)
+                with payment.turn(self.chain, quote.expiresAt - self.chain.now()):
+                    left = self._prepare(stream, recorded, seats, before_payment)
+                    paying = stream.payment_sent = True
+                    self._save(stream)
+                    stream.fund_tx = payment.pay(self.home, self.chain, offer, order_id, offer.cap, left)
+            except BaseException as error:
+                if not paying:
+                    if first and not self._allowing(order_id, recorded):
+                        self._forget(stream)
+                elif isinstance(error, Refused):  # by the wallet, the node or the contract, so nothing was paid by this attempt
+                    if first:
+                        self._refused(stream)
+                    elif isinstance(error, NotSigned) and not self._sending():
+                        self._forget(stream)
                 raise
             self._save(stream)
         return stream
 
+    def _prepare(self, stream: Stream, recorded: bool, seats: str | None, before_payment: Callable[[], None] | None) -> int:
+        """Everything up to the payment, and how much the contract may take then."""
+        offer = stream.offer
+        if self.chain.block_time() > offer.quote.expiresAt:
+            raise ChainError("InvalidQuote: the quote has expired; nothing was authorised or paid")
+        if self.chain.balance(self.address) < offer.cap:
+            raise BuyerError(f"insufficient balance: need {offer.cap}")
+        self.chain.require_gas(sum(limits.GAS.values()))  # also for the decision at the end
+        self.require_loss_limit(offer.quote)  # before the allowance
+        left = payment.allow(self.home, self.chain, stream.order_id, offer.cap, recorded)
+        if seats:
+            self._check_seat(stream, seats)
+        self._check_binding(offer)
+        if before_payment:
+            before_payment()
+        self.require_loss_limit(offer.quote)  # and last, because the limit may be lowered at any time
+        return left
+
     def _refused(self, stream: Stream) -> None:
+        """This was the only attempt, and it certainly paid nothing. What another program with this wallet has under way changes nothing
+        about that, and neither does a chain that is silent now."""
         with suppress(ChainError, *UNREACHABLE):
             if self.chain.order(stream.order_id).state != "None":
                 return
-            stream.payment_sent = False
-            self._save(stream)
-            if not self._sending():
-                self._forget(stream)
+        stream.payment_sent = False
+        self._save(stream)
+        self._forget(stream)
+
+    def _allowing(self, order_id: str, recorded: bool) -> bool:
+        try:
+            return payment.allowing(self.home, self.chain, order_id, recorded)
+        except (ChainError, *UNREACHABLE):
+            return True
 
     def _sending(self) -> bool:
         try:

@@ -177,10 +177,12 @@ class Purchase:
 
 
 def require_all_known(chain: Chain, home: Path, buyer: str) -> None:
-    """Before a new order is written down. Whoever has lost sight of a paid one may be about to pay for the same again."""
+    """Before a new order is written down. Whoever has lost sight of a paid one may be about to pay for the same again. An order that
+    another folder pays later than that does not stop this one any more."""
     if missing := recovery.lost(chain, home, buyer):
-        raise BuyerError(f"{len(missing)} paid orders have no record here, for example {min(missing)}: this folder is older than"
-                         " the test chain. Nothing was paid. `buyer reconcile` names them")
+        raise BuyerError(f"{len(missing)} paid orders have no record here, for example {min(missing)}: this folder is an old backup, or"
+                         " another folder or program uses the same wallet. Nothing was paid now. `buyer reconcile` names them, and after"
+                         " reading `buyer reconcile --accept`, with the programs of this folder closed, lets it buy again")
 
 
 def check_url(url: str) -> str:
@@ -362,6 +364,7 @@ class BuyerService:
         order_id = digest(offer.quote, self.escrow)
         with self._locked():
             purchase = self._read(order_id)
+            recorded = purchase is not None
             if guard and self.chain.order(order_id).state == "None":
                 guard(order_id)
             if purchase is None:
@@ -377,7 +380,7 @@ class BuyerService:
                 same = (purchase.sent.prompt, old.maxTokens, old.temperatureMilli, old.seed)
                 if same != (prompt, max_tokens, temperature_milli, seed) or purchase.offer != offer:
                     raise BuyerError(f"order {order_id} already has a different request; it was left unchanged")
-            self._pay(purchase, before_payment, reserve)
+            self._pay(purchase, before_payment, reserve, recorded)
         return purchase
 
     def require_loss_limit(self, quote) -> None:
@@ -440,7 +443,7 @@ class BuyerService:
         """Give a reserved slot back. It would end by itself soon, too."""
         self._call("POST", f"{check_url(url)}/v0/reservations", self._slot_request(order_id, True), timeout=5)
 
-    def _pay(self, purchase: Purchase, before_payment: Callable[[], None] | None = None, reserve: bool = False) -> None:
+    def _pay(self, purchase: Purchase, before_payment: Callable[[], None] | None = None, reserve: bool = False, recorded: bool = True) -> None:
         if purchase.fund_tx is not None:
             return
         if self.chain.order(purchase.order_id).state == "None":
@@ -452,47 +455,51 @@ class BuyerService:
                 raise Unsure("a transaction that was sent is under way")
             if purchase.payment_sent is not False:  # it is not paid once more, but nothing is given back or forgotten either
                 self.require_loss_limit(purchase.offer.quote)
+            paying, first = False, purchase.payment_sent is False
             try:
-                self._prepare(purchase, before_payment, reserve)
-            except BaseException as error:  # also if the user stops it: nothing was paid, so nobody should wait for this slot
-                if isinstance(error, NotSigned) or isinstance(error.__cause__, NotSigned):
-                    self._unpaid(purchase, reserve)
-                elif reserve:
+                with payment.turn(self.chain, purchase.offer.quote.expiresAt - self.chain.now()):
+                    left = self._prepare(purchase, before_payment, reserve, recorded)
+                    # From here on the payment may have happened, whatever is heard of it. The slot is kept.
+                    paying = purchase.payment_sent = True
+                    self._write(purchase)
+                    purchase.fund_tx = payment.pay(self.home, self.chain, purchase.offer, purchase.order_id, purchase.offer.quote.amount, left)
+            except BaseException as error:
+                if paying:
+                    if isinstance(error, Refused) and (first or isinstance(error, NotSigned)):  # else it says nothing about the earlier attempt
+                        self._unpaid(purchase, reserve, first)
+                elif isinstance(error, NotSigned) or isinstance(error.__cause__, NotSigned):
+                    self._unpaid(purchase, reserve, first)
+                elif reserve:  # also if the user stops it: nothing was paid, so nobody should wait for this slot
                     with suppress(BuyerError, ConnectionError, ChainError, *UNREACHABLE):
                         self.release(purchase.url, purchase.order_id)
                         # The slot is given back and this quote gets no other. Nothing is left to resume, unless an
                         # authorisation got no answer: then the record stays, so that nobody forgets about it.
-                        if not self.chain.sending():
+                        if not (payment.allowing(self.home, self.chain, purchase.order_id, recorded) if first else self.chain.sending()):
                             (self.orders / f"{purchase.order_id}.json").unlink(missing_ok=True)
-                raise
-            # From here on the payment may have happened, whatever is heard of it. The slot is kept.
-            first = purchase.payment_sent is False
-            purchase.payment_sent = True
-            self._write(purchase)
-            try:
-                purchase.fund_tx = self.chain.fund_offer(purchase.offer)
-            except Refused as error:
-                if first or isinstance(error, NotSigned):  # else it says nothing about the earlier attempt
-                    self._unpaid(purchase, reserve)
                 raise
         else:
             purchase.fund_tx = self.chain.find_fund_tx(purchase.order_id)
         self._write(purchase)
 
-    def _unpaid(self, purchase: Purchase, reserved: bool) -> None:
-        """The account would not sign, or the contract would not take it. Unless an earlier payment is under way, nothing was paid and nothing is left."""
-        with suppress(ChainError, ConnectionError, *UNREACHABLE):
-            if self.chain.sending() or self.chain.order(purchase.order_id).state != "None":
+    def _unpaid(self, purchase: Purchase, reserved: bool, first: bool) -> None:
+        """The account would not sign, or the node or the contract would not take it: nothing was paid and nothing is left. If that was
+        the first attempt, this is certain whatever another program with this wallet has under way, and whether the chain answers now or
+        not. An earlier one may still be."""
+        try:
+            if not first and self.chain.sending() or self.chain.order(purchase.order_id).state != "None":
                 return
-            purchase.payment_sent = False
-            self._write(purchase)
-            if reserved:
-                (self.orders / f"{purchase.order_id}.json").unlink(missing_ok=True)
-                with suppress(BuyerError):
-                    self.release(purchase.url, purchase.order_id)
+        except (ChainError, *UNREACHABLE):
+            if not first:
+                return
+        purchase.payment_sent = False
+        self._write(purchase)
+        if reserved:
+            (self.orders / f"{purchase.order_id}.json").unlink(missing_ok=True)
+            with suppress(BuyerError, ChainError, ConnectionError, *UNREACHABLE):
+                self.release(purchase.url, purchase.order_id)
 
-    def _prepare(self, purchase: Purchase, before_payment: Callable[[], None] | None, reserve: bool) -> None:
-        """Everything up to the payment. The last check always comes after the last authorisation."""
+    def _prepare(self, purchase: Purchase, before_payment: Callable[[], None] | None, reserve: bool, recorded: bool) -> int:
+        """Everything up to the payment, and how much the contract may take then. The last check always comes after the last authorisation."""
         def check():
             if reserve:
                 self.reserve(purchase.url, purchase.offer)
@@ -503,14 +510,15 @@ class BuyerService:
         check()
         # An earlier attempt may have got as far as the authorisation. Only this buyer can make the escrow
         # use it, and only for the amount of a quote.
-        if payment.steady_allowance(self.chain) < purchase.offer.quote.amount:
-            payment.note(self.home, self.chain, purchase.order_id, purchase.offer.quote.amount)
-            self.chain.approve(purchase.offer.quote.amount)
+        had = self.chain.allowance()
+        left = payment.allow(self.home, self.chain, purchase.order_id, purchase.offer.quote.amount, recorded)
+        if had < left:
             try:
                 check()
             except (BuyerError, ProtocolError, ChainError, ConnectionError, *UNREACHABLE) as error:
                 raise BuyerError(f"token approval succeeded, but the last check failed: {error}; "
                                  "the allowance can remain, no order was funded") from error
+        return left
 
     def _sign_request(self, order_id: str, prompt: str, max_tokens: int, temperature_milli: int, seed: int):
         salt = new_salt()
