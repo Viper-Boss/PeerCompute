@@ -59,12 +59,31 @@ class IdleReplayTests(unittest.TestCase):
         self.assertEqual(fast["summary"], slow["summary"])
         self.assertEqual(fast["intervals"], slow["intervals"])
 
+    def _assert_no_control_chars(self, text: str, context: str) -> None:
+        bad = [c for c in text if (ord(c) < 0x20 and c != "\n") or (0x7F <= ord(c) <= 0x9F)]
+        self.assertEqual(bad, [], f"unexpected control chars in {context}: {bad!r}")
+
+    def _parse_strict_json(self, text: str) -> dict:
+        return json.loads(
+            text,
+            parse_int=replay._parse_int,
+            parse_float=replay._parse_float,
+            parse_constant=replay._reject_constant,
+        )
+
     def test_all_builtin_presets_conserve_duration_and_never_take_real_orders(self) -> None:
-        for preset_name, raw in replay.PRESETS.items():
-            res = replay.replay_scenario(raw)
+        expected = {
+            "typical-overnight": (25506, 25206, 61194, 300, 9),
+            "consent-missing": (0, 0, 86400, 0, 0),
+            "manual-pause-or-pool": (86400, 72000, 14400, 60, 1),
+        }
+        for preset_name in replay.PRESETS:
+            res = replay.replay_preset(preset_name)
             self.assertTrue(res["ok"], preset_name)
             self.assertTrue(res["simulated"], preset_name)
             self.assertFalse(res["real_orders_taken"], preset_name)
+            self.assertEqual(res["scenario_name"], preset_name, preset_name)
+            self.assertEqual(res["description"], replay.PRESETS[preset_name]["description"], preset_name)
             s = res["summary"]
             self.assertTrue(s["duration_conserved"], preset_name)
             self.assertEqual(s["guard_open_seconds"] + s["guard_paused_seconds"], 86400, preset_name)
@@ -73,6 +92,17 @@ class IdleReplayTests(unittest.TestCase):
             self.assertEqual(
                 sum(s["paused_seconds_by_primary_reason"].values()),
                 s["guard_paused_seconds"],
+                preset_name,
+            )
+            self.assertEqual(
+                (
+                    s["eligible_seconds"],
+                    s["guard_open_seconds"],
+                    s["guard_paused_seconds"],
+                    s["steady_wait_seconds"],
+                    s["total_transitions"],
+                ),
+                expected[preset_name],
                 preset_name,
             )
 
@@ -187,12 +217,24 @@ class IdleReplayTests(unittest.TestCase):
         mutations = [
             lambda d: d["idle"].__setitem__("signals_file", "/etc/passwd"),
             lambda d: d["idle"].__setitem__("enabled", False),
+            lambda d: d["idle"].__setitem__("enabled", "false"),
+            lambda d: d["idle"].__setitem__("enabled", "true"),
+            lambda d: d["idle"].__setitem__("enabled", 1),
+            lambda d: d["idle"].__setitem__("enabled", 0),
+            lambda d: d["idle"].__setitem__("min_vram_gb", float("inf")),
+            lambda d: d["idle"].__setitem__("max_power_w", float("nan")),
+            lambda d: d["idle"].__setitem__("max_power_w", 10**400),
+            lambda d: d["idle"].__setitem__("max_temperature_c", float("-inf")),
+            lambda d: d["idle"].__setitem__("signal_timeout", True),
+            lambda d: d["idle"].__setitem__("signal_timeout", "5"),
+            lambda d: d["idle"].__setitem__("extra_idle_key", "nope"),
             lambda d: d["idle"].__setitem__("hours", ["24:00-01:00"]),
             lambda d: d["idle"].__setitem__("min_vram_gb", 0),
             lambda d: d.__setitem__("duration_seconds", True),
             lambda d: d.__setitem__("segments", []),
             lambda d: d["segments"][0].__setitem__("end_s", d["segments"][0]["end_s"] - 1),
             lambda d: d["segments"][0].__setitem__("end_s", d["segments"][0]["end_s"] + 1),
+            lambda d: d["segments"][0].__setitem__("power_w", 10**400),
             lambda d: d["segments"][0].__setitem__("mode", "real"),
             lambda d: d.__setitem__("unexpected", "bad"),
         ]
@@ -202,50 +244,161 @@ class IdleReplayTests(unittest.TestCase):
             with self.assertRaises(replay.ReplayError):
                 replay.replay_scenario(bad)
 
-    def test_cli_outputs_and_sanitized_errors(self) -> None:
-        res_zh = self._run_cli("--preset", "typical-overnight")
-        self.assertEqual(res_zh.returncode, 0, res_zh.stderr)
-        self.assertIn("离线闲时策略预演", res_zh.stdout)
-        self.assertIn("时长守恒校验：通过（差额 0s）", res_zh.stdout)
-        self.assertIn("未覆盖策略与限制", res_zh.stdout)
-        self.assertNotIn("0x", res_zh.stdout)
+    def test_custom_scenario_cannot_spoof_trusted_preset_name(self) -> None:
+        spoofed = copy.deepcopy(replay.PRESETS["typical-overnight"])
+        spoofed["description"] = "SECRET_SPOOFED_DESC"
+        res = replay.replay_scenario(spoofed)
+        self.assertEqual(res["scenario_name"], "custom")
+        self.assertEqual(res["description"], "")
+        self.assertNotIn("SECRET_SPOOFED_DESC", replay._dumps_strict_json(res))
+        self.assertNotIn("typical-overnight", replay.render_zh(res))
+        self.assertIn("自定义场景（已匿名）", replay.render_zh(res))
 
-        res_json = self._run_cli("--preset", "typical-overnight", "--json")
-        self.assertEqual(res_json.returncode, 0, res_json.stderr)
-        parsed = json.loads(res_json.stdout)
-        self.assertTrue(parsed["ok"])
-        self.assertTrue(parsed["summary"]["duration_conserved"])
-        self.assertFalse(parsed["real_orders_taken"])
+    def test_custom_scenario_success_anonymizes_and_strips_sentinels_and_control_chars(self) -> None:
+        name_sentinel = "SECRET_NAME_SENTINEL"
+        desc_sentinel = "SECRET_DESC_SENTINEL"
+        label_sentinel = "SECRET_LABEL_SENTINEL"
+        listing_sentinel = "secret-listing-sentinel-99"
+        path_sentinel = "SECRET_PATH_SENTINEL"
 
-        sentinel = "SECRET_IDLE_SENTINEL"
-        with tempfile.TemporaryDirectory() as tmp:
+        custom = copy.deepcopy(replay.PRESETS["consent-missing"])
+        custom["name"] = f"{name_sentinel}\x1b[31m\x07\r\t"
+        custom["description"] = f"{desc_sentinel}\x1b[32m\x00\x0b\t"
+        custom["idle"]["listing"] = listing_sentinel
+        custom["segments"][0]["label"] = f"{label_sentinel}\x1b[33m\x07"
+
+        with tempfile.TemporaryDirectory(prefix=f"{path_sentinel}-") as tmp:
             tmp_dir = Path(tmp)
-            bad_cases = [
-                ("missing.json", None),
-                ("utf8.json", b"\xff\xfe" + sentinel.encode("ascii")),
-                ("syntax.json", f'{{"name": "{sentinel}"'.encode("utf-8")),
-                ("nan.json", b'{"duration_seconds": NaN}'),
-                ("huge.json", b'{"duration_seconds": ' + b"9" * 5000 + b"}"),
-                (
-                    "signals-file.json",
-                    json.dumps({
-                        **replay.PRESETS["consent-missing"],
-                        "idle": {**replay.PRESETS["consent-missing"]["idle"], "signals_file": f"/tmp/{sentinel}"},
-                    }).encode("utf-8"),
-                ),
+            scenario_file = tmp_dir / f"{path_sentinel}.json"
+            scenario_file.write_text(json.dumps(custom), encoding="utf-8")
+
+            res_zh = self._run_cli("--scenario", str(scenario_file))
+            self.assertEqual(res_zh.returncode, 0, res_zh.stderr)
+            self.assertEqual(res_zh.stderr, "")
+            self.assertIn("自定义场景（已匿名）", res_zh.stdout)
+            self.assertIn("时长守恒校验：通过（差额 0s）", res_zh.stdout)
+            self._assert_no_control_chars(res_zh.stdout, "custom zh stdout")
+            for secret in (name_sentinel, desc_sentinel, label_sentinel, listing_sentinel, path_sentinel, str(tmp_dir)):
+                self.assertNotIn(secret, res_zh.stdout)
+
+            res_json = self._run_cli("--scenario", str(scenario_file), "--json")
+            self.assertEqual(res_json.returncode, 0, res_json.stderr)
+            self.assertEqual(res_json.stderr, "")
+            self._assert_no_control_chars(res_json.stdout, "custom json stdout")
+            parsed = self._parse_strict_json(res_json.stdout)
+            self.assertTrue(parsed["ok"])
+            self.assertEqual(parsed["scenario_name"], "custom")
+            self.assertEqual(parsed["description"], "")
+            self.assertTrue(parsed["summary"]["duration_conserved"])
+            for secret in (name_sentinel, desc_sentinel, label_sentinel, listing_sentinel, path_sentinel, str(tmp_dir)):
+                self.assertNotIn(secret, res_json.stdout)
+
+    def test_custom_scenario_and_cli_failures_never_leak_sentinels_paths_or_control_chars(self) -> None:
+        sentinel = "SECRET_IDLE_SENTINEL"
+        ctrl = "\x1b[31m\x07"
+        base = copy.deepcopy(replay.PRESETS["consent-missing"])
+        base["name"] = f"{sentinel}{ctrl}"
+        base["description"] = f"{sentinel}-desc{ctrl}"
+
+        def mutated_bytes(**idle_overrides: object) -> bytes:
+            obj = copy.deepcopy(base)
+            obj["idle"].update(idle_overrides)
+            return json.dumps(obj).encode("utf-8")
+
+        def mutated_raw_float(field: str, raw_token: str, *, in_segment: bool = False) -> bytes:
+            obj = copy.deepcopy(base)
+            token = f"__TOKEN_{field}__"
+            if in_segment:
+                obj["segments"][0][field] = token
+            else:
+                obj["idle"][field] = token
+            return json.dumps(obj).replace(f'"{token}"', raw_token).encode("utf-8")
+
+        with tempfile.TemporaryDirectory(prefix=f"{sentinel}-dir-") as tmp:
+            tmp_dir = Path(tmp)
+            dir_path = tmp_dir / f"{sentinel}-subdir"
+            dir_path.mkdir()
+
+            bad_cases: list[tuple[str, bytes | None]] = [
+                (f"missing-{sentinel}.json", None),
+                (f"utf8-{sentinel}.json", b"\xff\xfe" + sentinel.encode("ascii") + b"\x1b[31m"),
+                (f"syntax-{sentinel}.json", f'{{"name": "{sentinel}{ctrl}"'.encode("utf-8")),
+                ("nan.json", mutated_raw_float("max_power_w", "NaN")),
+                ("inf.json", mutated_raw_float("min_vram_gb", "Infinity")),
+                ("neg-inf.json", mutated_raw_float("max_temperature_c", "-Infinity")),
+                ("huge-int.json", b'{"duration_seconds": ' + b"9" * 5000 + b"}"),
+                ("overflow-vram-1e400.json", mutated_raw_float("min_vram_gb", "1e400")),
+                ("overflow-power-1e400.json", mutated_raw_float("max_power_w", "1e400")),
+                ("overflow-temp-neg-1e400.json", mutated_raw_float("max_temperature_c", "-1e400")),
+                ("overflow-seg-1e400.json", mutated_raw_float("power_w", "1e400", in_segment=True)),
+                ("enabled-str-false.json", mutated_bytes(enabled="false")),
+                ("enabled-str-true.json", mutated_bytes(enabled="true")),
+                ("enabled-int-one.json", mutated_bytes(enabled=1)),
+                ("enabled-bool-false.json", mutated_bytes(enabled=False)),
+                ("vram-str-inf.json", mutated_bytes(min_vram_gb="inf")),
+                ("power-str-1e400.json", mutated_bytes(max_power_w="1e400")),
+                ("timeout-bool.json", mutated_bytes(signal_timeout=True)),
+                ("timeout-str.json", mutated_bytes(signal_timeout="5")),
+                ("signals-file.json", mutated_bytes(signals_file=f"/tmp/{sentinel}{ctrl}")),
             ]
+            paths: list[tuple[str, Path]] = [("directory", dir_path)]
             for name, content in bad_cases:
                 target = tmp_dir / name
                 if content is not None:
                     target.write_bytes(content)
-                res = self._run_cli("--scenario", str(target), "--json")
-                self.assertEqual(res.returncode, 1, name)
-                self.assertEqual(res.stderr, "", name)
-                err_payload = json.loads(res.stdout)
-                self.assertFalse(err_payload["ok"], name)
-                self.assertNotIn("Traceback", res.stdout)
-                self.assertNotIn(str(tmp_dir), res.stdout)
-                self.assertNotIn(sentinel, res.stdout)
+                paths.append((name, target))
+
+            for label, target in paths:
+                for want_json in (False, True):
+                    args = ["--scenario", str(target), *(["--json"] if want_json else [])]
+                    res = self._run_cli(*args)
+                    self.assertEqual(res.returncode, 1, f"{label} json={want_json}")
+                    combined = res.stdout + res.stderr
+                    self._assert_no_control_chars(combined, f"{label} json={want_json}")
+                    self.assertNotIn("Traceback", combined, label)
+                    self.assertNotIn(str(tmp_dir), combined, label)
+                    self.assertNotIn(sentinel, combined, label)
+                    if want_json:
+                        self.assertEqual(res.stderr, "", label)
+                        err_payload = self._parse_strict_json(res.stdout)
+                        self.assertFalse(err_payload["ok"], label)
+                    else:
+                        self.assertEqual(res.stdout, "", label)
+                        self.assertTrue(res.stderr.startswith("FAIL: "), label)
+
+            # Bad CLI flags containing sentinels/paths/control characters
+            bad_cli = f"--bogus-{sentinel}-{tmp_dir}{ctrl}"
+            for want_json in (False, True):
+                args = [bad_cli, *(["--json"] if want_json else [])]
+                res = self._run_cli(*args)
+                self.assertEqual(res.returncode, 1)
+                combined = res.stdout + res.stderr
+                self._assert_no_control_chars(combined, f"bad_cli json={want_json}")
+                self.assertNotIn(sentinel, combined)
+                self.assertNotIn(str(tmp_dir), combined)
+                if want_json:
+                    self.assertEqual(res.stderr, "")
+                    self.assertFalse(self._parse_strict_json(res.stdout)["ok"])
+                else:
+                    self.assertEqual(res.stdout, "")
+
+    def test_cli_outputs_and_sanitized_errors(self) -> None:
+        res_zh = self._run_cli("--preset", "typical-overnight")
+        self.assertEqual(res_zh.returncode, 0, res_zh.stderr)
+        self.assertIn("离线闲时策略预演", res_zh.stdout)
+        self.assertIn("typical-overnight", res_zh.stdout)
+        self.assertIn("时长守恒校验：通过（差额 0s）", res_zh.stdout)
+        self.assertIn("未覆盖策略与限制", res_zh.stdout)
+        self.assertNotIn("0x", res_zh.stdout)
+        self._assert_no_control_chars(res_zh.stdout, "preset zh stdout")
+
+        res_json = self._run_cli("--preset", "typical-overnight", "--json")
+        self.assertEqual(res_json.returncode, 0, res_json.stderr)
+        parsed = self._parse_strict_json(res_json.stdout)
+        self.assertTrue(parsed["ok"])
+        self.assertEqual(parsed["scenario_name"], "typical-overnight")
+        self.assertTrue(parsed["summary"]["duration_conserved"])
+        self.assertFalse(parsed["real_orders_taken"])
 
 
 if __name__ == "__main__":

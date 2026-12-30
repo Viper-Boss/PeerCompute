@@ -9,7 +9,8 @@
 - 直接复用基线（`claude/node-loss-limits` @ `9afab84bf4444f79b14e92ebe3e8c55257c762de`）的 `peercompute.idle.IdleGuard`、`idle.allow`、`idle.write_signals`、`idle.read_signals`、`idle.obstacles` 以及 `ProviderConfig.model_validate`。
 - 通过确定性假时钟（`wall`、`clock`、`minute`）与临时目录（`tempfile.TemporaryDirectory()`）写入/读取合成信号和授权文件，退出后自动清理。
 - 使用 `StubService` + `NoOpListingStore`（将当日变更计数固定为上限，使 `IdleGuard._spend()` 恒返回 `False`）+ `NoOpChain`（任何写入调用直接抛错），确保零链上交易、零签名。
-- 严格拒绝自定义场景 JSON 中的 `idle.signals_file` 字段、非法 UTF-8/JSON、`NaN`/`Infinity`、超过 `100` 位超长整数、时间段空洞/重叠及非法 `IdleConfig`，不泄露本地路径、原始私有值或堆栈。
+- 仅内置预设（`--preset`）使用可信的 `scenario_name` / `description`。所有自定义 `--scenario` 文件统一匿名化为 `scenario_name: "custom"`、`description: ""`（中文终端显示“自定义场景（已匿名）”），即使伪造内置预设名也不例外。成功输出、校验错误与命令行参数错误均不回显自由文本、本地路径、堆栈或控制字符。
+- 严格要求 `idle.enabled` 为 JSON 布尔 `true`（拒绝 `"false"`、`"true"`、`1`、`0`、`false`）。严格拒绝 `idle.signals_file`、未知 `idle` 键、非严格整数/布尔策略字段、非法 UTF-8/JSON、`NaN`/`Infinity`、`1e400`/`-1e400` 等溢出浮点、超过 `100` 位超长整数，并强制输出严格 RFC 8259 JSON（`allow_nan=False`）。
 
 ## 2. 严格区分：瞬时条件 vs Guard 模拟开放 vs 真实接单
 
@@ -59,7 +60,7 @@ UV_PYTHON_INSTALL_DIR=<isolated-tools>/uv-python UV_CACHE_DIR=<isolated-tools>/u
 - 信号缺失（`04:15`）与恢复（`04:30` → `04:31`）。
 - 本机突然变忙（`05:30`：`owner_active` + `other_jobs`）及连续空闲等待（`06:00`–`06:10` + `06:10`–`06:11` 稳定期）。
 
-**单元测试**：`.venv/bin/python -m unittest discover -s tools/idle-replay -p "test_*.py" -v` → **`7 / 7` 通过**（含事件驱动与逐秒 `IdleGuard.tick()` 逐段完全等价验证）。
+**单元测试**：`.venv/bin/python -m unittest discover -s tools/idle-replay -p "test_*.py" -v` → **`10 / 10` 通过**（含事件驱动与逐秒 `IdleGuard.tick()` 完全等价校验、预设名防伪造、自定义成功/失败隐私哨兵与控制字符零泄露、严格 `idle.enabled === true` 及 `1e400`/非有限数拒绝）。
 
 ## 5. 未覆盖策略与限制
 

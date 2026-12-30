@@ -9,7 +9,8 @@
 - Directly imports and drives `peercompute.idle.IdleGuard`, `idle.allow`, `idle.write_signals`, `idle.read_signals`, `idle.obstacles`, and `ProviderConfig.model_validate` from the baseline (`claude/node-loss-limits` @ `9afab84bf4444f79b14e92ebe3e8c55257c762de`).
 - Uses deterministic fake clocks (`wall`, `clock`, `minute`) and an ephemeral `tempfile.TemporaryDirectory()` for synthetic signal and consent files.
 - Uses a `StubService` + `NoOpListingStore` (whose daily change counter is always saturated so `IdleGuard._spend()` always returns `False`) + `NoOpChain` (raises on any write attempt), guaranteeing zero chain writes or signatures.
-- Strictly rejects any user-supplied `idle.signals_file` field, invalid UTF-8/JSON, `NaN`/`Infinity`, integers over `100` digits, non-contiguous/overlapping segments, and invalid `IdleConfig` values without leaking local paths, raw private values, or tracebacks.
+- Only built-in presets (`--preset`) emit trusted `scenario_name` / `description` metadata. Custom `--scenario` files are always anonymized to `scenario_name: "custom"` / `description: ""` (and `"自定义场景（已匿名）"` in Chinese terminal output), even if `name` matches a built-in preset name. Success, validation errors, and argument-parsing errors never echo user free text, local paths, tracebacks, or control characters.
+- Strictly requires `idle.enabled` to be JSON boolean `true` (rejects `"false"`, `"true"`, `1`, `0`, `false`). Rejects any user-supplied `idle.signals_file`, unknown `idle` keys, non-strict numeric/boolean policy fields, invalid UTF-8/JSON, `NaN`/`Infinity`, overflowing floats such as `1e400`/`-1e400`, integers over `100` digits, and emits strict RFC 8259 JSON (`allow_nan=False`).
 
 ## 2. Eligible Conditions vs Guard Open vs Real Orders
 
@@ -59,7 +60,7 @@ UV_PYTHON_INSTALL_DIR=<isolated-tools>/uv-python UV_CACHE_DIR=<isolated-tools>/u
 - Missing signal (`04:15`) and clean recovery (`04:30` → `04:31`).
 - Sudden local busy (`05:30`: `owner_active` + `other_jobs`) followed by continuous idle ramp (`06:00`–`06:10`) + settle (`06:10`–`06:11`).
 
-**Unit tests**: `.venv/bin/python -m unittest discover -s tools/idle-replay -p "test_*.py" -v` → **`7 / 7` passed** (including exact bit-for-bit equivalence between event-driven stepping and a naive 1-second-per-tick loop calling `IdleGuard.tick()`).
+**Unit tests**: `.venv/bin/python -m unittest discover -s tools/idle-replay -p "test_*.py" -v` → **`10 / 10` passed** (including exact bit-for-bit equivalence between event-driven stepping and a naive 1-second-per-tick loop calling `IdleGuard.tick()`, preset-name spoofing protection, custom success/failure privacy-sentinel and control-character sanitization, strict `idle.enabled === true`, and `1e400`/non-finite rejection).
 
 ## 5. Uncovered Policies & Limitations
 

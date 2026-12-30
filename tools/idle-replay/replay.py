@@ -31,9 +31,26 @@ from peercompute.config import ProviderConfig  # noqa: E402
 
 BASE_EPOCH = 1_700_000_000  # fixed synthetic epoch for deterministic wall clock
 MAX_INT_DIGITS = 100
+MAX_FLOAT_LEN = 100
 MAX_DURATION_SECONDS = 7 * 86400
 MAX_SEGMENTS = 500
 VALID_MODES = frozenset(("live", "stale", "missing", "corrupt"))
+IDLE_INT_FIELDS = frozenset((
+    "signal_timeout",
+    "min_idle_seconds",
+    "margin_percent",
+    "settle_seconds",
+    "listing_lifetime",
+    "withdraw_after",
+    "min_change_interval",
+    "max_changes_per_day",
+))
+IDLE_FLOAT_FIELDS = frozenset((
+    "min_vram_gb",
+    "max_power_w",
+    "max_temperature_c",
+))
+IDLE_ALLOWED_KEYS = frozenset(("enabled", "listing", "hours", *IDLE_INT_FIELDS, *IDLE_FLOAT_FIELDS))
 ALLOWED_SCENARIO_KEYS = frozenset((
     "name",
     "description",
@@ -127,7 +144,12 @@ def _is_strict_bool(value: Any) -> bool:
 
 
 def _is_finite_number(value: Any) -> bool:
-    return type(value) in (int, float) and math.isfinite(float(value))
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
 
 
 def _parse_int(raw: str) -> int:
@@ -137,8 +159,28 @@ def _parse_int(raw: str) -> int:
     return int(raw)
 
 
+def _parse_float(raw: str) -> float:
+    if len(raw) > MAX_FLOAT_LEN:
+        raise ValueError("float exceeds maximum length limit")
+    val = float(raw)
+    if not math.isfinite(val):
+        raise ValueError("non-finite or overflowing JSON number is not allowed")
+    return val
+
+
+def _dumps_strict_json(payload: Any) -> str:
+    return json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False)
+
+
 def _reject_constant(_token: str) -> Any:
     raise ValueError("non-finite JSON constant is not allowed")
+
+
+class _SanitizedArgumentParser(argparse.ArgumentParser):
+    """Prevents argparse from echoing raw flags, paths, or control characters."""
+
+    def error(self, message: str) -> None:  # noqa: ARG002
+        raise ReplayError("invalid command-line arguments")
 
 
 def _calm_segment(start_s: int, end_s: int, label: str, **overrides: Any) -> dict[str, Any]:
@@ -308,7 +350,7 @@ class StubService:
         return not self.shared_hardware_busy
 
 
-def validate_scenario(raw: Any) -> dict[str, Any]:
+def validate_scenario(raw: Any, *, trusted_preset: str | None = None) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise ReplayError("scenario must be a JSON object")
     for k in raw.keys():
@@ -318,12 +360,24 @@ def validate_scenario(raw: Any) -> dict[str, Any]:
     if unknown:
         raise ReplayError(f"scenario contains {len(unknown)} unsupported key(s)")
 
-    name = raw.get("name", "custom")
-    if not isinstance(name, str) or not name.strip() or len(name) > 80:
-        raise ReplayError("scenario.name must be a non-empty string (<= 80 chars)")
-    description = raw.get("description", "")
-    if not isinstance(description, str) or len(description) > 400:
-        raise ReplayError("scenario.description must be a string (<= 400 chars)")
+    if "name" in raw:
+        raw_name = raw["name"]
+        if not isinstance(raw_name, str) or not raw_name.strip() or len(raw_name) > 80:
+            raise ReplayError("scenario.name must be a non-empty string (<= 80 chars)")
+    if "description" in raw:
+        raw_desc = raw["description"]
+        if not isinstance(raw_desc, str) or len(raw_desc) > 400:
+            raise ReplayError("scenario.description must be a string (<= 400 chars)")
+
+    if trusted_preset is not None:
+        if trusted_preset not in PRESETS:
+            raise ReplayError("unknown built-in preset")
+        name = trusted_preset
+        description = PRESETS[trusted_preset]["description"]
+    else:
+        # Never echo user-supplied free text (name/description) from custom scenarios.
+        name = "custom"
+        description = ""
 
     duration = raw.get("duration_seconds", 86400)
     if not _is_strict_int(duration) or duration <= 0 or duration > MAX_DURATION_SECONDS:
@@ -345,18 +399,45 @@ def validate_scenario(raw: Any) -> dict[str, Any]:
             raise ReplayError("idle contains a non-string key")
     if "signals_file" in idle_cfg:
         raise ReplayError("idle.signals_file is forbidden in offline replay (synthetic temp file only)")
+    idle_unknown = set(idle_cfg.keys()) - IDLE_ALLOWED_KEYS
+    if idle_unknown:
+        raise ReplayError(f"idle contains {len(idle_unknown)} unsupported key(s)")
+
+    if idle_cfg.get("enabled") is not True:
+        raise ReplayError("idle.enabled must be JSON boolean true")
+
+    for field_name in IDLE_INT_FIELDS:
+        if field_name in idle_cfg and not _is_strict_int(idle_cfg[field_name]):
+            raise ReplayError(f"idle.{field_name} must be strict int")
+
+    for field_name in IDLE_FLOAT_FIELDS:
+        if field_name in idle_cfg:
+            val = idle_cfg[field_name]
+            if not _is_finite_number(val) or not (0.0 < float(val) < 1e9):
+                raise ReplayError(f"idle.{field_name} must be a finite number in (0, 1e9)")
+
+    if "listing" in idle_cfg and type(idle_cfg["listing"]) is not str:
+        raise ReplayError("idle.listing must be a string")
+
+    if "hours" in idle_cfg:
+        hours = idle_cfg["hours"]
+        if type(hours) is not list or not all(type(h) is str for h in hours):
+            raise ReplayError("idle.hours must be a list of strings")
 
     # Validate against real ProviderConfig / IdleConfig using a placeholder path
     try:
-        ProviderConfig.model_validate({
+        validated = ProviderConfig.model_validate({
             **SYNTHETIC_BASE_CONFIG,
             "idle": {**idle_cfg, "signals_file": "synthetic-placeholder.json"},
         })
     except ValidationError:
         raise ReplayError("idle configuration failed ProviderConfig/IdleConfig validation") from None
 
-    if not idle_cfg.get("enabled", False):
-        raise ReplayError("idle.enabled must be true for IdleGuard replay")
+    if validated.idle is None or validated.idle.enabled is not True:
+        raise ReplayError("idle.enabled must be JSON boolean true")
+    for field_name in IDLE_FLOAT_FIELDS:
+        if not math.isfinite(getattr(validated.idle, field_name)):
+            raise ReplayError(f"idle.{field_name} must be finite")
 
     segments = raw.get("segments")
     if not isinstance(segments, list) or not segments or len(segments) > MAX_SEGMENTS:
@@ -442,7 +523,7 @@ def validate_scenario(raw: Any) -> dict[str, Any]:
         raise ReplayError("segments must cover [0, duration_seconds) completely")
 
     return {
-        "name": name.strip(),
+        "name": name,
         "description": description,
         "duration_seconds": duration,
         "start_minute": start_minute,
@@ -493,8 +574,19 @@ def _write_segment_signal(signals_path: Path, seg: dict[str, Any], wall_ts: floa
     )
 
 
-def replay_scenario(raw_scenario: dict[str, Any], *, naive_1s: bool = False) -> dict[str, Any]:
-    scenario = validate_scenario(raw_scenario)
+def replay_preset(preset_name: str, *, naive_1s: bool = False) -> dict[str, Any]:
+    if preset_name not in PRESETS:
+        raise ReplayError("unknown built-in preset")
+    return replay_scenario(PRESETS[preset_name], trusted_preset=preset_name, naive_1s=naive_1s)
+
+
+def replay_scenario(
+    raw_scenario: dict[str, Any],
+    *,
+    trusted_preset: str | None = None,
+    naive_1s: bool = False,
+) -> dict[str, Any]:
+    scenario = validate_scenario(raw_scenario, trusted_preset=trusted_preset)
     duration = scenario["duration_seconds"]
     start_minute = scenario["start_minute"]
 
@@ -710,9 +802,10 @@ def replay_scenario(raw_scenario: dict[str, Any], *, naive_1s: bool = False) -> 
 def render_zh(result: dict[str, Any]) -> str:
     s = result["summary"]
     p = result["policy"]
+    display_name = result["scenario_name"] if result["scenario_name"] in PRESETS else "自定义场景（已匿名）"
     lines = [
         "【离线闲时策略预演 · 仅合成模拟，不代表真实接单】",
-        f"场景：{result['scenario_name']}（总时长 {format_duration(result['duration_seconds'])}）",
+        f"场景：{display_name}（总时长 {format_duration(result['duration_seconds'])}）",
         f"策略：时段 {p['hours'] or ['全天']} | 连续空闲 >= {p['min_idle_seconds']}s | 显存 >= {p['min_vram_gb']}GB | 功耗 <= {p['max_power_w']}W | 温度 <= {p['max_temperature_c']}°C | 回差 {p['margin_percent']}% | 稳定期 {p['settle_seconds']}s | 信号超时 {p['signal_timeout']}s",
         f"授权状态：{'已模拟授权' if result['consent_granted'] else '未授权'}",
         "",
@@ -759,18 +852,34 @@ def _read_json_file(path: Path) -> tuple[Any, str | None]:
     except OSError:
         return None, "failed to read scenario file"
     try:
-        data = json.loads(text, parse_int=_parse_int, parse_constant=_reject_constant)
+        data = json.loads(
+            text,
+            parse_int=_parse_int,
+            parse_float=_parse_float,
+            parse_constant=_reject_constant,
+        )
     except json.JSONDecodeError as exc:
         return None, f"invalid JSON syntax at line {exc.lineno}, column {exc.colno}"
     except ValueError:
-        return None, "invalid JSON numeric value (overly long integer or non-finite constant)"
+        return None, "invalid JSON numeric value (overly long number, overflow, or non-finite constant)"
     except RecursionError:
         return None, "JSON nesting depth exceeded"
     return data, None
 
 
+def _emit_error(message: str, want_json: bool) -> int:
+    if want_json:
+        print(_dumps_strict_json({"ok": False, "errors": [message]}))
+    else:
+        print(f"FAIL: {message}", file=sys.stderr)
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    want_json = "--json" in raw_argv
+
+    parser = _SanitizedArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
     group.add_argument(
         "--preset",
@@ -786,43 +895,39 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--list-presets", action="store_true", help="list built-in presets and exit")
     parser.add_argument("--json", action="store_true", help="output sanitized JSON")
-    args = parser.parse_args(argv)
-
-    if args.list_presets:
-        items = [{"name": k, "description": v["description"]} for k, v in PRESETS.items()]
-        if args.json:
-            print(json.dumps({"ok": True, "presets": items}, ensure_ascii=False, indent=2))
-        else:
-            for item in items:
-                print(f"{item['name']}: {item['description']}")
-        return 0
-
-    if args.scenario is not None:
-        raw, load_err = _read_json_file(args.scenario)
-        if load_err is not None:
-            if args.json:
-                print(json.dumps({"ok": False, "errors": [load_err]}, ensure_ascii=False, indent=2))
-            else:
-                print(f"FAIL: {load_err}", file=sys.stderr)
-            return 1
-    else:
-        raw = PRESETS[args.preset]
 
     try:
-        result = replay_scenario(raw)
+        args = parser.parse_args(raw_argv)
     except ReplayError as exc:
-        msg = str(exc)
-        if args.json:
-            print(json.dumps({"ok": False, "errors": [msg]}, ensure_ascii=False, indent=2))
-        else:
-            print(f"FAIL: {msg}", file=sys.stderr)
-        return 1
+        return _emit_error(str(exc), want_json)
 
-    if args.json:
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-    else:
-        print(render_zh(result))
-    return 0
+    try:
+        if args.list_presets:
+            items = [{"name": k, "description": v["description"]} for k, v in PRESETS.items()]
+            if args.json:
+                print(_dumps_strict_json({"ok": True, "presets": items}))
+            else:
+                for item in items:
+                    print(f"{item['name']}: {item['description']}")
+            return 0
+
+        if args.scenario is not None:
+            raw, load_err = _read_json_file(args.scenario)
+            if load_err is not None:
+                return _emit_error(load_err, args.json)
+            result = replay_scenario(raw)
+        else:
+            result = replay_preset(args.preset)
+
+        if args.json:
+            print(_dumps_strict_json(result))
+        else:
+            print(render_zh(result))
+        return 0
+    except ReplayError as exc:
+        return _emit_error(str(exc), want_json)
+    except Exception:
+        return _emit_error("internal replay error", want_json)
 
 
 if __name__ == "__main__":
