@@ -39,6 +39,7 @@ class Node {
   get children() { return this.kids; }
   get firstElementChild() { return this.kids[0]; }
   get lastElementChild() { return this.kids[this.kids.length - 1]; }
+  get lastChild() { return this.kids[this.kids.length - 1]; }
   get textContent() { return this.own + this.kids.map(k => k.textContent ?? k).join(" "); }
   set textContent(text) { this.own = String(text); this.kids = []; }
   get seen() { return this.hidden ? "" : [this.own, ...this.kids.map(k => k.seen ?? k)].filter(Boolean).join(" | "); }
