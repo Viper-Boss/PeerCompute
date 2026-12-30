@@ -40,6 +40,20 @@ print(json.dumps({"rows": rows, "counts": counts, "bought": bought, "from": sys.
 """
 
 
+# What Windows does for `os.open`: a file that is opened for reading and writing, and not as a binary one, loses a last 0x1A.
+LIKE_WINDOWS = """
+import os
+def _like_windows(path, flags, *more, real=os.open, binary=getattr(os, "O_BINARY", 1 << 30), **named):
+    handle = real(path, flags & ~binary if os.name != "nt" else flags, *more, **named)
+    if flags & os.O_RDWR and not flags & binary and (size := os.fstat(handle).st_size):
+        os.lseek(handle, size - 1, os.SEEK_SET)
+        if os.read(handle, 1) == b"\\x1a":
+            os.ftruncate(handle, size - 1)
+        os.lseek(handle, 0, os.SEEK_SET)
+    return handle
+"""
+
+
 @pytest.fixture(params=FORMAT)
 def earlier(request, tmp_path):
     """Runs a script with the source of an earlier version, taken from the history of this repository."""
@@ -62,6 +76,16 @@ def rows(path, table="orders"):
         return {r["id"]: dict(r) for r in db.execute(f"SELECT * FROM {table}")}
     finally:
         db.close()
+
+
+def ends_with_1a(path):
+    """Gives the orders a deadline whose last byte is 0x1A. The last column of the last order is the end of the file."""
+    db = sqlite3.connect(path)
+    for (order_id,) in db.execute("SELECT id FROM orders").fetchall():
+        db.execute("UPDATE orders SET deliver_by=(COALESCE(deliver_by, pay_by) & ~255) | 26 WHERE id=?", (order_id,))
+    db.commit()
+    db.close()
+    return path.read_bytes()[-1] == 0x1A
 
 
 def files(home):
@@ -112,6 +136,41 @@ def test_orders_of_this_version_are_read_with_the_file_that_rollback_writes(earl
     assert rows(seller / "orders.sqlite") == before and w.backend.calls == 3
     w.buyer.collect(orders["paid"], wait=5)
     assert w.backend.calls == 4 and upgrade._format(seller) == store.FORMAT
+
+
+def test_last_byte_of_the_database_is_an_order_and_not_the_end_of_a_text(world, monkeypatch):
+    """Windows takes 0x1A at the end of a text file away. This version opens the database as what it is."""
+    path = world.tmp / "seller" / "orders.sqlite"
+    for prompt in ("one", "two", "three"):
+        world.buyer.collect(world.buy(prompt), wait=5)
+    world.provider.store.close()
+    assert ends_with_1a(path)
+    before = rows(path)
+    if os.name != "nt":
+        monkeypatch.setattr(os, "O_BINARY", 1 << 30, raising=False)
+        made = {}
+        exec(LIKE_WINDOWS, made)
+        monkeypatch.setattr(os, "open", made["_like_windows"])
+    Store(path).close()
+    assert rows(path) == before
+
+
+def test_the_earlier_program_cuts_nothing_off_after_a_rollback(earlier, world):
+    w = world
+    w.deployment.save(w.tmp / "new.json")
+    orders = [w.buy(prompt) for prompt in ("one", "two", "three")]
+    for order in orders:
+        w.buyer.collect(order, wait=5)
+    w.provider.store.close()
+    seller = w.tmp / "seller"
+    assert ends_with_1a(seller / "orders.sqlite")
+    before = rows(seller / "orders.sqlite")
+    upgrade.rollback(seller, w.provider.chain, w.tmp / "new.json", FORMAT[earlier.revision], w.tmp / "old.json")
+    script = (LIKE_WINDOWS + "os.open = _like_windows\n" if os.name != "nt" else "") + READS
+    said = earlier(script, w.rpc, w.tmp / "old.json", seller, w.buyer_home, said=json.dumps(sorted(before)))
+    assert said.returncode == 0, said.stderr
+    assert {i: r["deliver_by"] for i, r in json.loads(said.stdout)["rows"].items()} == {i: r["deliver_by"] for i, r in before.items()}
+    assert rows(seller / "orders.sqlite") == before
 
 
 def test_orders_by_use_in_the_same_database_survive_it(earlier, rpc, tmp_path):

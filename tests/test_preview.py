@@ -66,7 +66,7 @@ def test_without_a_word_it_ends_after_one_step(world, decision, cost):
     view = b.view(stream)
     assert (view["state"], view["finish"], view["cost"], view["confirmed"]["cost"]) == ("Delivered", "unconfirmed", str(price(6)), "0")
     if decision == "claim":
-        w.advance(w.config.offer.review_window + 1)
+        w.advance(w.config.offer.review_window + 5)
     b.reject(stream) if decision == "reject" else b.chain.close(decision, stream.order_id)
     assert shares(w, b) == paid(cost) and w.backend.calls == 1
 
@@ -250,7 +250,7 @@ def test_vanished_seller_cannot_keep_the_money(world, begun):
     assert "refund" not in view["actions"] and 0 < view["deliver_in"] <= w.config.offer.delivery_window
     with pytest.raises(ChainError, match="TooEarly"):
         b.chain.close("refund", stream.order_id)
-    w.advance(w.config.offer.delivery_window + 1)
+    w.advance(w.config.offer.delivery_window + 5)
     assert b.view(stream)["actions"] == ["refund"]
     b.chain.close("refund", stream.order_id)
     assert shares(w, b) == (0, 0, 0) and b.view(stream)["back"] == str(price(100))

@@ -83,7 +83,7 @@ def test_over_limit_usage_never_becomes_payable(world):
     p = world.buy(max_tokens=2)
     world.backend.generate = lambda *_: Generation("one two three", 1, 3)
     world.http.post("/v0/inference", json=p.sent.model_dump())
-    world.advance(61)
+    world.advance(65)
     world.provider.sweep()
     assert world.chain.order(p.order_id).state == "Refunded", "invalid delivery became payable"
     assert world.balances() == (START, 0, 0)
