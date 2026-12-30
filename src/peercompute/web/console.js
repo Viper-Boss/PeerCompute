@@ -15,14 +15,16 @@ async function refresh(forms) {
   try {
     ghosts($("live"));
     const {status, owner} = await api("state");
+    incomeStale = false;
     recovered($("live"));
     $("who").textContent = "余额 " + usd(status.balance) + " · 卖家地址 " + brief(status.seller);
     showLive(status, owner);
     working = [status.metered, status.staged].some(k => k && k.orders.some(x => x.state === "running"));
     showListings(owner);
     if ($("cap-now")) redraw($("cap-now"), () => showCapNow(owner));  // a moving price moves these, too
-    const rejected = owner.income && owner.income.earned.rejected;
-    const open = rejected === null ? null : owner.income.waiting.orders + "/" + owner.income.working.orders;
+    const inc = readIncomeSummary(owner.income);
+    const rejected = inc ? inc.earned.rejected_orders : null;
+    const open = inc ? inc.waiting.orders + "/" + inc.working.orders : null;
     // A new rejection can be answered at once. The other orders wait while one of them is being read.
     if (rejected !== null && (rejected !== known || open !== held && !shownCase)) { known = rejected; held = open; loadCases(); }
     if (forms || shown === null) {
@@ -35,6 +37,7 @@ async function refresh(forms) {
       toast("设置在别处改过。保存前请先刷新页面。", true);
     }
   } catch (error) {
+    markIncomeStale();
     failed($("live"), error, () => refresh());
   } finally {
     timer = setTimeout(() => refresh(), working ? 1200 : 4000);
@@ -62,13 +65,18 @@ function send(path, body = {}) {
   }});
 }
 
-let liveText = "";
+let liveText = "", incomeText = "";
 function showLive(s, o) {
   const text = JSON.stringify([s.paused, s.quotes, s.recovery, s.capacity, s.fleet && {...s.fleet, as_of: Math.floor(s.fleet.as_of / 20)}, s.idle && [s.idle.open, s.idle.reasons], s.price.price, s.price.source, s.price.status, s.speed, s.queue, s.announced && s.announced.listings.map(x => ({...x, at: Math.floor(x.at / 10), valid_for_s: 0})), s.metered, s.staged, o.income && {...o.income, block: 0, as_of: 0}, o.idle, o.orders.map(x => ({...x, until: null}))]);
-  if (text === liveText) return;
-  liveText = text;
-  redraw($("live"), () => showState(s, o));
-  redraw($("income"), () => showIncome(s, o));
+  if (text !== liveText) {
+    liveText = text;
+    redraw($("live"), () => showState(s, o));
+  }
+  const incKey = JSON.stringify([o.income, s.staged, s.metered, o.orders.map(x => ({...x, until: null})), Boolean(o.listings && o.listings.some(l => l.state === "active"))]);
+  if (incKey !== incomeText) {
+    incomeText = incKey;
+    redraw($("income"), () => showIncome(s, o));
+  }
 }
 function idleLine(s, i) {
   if (!i) return "只能手动接单";
@@ -139,26 +147,122 @@ function showState(s, o) {
     if (!f.confirmed) note(box, "联系不到超过半数的机器，不能确认空位，所以拒接新单。已占好位的订单照常完成。", "amber");
   }
 }
+const INCOME_SUMMARY_FORMAT = "peercompute.seller_income_summary";
+const INCOME_SUMMARY_VERSION = 1;
+const INCOME_DECIMALS = 6;
+const MAX_UNIX_SECONDS = 8640000000000;
+let incomeSummary = null, incomeStale = false;
+
+function readIncomeSummary(raw) {
+  const own = (obj, k) => Object.prototype.hasOwnProperty.call(obj, k);
+  const plainObj = v => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+  const safeUint = v => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+  const unixSec = v => safeUint(v) && v <= MAX_UNIX_SECONDS;
+  const microStr = v => typeof v === "string" && /^(0|[1-9]\d*)$/.test(v);
+  if (!plainObj(raw) || !own(raw, "block") || !safeUint(raw.block) || !own(raw, "as_of") || !unixSec(raw.as_of)) return null;
+  if (!own(raw, "earned") || !plainObj(raw.earned) || !own(raw, "waiting") || !plainObj(raw.waiting) || !own(raw, "working") || !plainObj(raw.working)) return null;
+  const e = raw.earned, w = raw.waiting, k = raw.working;
+  if (!own(e, "net") || !microStr(e.net) || !own(e, "last_day") || !microStr(e.last_day) || !own(e, "fee") || !microStr(e.fee) || !own(e, "kept") || !microStr(e.kept)) return null;
+  if (!own(e, "orders") || !safeUint(e.orders) || !own(e, "rejected") || !safeUint(e.rejected) || !own(e, "refunded") || !safeUint(e.refunded)) return null;
+  if (!own(w, "net") || !microStr(w.net) || !own(w, "orders") || !safeUint(w.orders) || !own(w, "claim_from") || !(w.claim_from === null || unixSec(w.claim_from))) return null;
+  if (!own(k, "at_most") || !microStr(k.at_most) || !own(k, "orders") || !safeUint(k.orders)) return null;
+  return {
+    format: INCOME_SUMMARY_FORMAT,
+    format_version: INCOME_SUMMARY_VERSION,
+    asset: {
+      name: COIN,
+      simulated: true,
+      decimals: INCOME_DECIMALS,
+      amount_unit: "micro_unit",
+      amount_encoding: "base10_integer_string",
+    },
+    snapshot: {
+      as_of_unix: raw.as_of,
+      as_of_iso: new Date(raw.as_of * 1000).toISOString(),
+      block: raw.block,
+    },
+    earned: {
+      net_micro: e.net,
+      last_day_micro: e.last_day,
+      fee_micro: e.fee,
+      kept_owed_micro: e.kept,
+      settled_orders: e.orders,
+      rejected_orders: e.rejected,
+      refunded_orders: e.refunded,
+    },
+    waiting: {
+      net_micro: w.net,
+      orders: w.orders,
+      claim_from_unix: w.claim_from,
+      claim_from_iso: w.claim_from === null ? null : new Date(w.claim_from * 1000).toISOString(),
+    },
+    working: {
+      at_most_micro: k.at_most,
+      orders: k.orders,
+    },
+    accounting_notes: {
+      kept_owed_excluded_from_net: true,
+      waiting_and_working_excluded_from_earned: true,
+    },
+  };
+}
+function markIncomeStale() {
+  incomeSummary = null;
+  incomeStale = true;
+  incomeText = "";
+  const btn = $("export-income");
+  if (btn) btn.disabled = true;
+  const noteNode = $("export-income-note");
+  if (noteNode) noteNode.textContent = "连接已断开，当前显示的是旧快照，已停用下载以避免导出失效数据。恢复连接并刷新后再试。";
+}
+function downloadIncomeSummary() {
+  if (incomeStale || !incomeSummary) return;
+  const payload = JSON.stringify(incomeSummary, null, 2) + "\n";
+  const stamp = incomeSummary.snapshot.as_of_iso.replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+  const filename = "peercompute-income-summary-b" + incomeSummary.snapshot.block + "-" + stamp + ".json";
+  const url = URL.createObjectURL(new Blob([payload], {type: "application/json;charset=utf-8"}));
+  const link = el("a");
+  link.href = url;
+  link.download = filename;
+  link.rel = "noopener";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast("已下载收益摘要（含金额汇总，请妥善保管）。");
+}
+
 // Three figures that are never added up: what arrived, what waits for the buyer, and what is still being worked on.
 function showIncome(s, o) {
-  const root = $("income"), i = o.income;
+  const root = $("income"), raw = o.income, summary = incomeStale ? null : readIncomeSummary(raw);
+  incomeSummary = summary;
   root.replaceChildren();
-  const box = el("div", "panel stack", null, root), top = el("div", "row spread", null, box);
-  el("h2", "", "收益与待结算", top);
-  el("span", "small dim", i ? "按测试链记录统计，截至 " + moment(i.as_of) : "", top);
-  if (!i) note(box, "暂时读不到测试链上的收益记录。订单不受影响，会自动重试。", "amber").setAttribute("role", "status");
-  else {
+  const box = el("div", "panel stack", null, root), top = el("div", "row spread", null, box), head = el("div", "row", null, top);
+  el("h2", "", "收益与待结算", head);
+  const exportBtn = el("button", "plain", "下载收益摘要", head);
+  exportBtn.type = "button";
+  exportBtn.id = "export-income";
+  exportBtn.disabled = !summary;
+  exportBtn.addEventListener("click", downloadIncomeSummary);
+  el("span", "small dim", summary ? "按测试链记录统计，截至 " + moment(summary.snapshot.as_of_unix) : "", top);
+  if (raw == null) {
+    note(box, "暂时读不到测试链上的收益记录。订单不受影响，会自动重试。", "amber").setAttribute("role", "status");
+    el("p", "small dim", "暂无有效收益快照，暂不可下载收益摘要。", box).id = "export-income-note";
+  } else if (!summary) {
+    note(box, "收益快照字段异常，暂不展示或下载，避免误报为零。请稍后刷新核对。", "amber").setAttribute("role", "status");
+    el("p", "small dim", "当前快照字段异常，已停用收益摘要下载，不以零替代。", box).id = "export-income-note";
+  } else {
+    const e = summary.earned, w = summary.waiting, k = summary.working;
     tiles(box, [
-      ["已到账（净得）", money(i.earned.net), COIN + "，已扣维护费 " + money(i.earned.fee)],
-      ["近 24 小时到账", money(i.earned.last_day), COIN],
-      ["待结算", money(i.waiting.net), COIN + "，" + i.waiting.orders + " 单等买家决定" + (i.waiting.claim_from ? "；最早 " + moment(i.waiting.claim_from) + " 后可自行收款" : "")],
-      ["处理中，最多可得", money(i.working.at_most), COIN + "，" + i.working.orders + " 单"]]);
-    const e = i.earned, line = el("p", "small dim", "已结算 " + e.orders + " 单 · 被拒收 " + e.rejected + " 单 · 已退款 " + e.refunded + " 单。待结算和处理中都不是收入：买家仍可能拒收，没交付会全额退款。", box);
-    if (BigInt(e.kept)) {
-      note(box, "有 " + usd(e.kept) + " 没能转给你（可能当时币被暂停，或账户被冻结），没有算进已到账。款项由合约替你留着，只能转到你的地址。", "amber");
+      ["已到账（净得）", money(e.net_micro), COIN + "，已扣维护费 " + money(e.fee_micro)],
+      ["近 24 小时到账", money(e.last_day_micro), COIN],
+      ["待结算", money(w.net_micro), COIN + "，" + w.orders + " 单等买家决定" + (w.claim_from_unix !== null ? "；最早 " + moment(w.claim_from_unix) + " 后可自行收款" : "")],
+      ["处理中，最多可得", money(k.at_most_micro), COIN + "，" + k.orders + " 单"]]);
+    const line = el("p", "small dim", "已结算 " + e.settled_orders + " 单 · 被拒收 " + e.rejected_orders + " 单 · 已退款 " + e.refunded_orders + " 单。待结算和处理中都不是收入：买家仍可能拒收，没交付会全额退款。", box);
+    if (BigInt(e.kept_owed_micro)) {
+      note(box, "有 " + usd(e.kept_owed_micro) + " 没能转给你（可能当时币被暂停，或账户被冻结），没有算进已到账。款项由合约替你留着，只能转到你的地址。", "amber");
       button(el("div", "row", null, box), "领取待领款项", "do", async () => { const said = await send("collect"); toast(said.collected.length ? "已领取。" : "没有待领款项，可能已经领取过。"); await refresh(); }).id = "collect";
     }
-    if (e.rejected) { const go = el("a", "", "去看拒收与申诉", null); go.href = "#cases"; line.append(" ", go); }
+    if (e.rejected_orders) { const go = el("a", "", "去看拒收与申诉", null); go.href = "#cases"; line.append(" ", go); }
+    el("p", "small dim", "收益摘要仅在本地生成 JSON，不含地址、节点、订单或提示词；文件含金额汇总，请妥善保管。", box).id = "export-income-note";
   }
   if (s.staged) {
     el("h3", "", "按量订单", box);
