@@ -19,9 +19,9 @@
 
 | CLI `--mode` | Internal Name | Synchronization |
 | --- | --- | --- |
-| `serial` | `serial_control` | Fixed order completes first, then metered order runs sequentially. |
-| `natural` | `natural_parallel` | `threading.Barrier(2)` only at the HTTP business entry point (`POST /v0/inference` and `POST /v0/metered/start`); no backend barrier. |
-| `stress` | `synthetic_barrier_stress` | Entry-point `Barrier(2)` plus a completion `Barrier(2)` in `SimulatedBackend` right before returning, forcing concurrent seller submissions without modifying transaction logic or forging errors. |
+| `serial` | `serial_control` | `serial_control` | Fixed order completes first, then metered order runs sequentially (`backend_sync.required = false`). |
+| `natural` | `natural_parallel` | `natural_parallel` | Ordinary parallel: `threading.Barrier(2)` only at the HTTP business entry point (`POST /v0/inference` and `POST /v0/metered/start`); no backend barrier (`backend_sync.required = false`). |
+| `stress` | `synthetic_barrier_stress` | `synthetic_stress` | Synthetic stress: entry-point `Barrier(2)` plus explicit per-round backend completion `Barrier(2)` (`_SyncEvidence`), requiring BOTH workers to arrive and pass with distinct party indices `{0, 1}` and zero `BrokenBarrierError`/timeout (`backend_sync.required = true`). Any broken, timed-out, incomplete, or unknown sync fails the round and exits `1` even if both orders settle and conserve balances. |
 
 ## 3. Reproducible Commands
 
@@ -56,16 +56,16 @@ PATH="$PWD/contracts/node_modules/.bin:$PATH" .venv/bin/python -m unittest disco
 - **Acceptance harness** (`--mode all --way both --rounds 2 --json`, exit `0`):
   - Fixed price `250_001` (market fee `2_500`, net `247_501`) + metered `(5*100_003 + 7*400_033)//1000 = 2_900` (market fee `29`, net `2_871`) → `252_901` per round (`505_802` across 2 rounds).
 
-| Mode | Way | Passed / Rounds | 1 Run / Order | No Extra Pay | Warnings (`not_committed`, `pending`) | Buyer Spend | Seller Net | Fee (Expected) | Escrow Left | Conservation |
-| --- | --- | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
-| `serial_control` | `market` | `2/2` | `True` | `True` | `(0, 0)` | `505802` | `500744` | `5058 (5058)` | `0` | `True` |
-| `natural_parallel` | `market` | `2/2` | `True` | `True` | `(0, 0)` | `505802` | `500744` | `5058 (5058)` | `0` | `True` |
-| `synthetic_barrier_stress` | `market` | `2/2` | `True` | `True` | `(0, 0)` | `505802` | `500744` | `5058 (5058)` | `0` | `True` |
-| `serial_control` | `direct` | `2/2` | `True` | `True` | `(0, 0)` | `505802` | `505802` | `0 (0)` | `0` | `True` |
-| `natural_parallel` | `direct` | `2/2` | `True` | `True` | `(0, 0)` | `505802` | `505802` | `0 (0)` | `0` | `True` |
-| `synthetic_barrier_stress` | `direct` | `2/2` | `True` | `True` | `(0, 0)` | `505802` | `505802` | `0 (0)` | `0` | `True` |
+| Mode | Way | Passed / Rounds | Backend Sync Verified | 1 Run / Order | No Extra Pay | Warnings (`not_committed`, `pending`) | Buyer Spend | Seller Net | Fee (Expected) | Escrow Left | Conservation |
+| --- | --- | ---: | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| `serial_control` | `market` | `2/2` | `n/a` (`required=false`) | `True` | `True` | `(0, 0)` | `505802` | `500744` | `5058 (5058)` | `0` | `True` |
+| `natural_parallel` | `market` | `2/2` | `n/a` (`required=false`) | `True` | `True` | `(0, 0)` | `505802` | `500744` | `5058 (5058)` | `0` | `True` |
+| `synthetic_barrier_stress` | `market` | `2/2` | **`2/2` (`synchronized`)** | `True` | `True` | `(0, 0)` | `505802` | `500744` | `5058 (5058)` | `0` | `True` |
+| `serial_control` | `direct` | `2/2` | `n/a` (`required=false`) | `True` | `True` | `(0, 0)` | `505802` | `505802` | `0 (0)` | `0` | `True` |
+| `natural_parallel` | `direct` | `2/2` | `n/a` (`required=false`) | `True` | `True` | `(0, 0)` | `505802` | `505802` | `0 (0)` | `0` | `True` |
+| `synthetic_barrier_stress` | `direct` | `2/2` | **`2/2` (`synchronized`)** | `True` | `True` | `(0, 0)` | `505802` | `505802` | `0 (0)` | `0` | `True` |
 
-- **Harness tests**: **`5 / 5` passed** (`8.410s`), including AST zero-`assert` check, `serial_control` exact conservation, sanitization/exit-code contract, mocked failure non-zero exit without masking, and sanitized CLI argument errors. No residual `anvil` or `check_delivery` processes.
+- **Harness tests**: **`7 / 7` passed** under both normal Python (`9.231s`) and `python -O` (`9.393s`), including AST zero-`assert` check, `serial_control` exact conservation, sanitization/exit-code contract, mocked failure non-zero exit, all sync failure states failing even when orders settle, an active sync-abort counterexample (exits `1`, zero hang, `backend_sync_broken`, sanitized JSON), and sanitized CLI argument errors. No residual `anvil` or `check_delivery` processes.
 
 ## 5. Privacy & Limitations
 

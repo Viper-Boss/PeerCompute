@@ -63,6 +63,11 @@ MODE_MAP = {
     "natural": "natural_parallel",
     "stress": "synthetic_barrier_stress",
 }
+MODE_KIND = {
+    "serial_control": "serial_control",
+    "natural_parallel": "natural_parallel",
+    "synthetic_barrier_stress": "synthetic_stress",
+}
 MODE_ZH = {
     "serial_control": "串行对照（serial_control）",
     "natural_parallel": "自然并发·仅业务入口同步（natural_parallel）",
@@ -137,6 +142,123 @@ class _WarningCounter(logging.Handler):
             }
 
 
+class _SyncEvidence:
+    """Explicit per-round proof that both backend workers arrived and passed the completion barrier."""
+
+    def __init__(self, *, required: bool, timeout_s: float = 15.0) -> None:
+        self.required = required
+        self.timeout_s = timeout_s
+        self._lock = threading.Lock()
+        self._barrier = threading.Barrier(2, timeout=timeout_s) if required else None
+        self.fixed_arrived = False
+        self.metered_arrived = False
+        self.fixed_passed = False
+        self.metered_passed = False
+        self.party_indices: set[int] = set()
+        self.broken = False
+        self.timed_out = False
+        self.unexpected_error = False
+
+    def has_arrived(self, role: str) -> bool:
+        with self._lock:
+            return self.fixed_arrived if role == "fixed" else self.metered_arrived
+
+    def abort(self) -> None:
+        with self._lock:
+            self.broken = True
+            barrier = self._barrier
+        if barrier is not None:
+            barrier.abort()
+
+    def arrive_and_wait(self, role: str) -> bool:
+        if not self.required:
+            return True
+        if role not in ("fixed", "metered"):
+            with self._lock:
+                self.unexpected_error = True
+            return False
+        with self._lock:
+            if role == "fixed":
+                self.fixed_arrived = True
+            else:
+                self.metered_arrived = True
+            barrier = self._barrier
+        if barrier is None:
+            with self._lock:
+                self.unexpected_error = True
+            return False
+        started = time.monotonic()
+        try:
+            party_index = barrier.wait()
+        except threading.BrokenBarrierError:
+            elapsed = time.monotonic() - started
+            with self._lock:
+                self.broken = True
+                if elapsed >= max(0.0, self.timeout_s - 0.05):
+                    self.timed_out = True
+            return False
+        except Exception:
+            with self._lock:
+                self.unexpected_error = True
+            return False
+        with self._lock:
+            self.party_indices.add(party_index)
+            if role == "fixed":
+                self.fixed_passed = True
+            else:
+                self.metered_passed = True
+        return True
+
+    def snapshot(self) -> dict[str, Any]:
+        if not self.required:
+            return {
+                "required": False,
+                "status": "not_applicable",
+                "synchronized": None,
+                "fixed_arrived": False,
+                "metered_arrived": False,
+                "fixed_passed": False,
+                "metered_passed": False,
+            }
+        with self._lock:
+            barrier_broken = bool(self._barrier is not None and self._barrier.broken)
+            all_arrived = self.fixed_arrived and self.metered_arrived
+            all_passed = self.fixed_passed and self.metered_passed
+            distinct_parties = self.party_indices == {0, 1}
+            if (
+                all_arrived
+                and all_passed
+                and distinct_parties
+                and not self.broken
+                and not barrier_broken
+                and not self.timed_out
+                and not self.unexpected_error
+            ):
+                status = "synchronized"
+                synchronized = True
+            elif self.timed_out:
+                status = "timed_out"
+                synchronized = False
+            elif self.broken or barrier_broken:
+                status = "broken"
+                synchronized = False
+            elif not all_arrived:
+                status = "incomplete_arrival"
+                synchronized = False
+            else:
+                status = "unknown"
+                synchronized = False
+            return {
+                "required": True,
+                "status": status,
+                "synchronized": synchronized,
+                "fixed_arrived": self.fixed_arrived,
+                "metered_arrived": self.metered_arrived,
+                "fixed_passed": self.fixed_passed,
+                "metered_passed": self.metered_passed,
+            }
+
+
 class _CountingBackend(SimulatedBackend):
     """Deterministic simulated backend counting calls; optional completion barrier for stress mode."""
 
@@ -145,35 +267,28 @@ class _CountingBackend(SimulatedBackend):
         self._pieces = pieces
         self.fixed_calls = 0
         self.stream_calls = 0
-        self._completion_barrier: threading.Barrier | None = None
+        self._sync = _SyncEvidence(required=False)
 
-    def reset_counts(self, barrier: threading.Barrier | None) -> None:
+    def reset_counts(self, sync: _SyncEvidence) -> None:
         with self._lock:
             self.fixed_calls = 0
             self.stream_calls = 0
-            self._completion_barrier = barrier
-
-    def _wait_barrier(self) -> None:
-        barrier = self._completion_barrier
-        if barrier is None:
-            return
-        try:
-            barrier.wait(timeout=15)
-        except threading.BrokenBarrierError:
-            pass
+            self._sync = sync
 
     def generate(self, prompt: str, max_tokens: int, temperature: float, seed: int):
         with self._lock:
             self.fixed_calls += 1
-        self._wait_barrier()
+            sync = self._sync
+        sync.arrive_and_wait("fixed")
         return super().generate(prompt, max_tokens, temperature, seed)
 
     def stream(self, prompt: str, max_tokens: int, temperature: float, seed: int):
         with self._lock:
             self.stream_calls += 1
+            sync = self._sync
         for piece in self._pieces[:-1]:
             yield piece
-        self._wait_barrier()
+        sync.arrive_and_wait("metered")
         yield self._pieces[-1]
 
 
@@ -358,8 +473,10 @@ def evaluate_round_outcome(
     warnings_delta: dict[str, int],
     balances_conserved: bool,
     fees_exact: bool,
+    sync_required: bool = False,
+    backend_sync: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Classify one acceptance round strictly without masking errors or warnings."""
+    """Classify one acceptance round strictly without masking errors, warnings, or failed sync."""
     reasons: list[str] = []
     if not fixed_result["ok"]:
         reasons.append(f"fixed_{fixed_result['error']}")
@@ -387,18 +504,65 @@ def evaluate_round_outcome(
         reasons.append("balance_conservation_mismatch")
     if not fees_exact:
         reasons.append("fee_rounding_mismatch")
-    return {"passed": not reasons, "failure_reasons": sorted(set(reasons))}
+    sync_status = "not_applicable"
+    sync_ok: bool | None = None
+    if sync_required:
+        if backend_sync is None or backend_sync.get("required") is not True:
+            sync_status = "unknown"
+            sync_ok = False
+            reasons.append("backend_sync_unknown")
+        elif backend_sync.get("synchronized") is True:
+            sync_status = "synchronized"
+            sync_ok = True
+        else:
+            raw_status = backend_sync.get("status")
+            if raw_status in ("broken", "timed_out", "incomplete_arrival"):
+                sync_status = raw_status
+                reasons.append(f"backend_sync_{raw_status}")
+            else:
+                sync_status = "unknown"
+                reasons.append("backend_sync_unknown")
+            sync_ok = False
+    return {
+        "passed": not reasons,
+        "failure_reasons": sorted(set(reasons)),
+        "sync_status": sync_status,
+        "sync_ok": sync_ok,
+    }
 
 
 def aggregate_mode_results(mode: str, way: str, round_outcomes: list[dict[str, Any]], totals: dict[str, int]) -> dict[str, Any]:
     passed = sum(1 for r in round_outcomes if r["passed"])
     failed = len(round_outcomes) - passed
     reason_counts: dict[str, int] = {}
+    sync_status_counts: dict[str, int] = {}
+    sync_required = mode == "synthetic_barrier_stress"
+    sync_ok_rounds = 0
     for r in round_outcomes:
         for reason in r["failure_reasons"]:
             reason_counts[reason] = reason_counts.get(reason, 0) + 1
+        st = r.get("sync_status", "unknown" if sync_required else "not_applicable")
+        sync_status_counts[st] = sync_status_counts.get(st, 0) + 1
+        if r.get("sync_ok") is True:
+            sync_ok_rounds += 1
+    backend_sync_summary: dict[str, Any] = (
+        {
+            "required": True,
+            "synchronized_rounds": sync_ok_rounds,
+            "failed_sync_rounds": len(round_outcomes) - sync_ok_rounds,
+            "status_counts": dict(sorted(sync_status_counts.items())),
+        }
+        if sync_required
+        else {
+            "required": False,
+            "synchronized_rounds": None,
+            "failed_sync_rounds": 0,
+            "status_counts": {"not_applicable": len(round_outcomes)},
+        }
+    )
     return {
         "mode": mode,
+        "mode_kind": MODE_KIND[mode],
         "label_zh": MODE_ZH[mode],
         "way": way,
         "way_zh": WAY_ZH[way],
@@ -409,6 +573,7 @@ def aggregate_mode_results(mode: str, way: str, round_outcomes: list[dict[str, A
         "failure_reason_counts": dict(sorted(reason_counts.items())),
         "inferences_per_order_exact": totals["fixed_runs"] == len(round_outcomes) and totals["stream_runs"] == len(round_outcomes),
         "no_extra_payments": totals["funded_events"] == 2 * len(round_outcomes),
+        "backend_sync": backend_sync_summary,
         "warnings": {
             "delivery_not_committed": totals["warn_not_committed"],
             "delivery_pending": totals["warn_pending"],
@@ -495,8 +660,8 @@ def _run_mode_on_way(mode: str, way: str, rounds: int) -> dict[str, Any]:
                 offer_metered = metered_buyer.quote(server.url, seller_key.address, len(METERED_PROMPT), METERED_MAX_OUTPUT, 50_000)
                 stream = metered_buyer.buy(server.url, offer_metered, METERED_PROMPT)
 
-                backend_barrier = threading.Barrier(2, timeout=15) if mode == "synthetic_barrier_stress" else None
-                backend.reset_counts(backend_barrier)
+                sync = _SyncEvidence(required=(mode == "synthetic_barrier_stress"), timeout_s=15.0)
+                backend.reset_counts(sync)
 
                 if mode == "serial_control":
                     fixed_res = _run_fixed_once(server.url, purchase)
@@ -505,12 +670,20 @@ def _run_mode_on_way(mode: str, way: str, rounds: int) -> dict[str, Any]:
                     entry_barrier = threading.Barrier(2, timeout=15)
 
                     def do_fixed():
-                        entry_barrier.wait()
-                        return _run_fixed_once(server.url, purchase)
+                        try:
+                            entry_barrier.wait()
+                            return _run_fixed_once(server.url, purchase)
+                        finally:
+                            if sync.required and not sync.has_arrived("fixed"):
+                                sync.abort()
 
                     def do_metered():
-                        entry_barrier.wait()
-                        return _run_metered_once(server.url, metered_buyer, stream, service)
+                        try:
+                            entry_barrier.wait()
+                            return _run_metered_once(server.url, metered_buyer, stream, service)
+                        finally:
+                            if sync.required and not sync.has_arrived("metered"):
+                                sync.abort()
 
                     with ThreadPoolExecutor(max_workers=2) as pool:
                         f_fix = pool.submit(do_fixed)
@@ -518,6 +691,7 @@ def _run_mode_on_way(mode: str, way: str, rounds: int) -> dict[str, Any]:
                         fixed_res = f_fix.result(timeout=45)
                         metered_res = f_met.result(timeout=45)
 
+                sync_snap = sync.snapshot()
                 warn_after = warn_handler.snapshot()
                 warn_delta = {
                     k: warn_after[k] - warn_before[k]
@@ -577,6 +751,8 @@ def _run_mode_on_way(mode: str, way: str, rounds: int) -> dict[str, Any]:
                     warnings_delta=warn_delta,
                     balances_conserved=balances_conserved,
                     fees_exact=fees_exact,
+                    sync_required=sync.required,
+                    backend_sync=sync_snap,
                 )
                 outcomes.append(outcome)
 
@@ -648,7 +824,15 @@ def render_zh(report: dict[str, Any]) -> str:
     ]
     for r in report["results"]:
         acc = r["accounting"]
+        bs = r["backend_sync"]
+        if bs["required"]:
+            sync_text = f"后端同步成功 {bs['synchronized_rounds']}/{r['rounds']} 轮（失败 {bs['failed_sync_rounds']} 轮，状态={bs['status_counts']}）"
+        elif r["mode_kind"] == "natural_parallel":
+            sync_text = "后端同步=不适用（普通并行，仅入口同步）"
+        else:
+            sync_text = "后端同步=不适用（串行对照）"
         lines.append(f"- {r['label_zh']} / {r['way_zh']}：{'通过' if r['ok'] else '失败'}（{r['passed_rounds']}/{r['rounds']} 轮通过）")
+        lines.append(f"  {sync_text}")
         lines.append(
             f"  每笔仅推理一次={r['inferences_per_order_exact']} | 无额外付款={r['no_extra_payments']} "
             f"| 告警(not_committed={r['warnings']['delivery_not_committed']}, pending={r['warnings']['delivery_pending']})"

@@ -19,9 +19,9 @@
 
 | CLI `--mode` | 内部名称 | 同步方式 |
 | --- | --- | --- |
-| `serial` | `serial_control` | 先完成固定价订单，再执行按量订单，作为串行对照。 |
-| `natural` | `natural_parallel` | 仅在 HTTP 业务请求入口（`POST /v0/inference` 与 `POST /v0/metered/start`）使用 `threading.Barrier(2)`；后端无屏障。 |
-| `stress` | `synthetic_barrier_stress` | 除入口 `Barrier(2)` 外，在 `SimulatedBackend` 返回前增加 `Barrier(2)` 对齐，制造真实并发交付竞争，但不改交易逻辑、不伪造错误。 |
+| `serial` | `serial_control` | `serial_control` | 先完成固定价订单，再执行按量订单（`backend_sync.required = false`）。 |
+| `natural` | `natural_parallel` | `natural_parallel` | 普通并行：仅在 HTTP 业务入口（`POST /v0/inference` 与 `POST /v0/metered/start`）使用 `threading.Barrier(2)`，无后端屏障（`backend_sync.required = false`）。 |
+| `stress` | `synthetic_barrier_stress` | `synthetic_stress` | 合成压力：除入口 `Barrier(2)` 外，通过 `_SyncEvidence` 逐轮显式记录双方实际到达并成功通过后端屏障（不同参与者编号 `{0, 1}` 且无破损/超时，`backend_sync.required = true`）。破损、超时、未到齐或状态未知即使订单已到账也必判失败并整体退出 `1`。 |
 
 ## 3. 复现方式
 
@@ -56,16 +56,16 @@ PATH="$PWD/contracts/node_modules/.bin:$PATH" .venv/bin/python -m unittest disco
 - **独立验收工具**（`--mode all --way both --rounds 2 --json`，退出码 `0`）：
   - 固定价 `250_001`（市场手续费 `2_500`、净得 `247_501`）+ 按量 `(5*100_003 + 7*400_033)//1000 = 2_900`（市场手续费 `29`、净得 `2_871`）→ 每轮合计 `252_901`，两轮 `505_802`。
 
-| 模式 | 通道 | 通过/轮数 | 仅推理一次 | 无额外付款 | 告警（`not_committed`, `pending`） | 买家净支出 | 卖家净收入 | 手续费（预期） | 托管余额 | 守恒 |
-| --- | --- | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
-| `serial_control` | `market` | `2/2` | `True` | `True` | `(0, 0)` | `505802` | `500744` | `5058 (5058)` | `0` | `True` |
-| `natural_parallel` | `market` | `2/2` | `True` | `True` | `(0, 0)` | `505802` | `500744` | `5058 (5058)` | `0` | `True` |
-| `synthetic_barrier_stress` | `market` | `2/2` | `True` | `True` | `(0, 0)` | `505802` | `500744` | `5058 (5058)` | `0` | `True` |
-| `serial_control` | `direct` | `2/2` | `True` | `True` | `(0, 0)` | `505802` | `505802` | `0 (0)` | `0` | `True` |
-| `natural_parallel` | `direct` | `2/2` | `True` | `True` | `(0, 0)` | `505802` | `505802` | `0 (0)` | `0` | `True` |
-| `synthetic_barrier_stress` | `direct` | `2/2` | `True` | `True` | `(0, 0)` | `505802` | `505802` | `0 (0)` | `0` | `True` |
+| 模式 | 通道 | 通过/轮数 | 后端同步核验 | 仅推理一次 | 无额外付款 | 告警（`not_committed`, `pending`） | 买家净支出 | 卖家净收入 | 手续费（预期） | 托管余额 | 守恒 |
+| --- | --- | ---: | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| `serial_control` | `market` | `2/2` | 不适用（`required=false`） | `True` | `True` | `(0, 0)` | `505802` | `500744` | `5058 (5058)` | `0` | `True` |
+| `natural_parallel` | `market` | `2/2` | 不适用（`required=false`） | `True` | `True` | `(0, 0)` | `505802` | `500744` | `5058 (5058)` | `0` | `True` |
+| `synthetic_barrier_stress` | `market` | `2/2` | **`2/2`（`synchronized`）** | `True` | `True` | `(0, 0)` | `505802` | `500744` | `5058 (5058)` | `0` | `True` |
+| `serial_control` | `direct` | `2/2` | 不适用（`required=false`） | `True` | `True` | `(0, 0)` | `505802` | `505802` | `0 (0)` | `0` | `True` |
+| `natural_parallel` | `direct` | `2/2` | 不适用（`required=false`） | `True` | `True` | `(0, 0)` | `505802` | `505802` | `0 (0)` | `0` | `True` |
+| `synthetic_barrier_stress` | `direct` | `2/2` | **`2/2`（`synchronized`）** | `True` | `True` | `(0, 0)` | `505802` | `505802` | `0 (0)` | `0` | `True` |
 
-- **工具自身测试**：**`5 / 5` 通过**（`8.410s`），覆盖零 `assert` AST 检查、串行守恒、脱敏与退出码契约、模拟失败必非零退出且不掩盖、以及非法参数脱敏拒绝；无残留 `anvil` 或 `check_delivery` 进程。
+- **工具自身测试**：普通 Python（`9.231s`）与 `python -O`（`9.393s`）均 **`7 / 7` 通过**，覆盖零 `assert` AST 检查、串行守恒、脱敏与退出码契约、模拟失败必非零退出、全部同步异常状态即使已结算也判失败、主动中断后端同步快速反例（退出 `1`、无挂起、`backend_sync_broken`、脱敏 JSON）、以及非法参数脱敏拒绝；无残留 `anvil` 或 `check_delivery` 进程。
 
 ## 5. 脱敏与限制
 

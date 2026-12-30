@@ -8,6 +8,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -89,6 +90,16 @@ class SellerDeliveryCheckTests(unittest.TestCase):
             [r["mode"] for r in payload["results"]],
             ["serial_control", "natural_parallel", "synthetic_barrier_stress"],
         )
+        by_mode = {r["mode"]: r for r in payload["results"]}
+        self.assertFalse(by_mode["serial_control"]["backend_sync"]["required"])
+        self.assertIsNone(by_mode["serial_control"]["backend_sync"]["synchronized_rounds"])
+        self.assertEqual(by_mode["natural_parallel"]["mode_kind"], "natural_parallel")
+        self.assertFalse(by_mode["natural_parallel"]["backend_sync"]["required"])
+        self.assertIsNone(by_mode["natural_parallel"]["backend_sync"]["synchronized_rounds"])
+        self.assertEqual(by_mode["synthetic_barrier_stress"]["mode_kind"], "synthetic_stress")
+        self.assertTrue(by_mode["synthetic_barrier_stress"]["backend_sync"]["required"])
+        self.assertEqual(by_mode["synthetic_barrier_stress"]["backend_sync"]["synchronized_rounds"], 1)
+        self.assertEqual(by_mode["synthetic_barrier_stress"]["backend_sync"]["failed_sync_rounds"], 0)
 
         res_zh = self._run_cli("--mode", "all", "--way", "market", "--rounds", "1")
         self.assertEqual(res_zh.stderr, "")
@@ -97,6 +108,8 @@ class SellerDeliveryCheckTests(unittest.TestCase):
         self.assertIn("serial_control", res_zh.stdout)
         self.assertIn("natural_parallel", res_zh.stdout)
         self.assertIn("synthetic_barrier_stress", res_zh.stdout)
+        self.assertIn("后端同步成功 1/1 轮", res_zh.stdout)
+        self.assertIn("普通并行，仅入口同步", res_zh.stdout)
 
     def test_failed_round_forces_nonzero_exit_without_masking(self) -> None:
         bad_round = check_delivery.evaluate_round_outcome(
@@ -157,6 +170,73 @@ class SellerDeliveryCheckTests(unittest.TestCase):
                 self.assertEqual(rc, 1)
                 emitted = json.loads(printed.call_args.args[0], parse_constant=_reject_constant)
                 self.assertFalse(emitted["ok"])
+
+    def test_sync_failure_states_always_fail_round_even_when_settled(self) -> None:
+        base_ok = dict(
+            fixed_result={"ok": True, "error": None},
+            metered_result={"ok": True, "error": None},
+            fixed_runs=1,
+            stream_runs=1,
+            funded_delta=2,
+            fixed_delivered=True,
+            metered_delivered=True,
+            fixed_settled=True,
+            metered_settled=True,
+            warnings_delta={"delivery_not_committed": 0, "delivery_pending": 0},
+            balances_conserved=True,
+            fees_exact=True,
+        )
+        # Ordinary parallel does not require backend sync.
+        nat = check_delivery.evaluate_round_outcome(
+            **base_ok,
+            sync_required=False,
+            backend_sync={"required": False, "status": "not_applicable", "synchronized": None},
+        )
+        self.assertTrue(nat["passed"])
+        self.assertEqual(nat["sync_status"], "not_applicable")
+        self.assertIsNone(nat["sync_ok"])
+
+        for bad_sync, expected_reason in (
+            ({"required": True, "status": "broken", "synchronized": False}, "backend_sync_broken"),
+            ({"required": True, "status": "timed_out", "synchronized": False}, "backend_sync_timed_out"),
+            ({"required": True, "status": "incomplete_arrival", "synchronized": False}, "backend_sync_incomplete_arrival"),
+            ({"required": True, "status": "unknown", "synchronized": False}, "backend_sync_unknown"),
+            (None, "backend_sync_unknown"),
+        ):
+            outcome = check_delivery.evaluate_round_outcome(**base_ok, sync_required=True, backend_sync=bad_sync)
+            self.assertFalse(outcome["passed"], expected_reason)
+            self.assertFalse(outcome["sync_ok"], expected_reason)
+            self.assertEqual(outcome["failure_reasons"], [expected_reason])
+
+    def test_aborted_backend_sync_fails_nonzero_without_hanging_and_stays_sanitized(self) -> None:
+        orig_wait = check_delivery._SyncEvidence.arrive_and_wait
+
+        def abort_then_wait(self_sync, role: str) -> bool:
+            if self_sync.required:
+                self_sync.abort()
+            return orig_wait(self_sync, role)
+
+        captured: list[str] = []
+        started = time.monotonic()
+        with mock.patch.object(check_delivery._SyncEvidence, "arrive_and_wait", abort_then_wait):
+            with mock.patch("builtins.print", side_effect=lambda s: captured.append(s)):
+                rc = check_delivery.main(["--mode", "stress", "--way", "market", "--rounds", "1", "--json"])
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 15.0, "aborted backend sync must not hang")
+        self.assertEqual(rc, 1)
+        out = "\n".join(captured)
+        self._assert_sanitized(out)
+        payload = json.loads(out, parse_constant=_reject_constant)
+        self.assertFalse(payload["ok"])
+        [r] = payload["results"]
+        self.assertEqual(r["mode"], "synthetic_barrier_stress")
+        self.assertEqual(r["passed_rounds"], 0)
+        self.assertEqual(r["failed_rounds"], 1)
+        self.assertTrue(r["backend_sync"]["required"])
+        self.assertEqual(r["backend_sync"]["synchronized_rounds"], 0)
+        self.assertEqual(r["backend_sync"]["failed_sync_rounds"], 1)
+        self.assertEqual(r["failure_reason_counts"], {"backend_sync_broken": 1})
+        self.assertTrue(r["accounting"]["exact_conservation"])
 
     def test_cli_invalid_args_sanitized(self) -> None:
         sentinel = "SECRET_DELIVERY_SENTINEL"
