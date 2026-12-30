@@ -263,6 +263,48 @@ def test_half_characters_are_neither_paid_nor_accepted(world):
 
 
 # -- all at once ------------------------------------------------------------------------------------
+def test_gas_is_enough_when_a_balance_is_empty_by_then(world):
+    """Writing into an empty balance costs more. Others may empty it after the estimate, and the transaction would fail."""
+    w = world(max_open_orders=8)
+    w.service._slots.limit = 8
+    first, second = w.buyer("first"), w.buyer("second")
+    paid = first.run(w.buy(first))
+    paying, late = second.chain, w.buy(second)
+    until(lambda: first.chain.order(paid.order_id).state == "Delivered")
+
+    def mined(chain, tx):
+        sent = chain.w3.eth.send_raw_transaction(chain.account.sign_transaction(tx).raw_transaction)
+        return chain.w3.eth.wait_for_transaction_receipt(sent)["status"]
+
+    # a payment, while the order of somebody else is all that the contract holds
+    second.stop(late)
+    until(lambda: paying.order(late.order_id).state == "Refunded")
+    offer = second.quote(w.url, w.seller, 5, 50, 10_000_000)
+    paying.approve(offer.cap)
+    tx = paying.unsigned(paying.funding(offer))
+    assert paying.balance(paying.deployment.escrow) > 0
+    first.chain.close("confirm", paid.order_id)
+    assert paying.balance(paying.deployment.escrow) == 0
+    assert mined(paying, tx) == 1
+
+    # an end, while everybody who gets something takes out what they had
+    third = w.buyer("third")
+    order = third.run(w.buy(third))
+    until(lambda: third.chain.order(order.order_id).state == "Delivered")
+    chain, rpc = third.chain, third.chain.w3.provider.make_request
+    tx = chain.unsigned(chain.escrow.functions.confirm(order.order_id))
+    for who in (w.seller, chain.deployment.maintenance, chain.account.address):
+        assert chain.balance(who) > 0
+        rpc("anvil_impersonateAccount", [who])
+        rpc("anvil_setBalance", [who, hex(10**18)])
+        move = chain.token.functions.transfer("0x" + "77" * 20, chain.balance(who))
+        tx["nonce"] += who == chain.account.address
+        chain.w3.eth.wait_for_transaction_receipt(move.transact({"from": who}))
+        rpc("anvil_stopImpersonatingAccount", [who])
+        assert chain.balance(who) == 0
+    assert mined(chain, tx) == 1
+
+
 def test_stops_breaks_and_a_budget_together(world):
     """Eight answers with lost connections, each stopped by several callers at some moment. Seeded, but not timed."""
     rng = random.Random(2019)
