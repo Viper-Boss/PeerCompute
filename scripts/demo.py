@@ -11,6 +11,7 @@ programs, ports and files.
 import argparse
 import json
 import os
+import random
 import re
 import socket
 import subprocess
@@ -28,10 +29,23 @@ from peercompute.procs import interrupt_on_termination, spawn, stop
 CLI = [sys.executable, "-c", "from peercompute.cli import main; main()"]
 
 
+_given = set()
+
+
 def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+    """For a program that is started later. So it is none of those that the system gives to outgoing connections, which may
+    take it meanwhile, and none that was given out here before."""
+    while True:
+        port = random.randrange(20000, 32000)
+        if port in _given:
+            continue
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        _given.add(port)
+        return port
 
 
 def is_open(port: int) -> bool:

@@ -351,8 +351,10 @@ def view(chain: Chain, order: str, side: Literal["buyer", "seller"], me: str, he
     """held: what this side keeps. home: where the texts of its own entries are."""
     block = chain.height()
     now = chain.w3.eth.get_block(block)["timestamp"]
+    sending = chain.sending()  # an entry of this side may be on its way
     looked = _look(chain, order, block)
-    base = {"order": order, "side": side, "block": block, "as_of": now, "simulated": True, "fault": "never decided here"}
+    base = {"order": order, "side": side, "block": block, "as_of": now, "simulated": True, "sending": sending,
+            "fault": "never decided here"}
     if looked is None:
         if held is None:
             raise disputes.DisputeError("no_order", "no contract of this deployment knows this order")

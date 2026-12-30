@@ -40,7 +40,7 @@ from .local import LockedError, hold_lock
 from .metered import MeteredBuyer, StagedBuyer, Stream, Tariff, TooLow, whole
 from .protocol import FINISH, ProtocolError, digest, units
 from .tape import Tape
-from .webui import Problem, explain, label
+from .webui import MAYBE_PAID, UNDER_WAY, Problem, explain, label
 
 log = logging.getLogger("peercompute.api")
 TRY = 3  # sellers that are asked in turn, as long as nothing was paid
@@ -418,8 +418,13 @@ class Requests:
         buyer, stream = self._stream(order_id)
         said = buyer.view(stream)
         job = next((j for j in list(self.jobs.values()) if j.order == order_id), None)
-        return {**said, "model": label(said["model"]), "writing": bool(job and not job.over),
-                "trouble": job.trouble.message if job and job.trouble else None}
+        writing, trouble = bool(job and not job.over), job.trouble.message if job and job.trouble else None
+        if not writing and said["state"] in ("Funded", "Delivered") and buyer.chain.under_way(order_id, said["state"]):
+            said["under_way"], trouble, said["actions"] = True, UNDER_WAY, [a for a in said["actions"] if a not in ("confirm", "dispute", "reject", "refund")]
+        elif not writing and said["state"] == "None" and stream.payment_sent and not failover.passed(
+                stream.offer.quote.expiresAt, buyer.chain.block_time()):
+            said["under_way"], trouble = True, MAYBE_PAID
+        return {**said, "model": label(said["model"]), "writing": writing, "trouble": trouble}
 
     def streams(self) -> dict:
         found = []
@@ -454,6 +459,9 @@ class Requests:
         """Of a request made a moment ago, with the text so far. For the page of its owner."""
         job = self.jobs.get(self._named(key))
         if job is None:
+            for kind, order_id in self._sql("SELECT kind, order_id FROM requests WHERE key=?", self._named(key)):
+                if kind in self.buyers and (stream := self.buyers[kind].record(order_id)):  # from before a restart
+                    return {"order": order_id, "text": stream.text, "over": True, "trouble": None, "view": self.view(order_id)}
             raise Problem("no_record", "本机没有这个请求的记录。", 404)
         order = job.order if job.stream else None
         return {"order": order, "text": job.stream.text if job.stream else job.text, "over": job.over,
@@ -468,6 +476,7 @@ class Requests:
         buyer, stream = self._stream(order_id)
         with self._lock:
             lock = self._order_locks.setdefault(order_id, threading.Lock())
+        more = {}
         with lock:
             now = buyer.view(stream)
             done = {"confirm": "Settled", "dispute": "Rejected", "reject": "Rejected", "refund": "Refunded"}.get(action)
@@ -482,7 +491,7 @@ class Requests:
             elif action == "stop":
                 buyer.stop(stream)
             elif action == "continue":
-                buyer.go_on(stream)
+                more["heard"] = buyer.go_on(stream)  # if not, the seller may have stopped waiting already
             elif action == "reject":
                 buyer.reject(stream)
             elif action == "dispute":
@@ -490,7 +499,7 @@ class Requests:
                 buyer.dispute(stream, (min(most[0], reported["input"]), min(most[1], reported["output"])))
             else:
                 buyer.chain.close(action, order_id)
-        return self.view(order_id) | {"already": False}
+        return self.view(order_id) | {"already": False, **more}
 
     def lower(self, order_id: str, budget: int) -> dict:
         """Another budget for an answer that is still arriving."""

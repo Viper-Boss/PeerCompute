@@ -131,7 +131,7 @@ function failed(root, error, again) {
 const recovered = root => root.querySelectorAll(":scope>.failed,:scope>.ghosts").forEach(n => n.remove());
 
 class Trouble extends Error {
-  constructor(code, message) { super(message); this.code = code; }
+  constructor(code, message, unsure) { super(message); this.code = code; this.unsure = Boolean(unsure); }
 }
 async function api(path, body) {
   const options = {headers: {"x-peercompute-key": key}, cache: "no-store"};
@@ -148,7 +148,31 @@ async function api(path, body) {
     throw new Trouble("offline", "连不上本机程序。请确认终端里的程序还在运行，然后刷新。");
   }
   if (response.ok) return said;
-  throw new Trouble(said.error, (said.message || "操作没有成功。") + (said.retry_after_s ? " 约 " + said.retry_after_s + " 秒后可再试。" : ""));
+  throw new Trouble(said.error, (said.message || "操作没有成功。") + (said.retry_after_s ? " 约 " + said.retry_after_s + " 秒后可再试。" : ""), said.unsure);
+}
+// For whatever has an effect. Without an answer it may have happened or not: that stays in sight, can be looked up, and is not sent
+// again before somebody looked. `happened` reads the state anew: true, false, or null while nobody can say. `again(now)` draws it.
+const doubts = new Set();
+async function change(path, body, {name, happened, again, about = path}) {
+  if (doubts.has(about)) throw new Trouble("unsure", "上一次操作还待核实。请先点“去核实”，不要重复操作。");
+  try { return await api(path, body); } catch (error) {
+    if (error.code !== "offline" && !error.unsure) throw error;
+    doubts.add(about);
+    const box = el("div", "note amber row spread doubt");
+    box.setAttribute("role", "status");
+    el("p", "", "待核实：" + name + "。没有收到回应，可能已经生效，也可能没有。核实之前请不要重复操作。", box);
+    button(box, "去核实", "do", async () => {
+      const now = await happened().catch(() => null);
+      if (now === null) throw new Trouble("unsure", "仍待核实：暂时读不到状态，或交易还没有入块。请稍后再核实一次。");
+      doubts.delete(about);
+      box.remove();
+      toast("已核实：" + name + (now ? "已经生效，没有重复操作。" : "没有生效。需要的话可以再操作一次。"), !now);
+      if (again) await again(now);
+    });
+    document.querySelector("main").prepend(box);
+    box.scrollIntoView({block: "center"});  // the button may be far below
+    throw new Trouble("unsure", "待核实：" + name + "。没有收到回应，不确定是否已经生效。请点“去核实”。");
+  }
 }
 let toasting;
 function toast(text, bad) {

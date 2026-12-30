@@ -113,7 +113,7 @@ const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = proc
     await orders.getByRole("button", {name: /^全部/}).click();
     await card.getByRole("button", {name: "验收并付款"}).click();
     await agree(page, "确认验收");
-    await card.getByText("已验收付款").waitFor({timeout: 15000});
+    await card.getByText("已结算").waitFor({timeout: 15000});
     earned += 247500n;
     await seller.waitForFunction(want => [...document.querySelectorAll("#income .tile")][0].querySelector(".big").textContent === want, coins(earned), {timeout: 15000});
     assert.equal(await tile(orders, "等你决定").textContent(), "0");

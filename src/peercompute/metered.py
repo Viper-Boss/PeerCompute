@@ -375,6 +375,7 @@ class MeteredBuyer:
                 stream.fund_tx = stream.fund_tx or self.chain.find_fund_tx(order_id)
                 self._save(stream)
                 return stream
+            self.chain.require_quiet(order_id)  # an earlier attempt may have sent the payment already
             try:
                 if self.chain.block_time() > quote.expiresAt:
                     raise ChainError("InvalidQuote: the quote has expired; nothing was authorised or paid")
@@ -577,7 +578,7 @@ class MeteredBuyer:
             actions = ["confirm", "dispute", "reject"] if now <= order.review_by else ["confirm"]
         elif order.state == "Funded":
             actions = ["refund"] if now > order.deliver_by else ["fetch", "stop"]
-        if order.state == "Delivered" and stream.problems is None:
+        if order.state in ("Delivered", "Settled") and stream.problems is None:  # also what was paid while nobody was here
             actions.insert(0, "fetch")
         result = {
             "order": stream.order_id, "state": order.state, "seller": quote.seller, "model": stream.offer.terms.model,

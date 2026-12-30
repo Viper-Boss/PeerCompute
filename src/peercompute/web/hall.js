@@ -2,8 +2,8 @@
 const STATES = {available:["可开工","green"], busy:["槽位已满","amber"], full:["订单已满","amber"], paused:["已暂停",""],
   unreachable:["连不上","red"], "capacity unknown":["容量未知",""], "differs from listing":["与挂牌不符","red"],
   "cut off":["模拟断网，联系不上","red"], unconfirmed:["未确认，不接新单","amber"]};
-const DONE = {None:["未入账","amber"], Funded:["已锁款，待交付","amber"], Delivered:["已交付，待你决定","green"], Settled:["已验收付款",""],
-  Rejected:["已拒收",""], Refunded:["已全额退款",""], unknown:["状态未知","red"], unusable:["记录不可用","red"], unpaid:["没有付款",""]};
+const DONE = {None:["未入账","amber"], Funded:["已锁款，待交付","amber"], Delivered:["已交付，待你决定","green"], Settled:["已结算",""],
+  Rejected:["已拒收",""], Refunded:["已全额退款",""], unknown:["待核实","amber"], unusable:["记录不可用","red"], unpaid:["没有付款",""]};
 let rows = [], picked = null, draft = null, quoteTimer = null, open = new Set(), openCases = new Set(), openWhy = new Set();
 let replacing = null;  // the ended order whose question may go to another seller
 
@@ -288,14 +288,11 @@ function showQuote() {
         warn: "锁款后不能随意取消。卖家逾期未交付，你可以全额退款。交付后拒收，退回 " + usd(r.back_to_you) + "。",
         agree: d.instead_of ? "原单已经结束。我同意换到这个新卖家，并按新报价锁款。" : "我已核对金额和卖家，同意把测试币锁进合约。"});
       if (!yes) return;
-      const paid = await api("quotes/" + d.id + "/pay", {amount: d.price, prompt: text, max_tokens: most, agreed: true,
-        new_seller: d.instead_of ? d.seller : null});
-      replacing = null;
-      clearInterval(quoteTimer);
-      draft = null;
-      root.replaceChildren();
-      open.add(paid.order);
-      await show("orders");
+      const paid = () => { replacing = null; clearInterval(quoteTimer); draft = null; root.replaceChildren(); open.add(d.order); return show("orders"); };
+      await change("quotes/" + d.id + "/pay", {amount: d.price, prompt: text, max_tokens: most, agreed: true, order: d.order,
+        new_seller: d.instead_of ? d.seller : null}, {name: "锁款 " + usd(d.price), about: d.order, again: now => now ? paid() : null,
+        happened: () => api("orders/" + d.order).then(o => !["None", "unpaid", "unknown"].includes(o.state) || (o.under_way || o.phase === "paying" || o.state === "unknown" ? null : false), e => e.code === "no_record" ? false : null)});
+      await paid();
     });
     button(row, "取消（不付款）", "plain", () => dropQuote());
   }

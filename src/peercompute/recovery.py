@@ -88,6 +88,10 @@ class Check:
         self.waiting: dict[str, tuple[str, Chain | None]] = {}  # orders that hold back new ones: why, and where they are
         self._claims: dict[str, Chain] = {}  # delivered by an earlier life of this folder, and not collected yet
         self._lock = threading.Lock()
+        # Blocks since the last look that the records rest on. A start looks at everything anyway, so they are not stored.
+        self._relied_on: dict[int, set[bytes]] = {}
+        for _, chain in places(service.chain):
+            chain.witness = lambda number, named: self._relied_on.setdefault(number, set()).add(named)
         self.tick()
 
     # -- what others ask ----------------------------------------------------------------------------
@@ -104,6 +108,7 @@ class Check:
             try:
                 if not self.done or self._went_back():
                     self.done = False
+                    self._relied_on.clear()  # everything is compared anew
                     self._look()
                     self.done = True
                 else:
@@ -117,11 +122,18 @@ class Check:
         return int(bytes(self.service.chain.w3.eth.get_block(number)["hash"]).hex()[:15], 16)
 
     def _went_back(self) -> bool:
+        """Behind the block of the last look, or behind a later one: a payment noted since, or an end sent since, is gone then."""
         seen = self.store.setting("seen_block")
         try:
-            return seen is not None and (self.service.chain.height() < seen or self._block(seen) != self.store.setting("seen_hash"))
+            if seen is not None and (self.service.chain.height() < seen or self._block(seen) != self.store.setting("seen_hash")):
+                return True
+            for number in list(self._relied_on):
+                there = bytes(self.service.chain.w3.eth.get_block(number)["hash"])  # first: if it fails, the number is kept
+                if self._relied_on.pop(number) != {there}:
+                    return True
         except BlockNotFound:  # gone, whatever the height is by now. As an error it would come back in every sweep
             return True
+        return False
 
     def _remember_block(self) -> None:
         now = self.service.chain.height()

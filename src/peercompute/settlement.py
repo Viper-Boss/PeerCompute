@@ -5,12 +5,14 @@ two order by order: what was locked, what each side got, the fee worked out anew
 their owner, and in the end the balance of the contract. It only reads, and it trusts no record of this computer.
 """
 
+import threading
 from collections import Counter, defaultdict
 
 from .chain import Chain, ChainError, MeteredChain
 from .protocol import STATES, fee_on
 
 OPEN = ("Funded", "Delivered")
+_COLLECTING = threading.Lock()  # so that of two windows the second one finds nothing left
 WAYS = {"escrow": "direct", "market": "market", "node_market": "node market", "metered": "by use, direct",
         "metered_market": "by use, market", "staged": "in steps, direct", "staged_market": "in steps, market"}
 
@@ -195,4 +197,5 @@ def collect(chain: Chain, account: str | None = None) -> list[dict]:
     """Have all of it sent to its owner, whoever asks. While the coin still refuses the payment, nothing changes."""
     account = account or chain.account.address
     by_address = {c.deployment.escrow: c for c in chain.settlement_contracts()}
-    return [{**w, "tx": by_address[w["escrow"]].collect(account)} for w in waiting(chain, account)]
+    with _COLLECTING:
+        return [{**w, "tx": by_address[w["escrow"]].collect(account)} for w in waiting(chain, account)]

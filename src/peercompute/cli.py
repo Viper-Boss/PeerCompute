@@ -2,8 +2,10 @@
 
 import json
 import logging
+import os
 import re
 import secrets
+import socket
 import sys
 import threading
 import time
@@ -170,6 +172,22 @@ def hash_file(path: Path):
 
 
 # -- provider ---------------------------------------------------------------------------------------
+def _admin_door(port: int) -> socket.socket:
+    """Taken before anything is offered. No other port is chosen: the owner would not find it, and might pause nothing."""
+    door = socket.socket()
+    try:
+        if os.name == "posix":  # free again right after its last program. Under Windows this would share a port in use
+            door.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        door.bind(("127.0.0.1", port))
+        door.listen()
+    except OSError:
+        door.close()
+        raise ChainError(f"the admin port {port} cannot be used, probably another program has it. Without it the owner could"
+                         " not pause this seller, so it does not start; nothing was offered. End the other program, or set"
+                         " another admin_port in the section [server]") from None
+    return door
+
+
 @provider.command("address")
 def provider_address(home: Home = SELLER_HOME):
     """Show this provider's test address; creates a throwaway key on first use."""
@@ -194,11 +212,20 @@ def provider_run(
     elif upgrade.tidy(home, chain):
         typer.echo("all orders from before the upgrade are finished; their backup was deleted")
     backend, store, machines = settings.build_backend(), Store(home / "orders.sqlite"), None
+    try:
+        door = _admin_door(settings.server.admin_port)
+    except ChainError:
+        store.close()
+        raise
     if rules := settings.fleet:  # after the store, whose lock keeps a second program away from these files, too
         machines = SimulatedFleet(home / "fleet", chain.account, chain.deployment.escrow, seats=rules.seats,
                                   machines=rules.machines, here=rules.here)
         typer.echo("SIMULATED machines: all of them are inside this program; nothing is sent to other computers")
-    service = ProviderService(settings, chain, backend, store, machines and machines.gateway())
+    try:
+        service = ProviderService(settings, chain, backend, store, machines and machines.gateway())
+    except BaseException:
+        door.close()
+        raise
     token = load_or_create_token(home)
 
     def server(application, port: int) -> uvicorn.Server:
@@ -209,6 +236,7 @@ def provider_run(
     stop = threading.Event()
     if settings.idle and settings.idle.enabled:
         if not through_market:
+            door.close()
             service.store.close()
             raise ChainError("[idle] lists and sells through the market: add --market")
         idle.IdleGuard(service, settings, home)
@@ -216,10 +244,12 @@ def provider_run(
     def watching():
         while not stop.wait(1):
             try:
+                if not service.owner_reachable():
+                    service.may_sell()  # closes it, although nobody asks for anything
                 if guard := service.guard:  # the owner may switch it on or off, or change its rules, meanwhile
                     guard.tick()
             except Exception as error:
-                logging.getLogger("peercompute").warning("idle guard: %s", type(error).__name__)
+                logging.getLogger("peercompute").warning("watching: %s", type(error).__name__)
 
     def housekeeping():
         while not stop.wait(5):
@@ -228,23 +258,32 @@ def provider_run(
             except Exception as error:
                 logging.getLogger("peercompute").warning("sweep failed: %s", type(error).__name__)
 
-    threads = [threading.Thread(target=run) for run in (housekeeping, watching, admin.run)]
+    threads = [threading.Thread(target=run) for run in (housekeeping, watching)]
+    reached = threading.Thread(target=admin.run, kwargs={"sockets": [door]})
+    service.owner_reachable = lambda: reached.is_alive() and admin.started and not admin.should_exit
     if service.guard:
         typer.echo("SIMULATED idle signals: takes orders only while they say that nobody needs this computer")
-    for thread in threads:
-        thread.start()
-    if service.paused and not service.guard:
-        typer.echo("still paused from last time; `provider resume` takes orders again")
-    typer.echo(f"seller {service.address}\npublic http://127.0.0.1:{settings.server.public_port}\n{LIMITS}")
-    if through_market:
-        typer.echo(FEE_RULE)
     try:
+        reached.start()
+        while reached.is_alive() and not admin.started:
+            time.sleep(0.01)
+        if not service.owner_reachable():
+            raise ChainError("the admin port did not open, so the owner could not pause this seller; nothing was offered")
+        for thread in threads:
+            thread.start()
+        if service.paused and not service.guard:
+            typer.echo("still paused from last time; `provider resume` takes orders again")
+        typer.echo(f"seller {service.address}\npublic http://127.0.0.1:{settings.server.public_port}\n{LIMITS}")
+        if through_market:
+            typer.echo(FEE_RULE)
         public.run()
     finally:
-        admin.should_exit = True
         stop.set()
         for thread in threads:
-            thread.join()
+            if thread.ident:
+                thread.join()
+        admin.should_exit = True  # last, or the others would take the end of this program for a loss of the owner
+        reached.join()
         for kind in service.by_use:
             kind.wait(settings.offer.inference_timeout)
         if machines:

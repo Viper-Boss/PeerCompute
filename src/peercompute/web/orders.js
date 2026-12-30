@@ -23,6 +23,11 @@ async function loadOrders(force) {
     if (!root.hidden) orderTimer = setTimeout(() => loadOrders(), pace);
   }
 }
+// Whether an order ended the way somebody asked for: null while nobody can say.
+async function endedAs(asked, action) {
+  const now = await asked;
+  return now.state === {confirm: "Settled", dispute: "Rejected", reject: "Rejected", refund: "Refunded"}[action] || (now.under_way || now.state === "unknown" ? null : false);
+}
 async function act(o, action) {
   const out = o.outcomes[action], missing = action === "confirm" && o.answer !== "ready";
   const words = {
@@ -36,7 +41,8 @@ async function act(o, action) {
   }
   const yes = await ask({...words, lines: [["退给你", usd(out.back)], ["卖家净得", usd(out.seller)], ["维护费", usd(out.fee)]]});
   if (!yes) return;
-  const said = await api("orders/" + o.order + "/" + action, {amount: o.amount, agreed: true, without_answer: missing});
+  const said = await change("orders/" + o.order + "/" + action, {amount: o.amount, agreed: true, without_answer: missing}, {name: words.yes, about: o.order,
+    happened: () => endedAs(api("orders/" + o.order), action), again: () => Promise.all([loadOrders(true), loadState()])});
   rows = [];  // the seller's record has changed: ask again, and do not show the old score until then
   for (const id of ["offers", "excluded"]) $(id).replaceChildren();
   toast(said.already ? "这一单之前已经处理过，没有重复扣款。" : "已完成：" + DONE[said.state][0]);
@@ -62,8 +68,9 @@ function orderSteps(o) {
 // The same for an answer that is paid by use. stream.js draws its order and puts its own button into the last step.
 function streamSteps(v) {
   const step = (name, state, text) => ({name, state, text}), open = v.state === "Funded", late = open && v.deliver_in === 0 && !v.writing;
-  const written = v.counted ? v.counted.output + " 字符" : null, list = [step("锁款", v.state === "None" ? "ahead" : "done", usd(v.cap))];
-  list.push(step("边写边收", open ? late ? "bad" : "now" : v.state === "Refunded" ? "bad" : v.state === "None" ? "ahead" : "done", late ? "卖家逾期" : written));
+  // Delivered by the seller does not mean received here.
+  const missing = v.answer == null && ["Delivered", "Settled", "Rejected"].includes(v.state), written = v.counted ? (missing ? "没有收完，已有 " : "") + v.counted.output + " 字符" : null, list = [step("锁款", v.state === "None" ? "ahead" : "done", usd(v.cap))];
+  list.push(step("边写边收", open ? late ? "bad" : "now" : missing && v.state !== "Rejected" ? "now" : v.state === "Refunded" ? "bad" : v.state === "None" ? "ahead" : "done", late ? "卖家逾期" : written));
   list.push({Delivered: step("你来决定", "now", v.review_in == null ? null : "还有 " + span(v.review_in)), Settled: step("结算", "done", usd(v.cost)),
     Rejected: step("拒收", "done", "款项已定"), Refunded: step("退款", "done", "全额退回")}[v.state] || step("你来决定", "ahead"));
   if (["Delivered", "Rejected"].includes(v.state)) list.push(step("申诉与更正", v.state === "Rejected" ? "open" : "ahead", v.state === "Rejected" ? "只登记，不改变款项" : "拒收后可以登记"));
