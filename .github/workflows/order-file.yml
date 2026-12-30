@@ -1,0 +1,49 @@
+name: Order file on Windows
+
+# Evidence for one pull request, not a part of it: the new test against the store of main and against the fixed one.
+on:
+  push:
+    branches: [claude/windows-order-file-check]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      UV_PYTHON: "3.12"
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.11.32
+          enable-cache: false
+      - run: uv sync --locked
+      - name: Without the fix, the byte is lost and the control is not
+        run: |
+          git show d1fac69c214705de9ebfaf680a4433df4cde9fef:src/peercompute/store.py > src/peercompute/store.py
+          if grep -n O_BINARY src/peercompute/store.py; then echo "this is not the store of main"; exit 1; fi
+          code=0
+          uv run --locked pytest -v -p no:cacheprovider tests/test_store_file.py > before.log 2>&1 || code=$?
+          cat before.log
+          test "$code" = 1
+          grep -F 'test_opening_changes_nothing[real Windows-last byte 0x1A] FAILED' before.log
+          grep -F "'completed_at'): (" before.log
+          grep -F 'test_opening_changes_nothing[real Windows-last byte 0x42, the control] PASSED' before.log
+          grep -F 'test_what_the_earlier_way_of_opening_does[real Windows] PASSED' before.log
+          grep -E '1 failed, 2 passed' before.log
+      - name: With the fix, nothing is lost
+        run: |
+          git checkout -- src/peercompute/store.py
+          grep -n O_BINARY src/peercompute/store.py
+          uv run --locked pytest -v -p no:cacheprovider tests/test_store_file.py 2>&1 | tee after.log
+          test "$(grep -c 'real Windows.*PASSED' after.log)" = 3
