@@ -34,7 +34,8 @@ async function main() {
 
   for (const [size, width] of [["wide", 1280], ["narrow", 390]]) {
     const hall = await open(urls.hall, width), cards = hall.locator(".offer");
-    await cards.nth(4).waitFor();
+    // The page asks once. In the second round the place of the order before may still be taken at that moment.
+    await until("all five sellers", async () => await cards.nth(4).waitFor({timeout: 3000}).then(() => true, () => hall.reload().then(() => false)));
     const big = cards.filter({hasText: "模拟大模型 C"});
     await unfold(big);
     assert.match(await value(big, "开工预测").textContent(), /卖家自报.*模拟.*没有替你占位/);
