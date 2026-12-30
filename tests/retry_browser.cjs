@@ -170,9 +170,10 @@ async function main() {
       await line("lose", {nth: 2, cut: true});
       await press(page);
       await unknown(page);
+      await page.goto("about:blank");  // so that this page cannot find out before the end of the program
       await line("mend");  // it does not start without a chain
       await restart(page, true);
-      await live(page).or(told(page)).getByText("没有重复付款").or(told(page).getByText("没有重复操作")).first().waitFor({timeout: 30000});
+      await told(page).getByText("已经生效，没有重复操作").waitFor({timeout: 30000});
       await since(before, 2, 1, 0, "killed");
       await page.getByRole("tab", {name: "流式按量"}).click();
       await readOn(page);
@@ -265,6 +266,7 @@ async function main() {
       await press(page);
       await unknown(page);
       await line("mend");
+      await page.goto("about:blank");
       await restart(page, true);
       await box(page).getByText("待核实").waitFor({timeout: 30000});
       await page.getByRole("tab", {name: "流式按量"}).click();
