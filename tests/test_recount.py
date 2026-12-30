@@ -28,7 +28,7 @@ PROMPT = "数一数：e\u0301 é 👩🏽‍🔬🇨🇳\r\n"  # 17 characters
 TEXT = "".join(samples()["mixed"]["clusters"]) * 2  # 38
 SELLER, BUYER = (Account.from_key(bytes([n]) * 32) for n in (1, 2))  # of nobody
 ESCROW = Account.from_key(bytes([3]) * 32).address
-SALT, OWN_SALT = "0x" + "ab" * 32, "0x" + "cd" * 32
+SALT, OWN_SALT, ANSWER_SALT = ("0x" + pair * 32 for pair in ("ab", "cd", "ef"))
 
 
 def made(rule="staged", *, text=TEXT, prompt=PROMPT, says=(0, 0), chain=None, receipt_text=None, buyer=(0, 0), confirm=(10, 30, 38),
@@ -39,7 +39,7 @@ def made(rule="staged", *, text=TEXT, prompt=PROMPT, says=(0, 0), chain=None, re
     quote = StagedQuote(**common, step=20, patience=3, node=NOWHERE) if rule == "staged" else MeteredQuote(**common)
     order, asked, wrote = digest(quote, ESCROW), units(prompt), units(text)
     request = StreamRequest(orderId=order, promptDigest=salted_digest(OWN_SALT, prompt), temperatureMilli=0, seed=1)
-    receipt = UsageReceipt(orderId=order, requestDigest=digest(request, ESCROW), termsHash=SALT, outputDigest=salted_digest(SALT, receipt_text or text),
+    receipt = UsageReceipt(orderId=order, requestDigest=digest(request, ESCROW), termsHash=SALT, outputDigest=salted_digest(ANSWER_SALT, receipt_text or text),
                            inputUnits=asked + says[0], outputUnits=wrote + says[1], finish=0, completedAt=9)
     steps = [Progress(orderId=order, inputUnits=asked, outputUnits=n + step_off, textDigest=salted_digest(OWN_SALT, (step_text or text)[:n]))
              for n in confirm if rule == "staged"]
@@ -48,10 +48,10 @@ def made(rule="staged", *, text=TEXT, prompt=PROMPT, says=(0, 0), chain=None, re
         "scenario": "made up", "rule": rule, "market": True, "order": order, "chain_id": 31337, "rpc": "http://127.0.0.1:1", "escrow": ESCROW,
         "offer": {"quote": quote.model_dump(), "signature": sign(quote, ESCROW, SELLER)},
         "progress": [{"progress": s.model_dump(), "signature": sign(s, ESCROW, BUYER)} for s in steps],
-        "receipt": {"receipt": receipt.model_dump(), "output_salt": SALT, "signature": sign(receipt, ESCROW, SELLER), "deliver_tx": None},
+        "receipt": {"receipt": receipt.model_dump(), "signature": sign(receipt, ESCROW, SELLER), "deliver_tx": None},
         "counted": {"seller": {"input": asked + chain[0], "output": wrote + chain[1]}, "buyer": {"input": asked + buyer[0], "output": wrote + buyer[1]}},
         "lie": lie, "payment": SALT, "closing": SALT, "end": end, "case": None, **more,
-    }, {"prompt": prompt, "arrived": text, "written": text, "pieces": [1], "prompt_salt": OWN_SALT, "request": request.model_dump()}
+    }, {"prompt": prompt, "arrived": text, "written": text, "pieces": [1], "output_salt": ANSWER_SALT, "prompt_salt": OWN_SALT, "request": request.model_dump()}
 
 
 def judged(order, private=None):
@@ -64,13 +64,13 @@ def kept(folder, w, buyer, stream, signed, written, lie=None):
     folder.mkdir()
     shown = {
         "scenario": folder.name, "rule": buyer.name, "market": True, "order": stream.order_id, "chain_id": 31337, "rpc": w.rpc, "escrow": buyer.escrow,
-        "offer": stream.offer.model_dump(), "progress": signed, "receipt": stream.end.model_dump(), "payment": SALT, "closing": SALT, "end": order.state,
+        "offer": stream.offer.model_dump(), "progress": signed, "receipt": stream.end.model_dump(exclude={"output_salt"}), "payment": SALT, "closing": SALT, "end": order.state,
         "counted": {"seller": {"input": order.input_units, "output": order.output_units}, "buyer": dict(zip(("input", "output"), stream.counted, strict=True))},
         "lie": lie, "case": None}
     (folder / "order.json").write_text(json.dumps(shown), encoding="utf-8")
     (folder / "private.json").write_text(json.dumps({
         "prompt": stream.sent.prompt, "arrived": stream.text, "written": written, "pieces": [],
-        "prompt_salt": stream.sent.prompt_salt, "request": stream.sent.request.model_dump()}), encoding="utf-8")
+        "output_salt": stream.end.output_salt, "prompt_salt": stream.sent.prompt_salt, "request": stream.sent.request.model_dump()}), encoding="utf-8")
 
 
 def listen(buyer):
@@ -124,7 +124,7 @@ def test_real_orders_count_the_same_however_the_text_was_cut(rpc, tmp_path):
     report = json.loads(ran.stdout)
     assert ran.returncode == 0 and report["passed"] and len(report["orders"]) == len(ways), ran.stdout
     for one in report["orders"].values():
-        assert one["verdict"] == "both counted right" and one["not_checked"] == [] and one["money"]["for_the_right_count"] == one["money"]["for_the_sellers_count"]
+        assert one["verdict"] == "both counted right" and one["not_checked"] == one["leaks"] == [] and one["money"]["for_the_right_count"] == one["money"]["for_the_sellers_count"]
     assert not any(ord(c) > 127 for c in ran.stdout) and "\\u" not in ran.stdout  # nothing of the texts
 
 
@@ -217,8 +217,8 @@ def test_without_text_or_with_broken_evidence_it_does_not_judge():
     said = judged(order)
     assert said["verdict"] == "cannot be judged" and said["as_told"] is None and said["wrong"] == []
     assert said["money"]["for_the_sellers_count"] == 19700 and said["money"]["for_the_right_count"] is None
-    less = {k: v for k, v in private.items() if k not in ("prompt_salt", "request")}
-    assert len(judged(made()[0], less)["not_checked"]) == 2
+    less = {k: v for k, v in private.items() if k not in ("output_salt", "prompt_salt", "request")}
+    assert len(judged(made()[0], less)["not_checked"]) == 3
 
     def broken(change):
         order, private = made()
@@ -236,6 +236,26 @@ def test_without_text_or_with_broken_evidence_it_does_not_judge():
     assert broken(lambda o: o.update(rule="staged", order=SALT))[0] == "the quote is of another order"
 
 
+def test_a_salt_in_what_may_be_shown_is_a_leak(tmp_path):
+    """The programs' own form of the receipt has the salt in it. It is not even used from there."""
+    answer, question = "the salt of the answer", "the salt of the question"
+    order, private = made()
+    assert judged(order, private)["leaks"] == []
+    order["receipt"]["output_salt"] = ANSWER_SALT
+    less = {k: v for k, v in private.items() if k != "output_salt"}
+    assert judged(order, private)["leaks"] == judged(order, less)["leaks"] == judged(order)["leaks"] == [answer]
+    assert "which answer the receipt means: its salt is missing" in judged(order, less)["not_checked"]
+    for hidden in ({"case": {"buyer": {"records": [{"prompt_salt": OWN_SALT}]}}}, {"case": {"seller": ["see " + OWN_SALT[2:].upper()]}}):
+        assert judged({**made()[0], **hidden}, private)["leaks"] == [question]
+    folder = tmp_path / "01-leak"
+    folder.mkdir()
+    (folder / "order.json").write_text(json.dumps(order), encoding="utf-8")
+    (folder / "private.json").write_text(json.dumps(private), encoding="utf-8")
+    for more in ((), ("--json",)):
+        ran = subprocess.run([sys.executable, str(SCRIPTS / "recount.py"), str(tmp_path), *more], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        assert ran.returncode == 1 and answer in ran.stdout and "both counted right" in ran.stdout and ANSWER_SALT[2:] not in ran.stdout
+
+
 def test_as_a_program_it_shows_no_text(tmp_path):
     def run(*more):
         return subprocess.run([sys.executable, str(SCRIPTS / "recount.py"), str(tmp_path), *more], capture_output=True, text=True, encoding="utf-8", timeout=60)
@@ -251,7 +271,7 @@ def test_as_a_program_it_shows_no_text(tmp_path):
     first = run()
     assert first.returncode == 0 and "45 instead of 38 (+7)" in first.stdout and "does not prove which model" in first.stdout
     keep("02-no-text", made()[0], None)
-    keep("03-nonsense", {"scenario": "数一数"}, None)
+    keep("03-nonsense", {"scenario": "数一数", "output_salt": SALT}, None)
     for more in ((), ("--json",)):
         said = run(*more)
-        assert said.returncode == 1 and "unreadable: KeyError" in said.stdout and "数" not in said.stdout and "\\u" not in said.stdout and OWN_SALT not in said.stdout
+        assert said.returncode == 1 and "unreadable: KeyError" in said.stdout and "the salt of the answer" in said.stdout and "数" not in said.stdout and "\\u" not in said.stdout and OWN_SALT not in said.stdout

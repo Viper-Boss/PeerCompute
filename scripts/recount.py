@@ -13,9 +13,10 @@ on the model's own tokenizer, so a number of tokens is only what somebody said.
 
 A right count proves nothing about which model wrote the text, nor that any model did. 数对了，也不能证明是哪个模型写的。
 
-private.json may also hold "prompt_salt" and "request" (what the buyer signed for the question). Without them it cannot be
-checked which text a confirmation or the receipt's question means, and the report says so.
-Exit code: 0 if every order could be judged and nothing was found but what its file calls a lie, 1 otherwise.
+private.json may also hold "output_salt", "prompt_salt" and "request" (what the buyer signed for the question). Without them
+it cannot be checked which text the receipt or a confirmation means, and the report says so. In order.json a salt is a leak:
+with the digest next to it anybody can try out what a short question or answer was.
+Exit code: 0 if every order could be judged and nothing was found but what its file calls a lie, and no leak; 1 otherwise.
 """
 
 import argparse
@@ -93,6 +94,23 @@ def length_of(digest: str, salt: str, text: str, said: int) -> int | None:
     return None
 
 
+def leaks(shown: object, private: dict | None) -> list[str]:
+    """Salts in what may be shown, by their name or, under any other name, by their value."""
+    names = {"output_salt": "the salt of the answer", "prompt_salt": "the salt of the question"}
+    secret = {private[name].lower(): what for name, what in names.items() if private and private.get(name)}
+    found, left = set(), [shown]
+    while left:
+        item = left.pop()
+        if isinstance(item, dict):
+            found |= {what for name, what in names.items() if item.get(name)}
+            left += [*item, *item.values()]
+        elif isinstance(item, list):
+            left += item
+        elif isinstance(item, str):
+            found |= {what for salt, what in secret.items() if salt.removeprefix("0x") in item.lower()}
+    return sorted(found)
+
+
 # -- one order ----------------------------------------------------------------------------------------------
 class Judge:
     def __init__(self, order: dict, private: dict | None):
@@ -132,7 +150,7 @@ class Judge:
         self.need(self.digest(order["rule"], quote) == order["order"], "the quote is of another order")
         self.need(self.signed(order["rule"], quote, order["offer"]["signature"], "seller"), "the quote is not signed by the seller")
         end = order.get("receipt")
-        receipt, salt = (end or {}).get("receipt"), (end or {}).get("output_salt")
+        receipt, salt = (end or {}).get("receipt"), (self.private or {}).get("output_salt")
         seller, buyer = (order["counted"].get(who) for who in ("seller", "buyer"))
         said = [("seller", "the count on the chain", seller)] if seller else []
         if receipt:
@@ -232,7 +250,7 @@ class Judge:
         else:
             verdict = "cannot be judged"
         return {
-            "scenario": self.order["scenario"], "verdict": verdict, "wrong": self.wrong, "broken_evidence": self.broken,
+            "scenario": self.order["scenario"], "verdict": verdict, "leaks": leaks(self.order, self.private), "wrong": self.wrong, "broken_evidence": self.broken,
             "not_checked": self.unknown if texts else ["any count: there is no text"], "notes": self.notes,
             "arrived_but_not_confirmed": self.unconfirmed, "as_told": self.as_told(set(by)) if judged else None,
             "sizes": texts, "money": money, "tokens": TOKENS}
@@ -249,12 +267,13 @@ class Judge:
 
 
 def judge(folder: Path) -> dict:
+    order = None
     try:
         order = json.loads((folder / "order.json").read_text(encoding="utf-8"))
         private = folder / "private.json"
         return Judge(order, json.loads(private.read_text(encoding="utf-8")) if private.exists() else None).judge()
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:  # its words could quote the text
-        return {"scenario": folder.name, "verdict": "cannot be judged", "broken_evidence": [f"unreadable: {type(error).__name__}"], "as_told": None}
+        return {"scenario": folder.name, "verdict": "cannot be judged", "leaks": leaks(order, None), "broken_evidence": [f"unreadable: {type(error).__name__}"], "as_told": None}
 
 
 def table(report: dict) -> str:
@@ -267,6 +286,7 @@ def table(report: dict) -> str:
             lines.append(f"    {w['by']}, {w['where']}: " + (w["said"] if w["off"] is None else f"{w['said']} instead of {w['right']} ({w['off']:+})"))
         if one.get("arrived_but_not_confirmed"):
             lines.append(f"    {one['arrived_but_not_confirmed']} characters arrived that the buyer never confirmed")
+        lines += [f"    LEAK: {p} is in order.json, which may be shown" for p in one["leaks"]]
         lines += [f"    evidence: {p}" for p in one["broken_evidence"]] + [f"    not checked: {p}" for p in one.get("not_checked", [])]
         lines += [f"    {p}" for p in one.get("notes", [])]
         if one["as_told"] is False:
@@ -283,7 +303,7 @@ def main() -> int:
     if not found:
         parser.error("there is no order in this folder")
     report = {"unit": "one Unicode code point", "no_proof": NO_PROOF, "tokens": TOKENS, "orders": found,
-              "passed": all(one["as_told"] is True for one in found.values())}
+              "passed": all(one["as_told"] is True and not one["leaks"] for one in found.values())}
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     print(json.dumps(report, indent=2) if options.json else table(report))
