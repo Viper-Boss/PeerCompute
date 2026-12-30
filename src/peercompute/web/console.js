@@ -312,6 +312,7 @@ function showCap(o) {
   showCapNow(o);
   const most = field(el("div", "fields", null, box), "一单最多损失（" + COIN + "）", old == null ? "" : money(old), "不填则不限制");
   most.id = "cap-most"; most.inputMode = "decimal";
+  most.addEventListener("input", () => most.setAttribute("aria-invalid", "false"));
   note(box, "限额不会公开，买家只会知道这一单超过了。已付款的订单不受影响，照常完成和结算。限额只管钱，不能证明买家说的是真话。");
   const row = el("div", "row", null, box), save = async max_loss => {
     if (!await ask({title: max_loss == null ? "移除损失限额" : "修改损失限额", lines: [["新限额", max_loss == null ? "不限制" : usd(max_loss)], ["原限额", old == null ? "没有设置" : usd(old)],

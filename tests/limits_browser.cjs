@@ -72,6 +72,7 @@ let last = null;  // the page of the buyer, to say what was on it when something
     await own.getByRole("button", {name: "保存限额"}).click();
     assert.equal(await page.locator("#l-most").getAttribute("aria-invalid"), "true");
     await page.locator("#l-most").fill("0.1");
+    assert.equal(await page.locator("#l-most").getAttribute("aria-invalid"), "false", "not marked any more");
     assert.ok(await page.locator("#l-silent").isChecked(), "silence counts unless one says otherwise");
     await own.getByText("验收期内不操作，就按卖家的说法付款").waitFor();
     await own.getByText("不能证明用了哪个模型，也不保证质量").waitFor();
@@ -107,9 +108,10 @@ let last = null;  // the page of the buyer, to say what was on it when something
     fs.writeFileSync(file, JSON.stringify({version: 1, most: "100000", silent: true}));
     await quote.getByRole("button", {name: "核对并锁款"}).click();
     await agree(page, "确认锁款");
-    await no.getByText("这份报价已经作废").waitFor();
+    assert.match(await no.getByText("这份报价已经作废").textContent(), /没有付款/, "in the words of the program");
     assert.deepEqual(await chain(), before);
     await good(page, "refused at the payment");
+    await picture(page, quote, "late");
     await save("0.25");
     await quote.getByRole("button", {name: "重新获取报价"}).click();
     await quote.getByRole("button", {name: "预留名额"}).click();
@@ -216,6 +218,7 @@ let last = null;  // the page of the buyer, to say what was on it when something
     for (const words of ["没有付款", "改短", "具体数字不公开"]) await live.getByText(words).first().waitFor();
     assert.doesNotMatch(await live.textContent(), /\d/, "the seller's number is not told");
     await good(page, "refused by the seller");
+    await picture(page, page.locator("#s-live"), "of-the-seller");
     await page.getByRole("tab", {name: "找算力"}).click();
     await offer.getByRole("button", {name: "获取报价"}).click();
     await no.getByText("超过卖家自己的损失限额").waitFor();

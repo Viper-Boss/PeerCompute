@@ -305,7 +305,7 @@ function showQuote() {
   if (blocked) {
     blocked.setAttribute("role", "alert");
     timer.hidden = d.state === "failed";
-    if (timer.hidden) el("p", "", "这份报价已经作废。调整之后，请重新获取报价。", blocked);
+    if (timer.hidden) el("p", "", (d.trouble ? d.trouble.message : "") + "这份报价已经作废。调整之后，请重新获取报价。", blocked);
     button(el("div", "row", null, box), "取消（不付款）", "plain", () => dropQuote());
   } else if (!reserved) {
     const row = el("div", "row", null, box);

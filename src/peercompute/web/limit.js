@@ -107,7 +107,7 @@ const REFUSED_FOR = {
   seller_loss_limit: byUse => ["超过卖家自己的损失限额", [...(byUse ? [["把问题或“回答最多”改短"]] : []), ["换一个卖家"]], []]};
 function refusedBy(parent, error, byUse) {
   const [title, ways, more] = REFUSED_FOR[error.code](byUse);
-  return refusal(parent, title, error.message + (error.code === "seller_loss_limit" ? "卖家也可以限制自己每单的损失，具体数字不公开。" : ""), ways, more);
+  return refusal(parent, title, error.message + (error.code === "seller_loss_limit" ? "具体数字不公开。" : ""), ways, more);
 }
 
 // -- the own limit ----------------------------------------------------------------------------------
@@ -149,6 +149,7 @@ function showOwn(wish) {
   const most = el("input", "", null, el("label", "", "一单最多损失（" + COIN + "）", el("div", "fields", null, form)));
   most.id = "l-most"; most.inputMode = "decimal"; most.autocomplete = "off"; most.placeholder = "例如 0.1";
   most.value = start.most == null ? "" : money(start.most);
+  most.addEventListener("input", () => most.setAttribute("aria-invalid", "false"));
   const label = el("label", "check", null, form), silent = el("input", "", null, label);
   silent.type = "checkbox"; silent.id = "l-silent"; silent.checked = start.silent;
   el("span", "", "算上我没按时异议的情况", label);
