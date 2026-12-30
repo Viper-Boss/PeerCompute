@@ -29,7 +29,7 @@ from test_streaming import until
 from peercompute import devchain, wallet, webui
 from peercompute.chain import Chain
 from peercompute.hall import Hall, hall_app
-from peercompute.local import load_or_create_key
+from peercompute.local import file_lock, load_or_create_key
 from peercompute.wallet import WalletAccount
 
 KINDS = [("staged", "use"), ("metered", "use"), ("staged", "fixed")]
@@ -216,3 +216,50 @@ def test_a_no_after_the_allowance(purse, kind, how, monkeypatch):
     one.yes(TWO)  # the same question may be asked again
     settled(one, TWO, 4)
     assert one.funded() == 1
+
+
+@each
+@pytest.mark.parametrize("later", [True], ids=["agreed to later"])
+def test_the_taking_back_is_unknown(purse, kind, later, silent):  # noqa: F811
+    """An allowance of earlier goes before the next order, and nothing is heard of it. It is no longer one that this order can use:
+    a payment behind it in the same block would fail, and stay unknown until the end of the quote."""
+    one = purse(kind)
+    key = Chain(one.w.rpc, one.w.deployment, load_or_create_key(one.home)).market()
+    (key if kind == "fixed" else key.staged() if one.w.rule == "staged" else key.metered()).approve(int(one.cap) + 7)
+    assert one.left() == [(one.contract, str(int(one.cap) + 7), None)]
+    with silent(one.chain):
+        p = one.begin(ONE)
+        assert count(one.chain, one.who, "pending") == 2
+        if not later:
+            one.said("POST", "wallet/decide", {"id": p["id"], "mark": p["mark"], "agreed": True})
+            assert one.stands(ONE)[0][:2] != ("unknown", "payment"), "nothing is paid with it"
+    if later:
+        one.said("POST", "wallet/decide", {"id": p["id"], "mark": p["mark"], "agreed": True})
+        settled(one, ONE, 4)
+    else:
+        assert one.stands(ONE)[0][0] != "unknown" and one.funded() == 0 and one.missing() == (0, 0)
+    blocks = one.chain.w3.eth
+    assert all(blocks.get_transaction_receipt(tx)["status"] for n in range(blocks.block_number + 1) for tx in blocks.get_block(n)["transactions"])
+
+
+@each
+def test_the_block_with_the_payment_is_gone(purse, kind):
+    """Another chain of blocks takes the place of the one in which it stood. Confirmed is unknown again, not unpaid, until the quote is over."""
+    one = purse(kind)
+    one.w.backend.gate_at = 1  # it does not answer
+    ask = lambda what, *with_: one.chain.w3.provider.make_request(what, list(with_))["result"]
+    before = ask("evm_snapshot")
+    one.yes(ONE)
+    until(lambda: one.chain.order(one.order).state == "Funded")
+    with file_lock(one.chain is one.hall.chain and one.home / "orders" / ".lock" or one.buyer.orders / ".lock", wait=20):
+        pass  # the payment is written down
+    look = lambda: (one.look(ONE) if kind == "use" else one.said("GET", "orders/" + one.order))["payment"]
+    assert (look()["state"], look()["charged"]) == ("confirmed", one.cap)
+    ask("evm_revert", before)
+    assert (START - one.chain.balance(one.who), look()["state"], look()["about"], look()["charged"]) == (0, "unknown", "payment", None)
+    assert one.press(TWO, 409, prompt="another question")["order"] == one.order
+    wallet.take_back(one.chain, one.home / "orders" / ".lock")
+    assert one.quiet() and count(one.chain, one.who, "pending") == 0
+    one.w.advance(65)
+    assert look()["state"] in ("not_authorised", "refused") and look()["charged"] == "0" and one.missing() == (0, 0)
+    one.w.backend.go.set()
