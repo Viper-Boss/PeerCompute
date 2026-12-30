@@ -516,10 +516,11 @@ def test_trade_says_that_it_does_not_know(sells):
     w = sells(max_concurrency=2, max_open_orders=4)
     ways = ["trade, fixed", "trade, by use"]
     names, lines = {}, [Line(w.rpc) for _ in ways]  # to the chain, one for each, so that both can wait at the same time
+    buyers = {name: [Buyer(w, name + str(n), how) for n, how in enumerate(ways)] for name in ("node", "other")}  # one after the other: one faucet
     try:
         def order(name, number, lost, code, **changes):
             lines[number].faults = [("eth_sendRawTransaction", 9), ("eth_sendRawTransaction", lost)]  # the approval, the payment
-            buyer = Buyer(w, f"{name}{number}", ways[number])
+            buyer = buyers[name][number]
             return buyer.rule, buyer(cost(buyer.rule)["silent"], code, rpc=lines[number].url, **changes)
         with ThreadPoolExecutor(2) as pool:
             for rule, said in pool.map(lambda n: order("node", n, "request", 1), range(2)):
