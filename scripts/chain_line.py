@@ -110,10 +110,39 @@ class ChainLine:
         line = self
 
         class Handler(Quiet):
+            near = None  # the way on to the chain, kept as long as the program keeps its own
+
+            def on(self, said: bytes, sends: bool) -> bytes:
+                """Passes a request on. Only one that changes nothing is repeated, if the chain has closed the connection meanwhile."""
+                kept = self.near is not None and not sends
+                if sends:
+                    self.leave()
+                try:
+                    self.near = self.near or HTTPConnection(line.target, timeout=60)
+                    self.near.request("POST", "/", said, {"content-type": "application/json"})
+                    return self.near.getresponse().read()
+                except (OSError, HTTPException):
+                    self.leave()
+                    if not kept:
+                        raise
+                return self.on(said, sends)
+
+            def leave(self):
+                if self.near:
+                    self.near.close()
+                self.near = None
+
+            def finish(self):
+                self.leave()
+                super().finish()
+
+            def silent(self):
+                self.close_connection = True  # it ends without an answer
+
             def do_POST(self):
                 said = self.body()
                 if line.dead:
-                    return  # the connection ends without an answer
+                    return self.silent()
                 asked = json.loads(said)
                 methods = [a.get("method") for a in (asked if isinstance(asked, list) else [asked])]
                 sends, hold = "eth_sendRawTransaction" in methods, line._stays(methods)
@@ -121,21 +150,17 @@ class ChainLine:
                 line._wait(hold, "request")
                 if fault and fault["what"] == "request":
                     line.dead = line.dead or fault["cut"]
-                    return
-                near = HTTPConnection(line.target, timeout=60)
+                    return self.silent()
                 try:
-                    near.request("POST", "/", said, {"content-type": "application/json"})
-                    answer = near.getresponse().read()
+                    answer = self.on(said, sends)
                 except (OSError, HTTPException):  # the chain itself is gone
-                    return
-                finally:
-                    near.close()
+                    return self.silent()
                 if sends:
                     with line._lock:
                         line.sent += 1
                 if fault:
                     line.dead = line.dead or fault["cut"]
-                    return
+                    return self.silent()
                 line._wait(hold, "answer")
                 self.answer(answer)
 
@@ -164,6 +189,9 @@ class ChainLine:
 
 
 class Quiet(BaseHTTPRequestHandler):
+    # Connections are kept. A new one for every question uses up the ports of a Windows computer within minutes.
+    protocol_version, disable_nagle_algorithm = "HTTP/1.1", True
+
     def body(self) -> bytes:
         return self.rfile.read(int(self.headers.get("content-length") or 0))
 
