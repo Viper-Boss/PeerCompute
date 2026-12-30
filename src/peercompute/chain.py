@@ -31,7 +31,11 @@ class ChainError(RuntimeError):
     pass
 
 
-class NotSigned(ChainError):
+class Refused(ChainError):
+    """A clear no: this transaction was not sent, was turned away, or stands in a block without any effect."""
+
+
+class NotSigned(Refused):
     """The account would not sign. This attempt certainly sent nothing."""
 
 
@@ -375,11 +379,11 @@ class Chain:
                 question.wait()
             except (Web3Exception, ValueError, OSError) as error:
                 if raw is None:
-                    raise ChainError(explain(error)) from error
+                    raise Refused(explain(error)) from error
                 mined = self._became(raw, error)
         self._saw(mined)
         if mined["status"] != 1:
-            raise ChainError("transaction reverted")
+            raise Refused("transaction reverted")
         return "0x" + bytes(mined["transactionHash"]).hex()
 
     def _became(self, raw: bytes, error: Exception) -> dict:
@@ -394,7 +398,7 @@ class Chain:
                 eth.get_transaction(sent)
             except TransactionNotFound:
                 if isinstance(error, Web3RPCError):
-                    raise ChainError(explain(error)) from error  # the node knows nothing of it
+                    raise Refused(explain(error)) from error  # the node knows nothing of it
             else:  # it only has no block yet, which may be a matter of moments
                 if not isinstance(error, TimeExhausted):  # else that was waited for
                     with suppress(TimeExhausted):
@@ -428,9 +432,9 @@ class Chain:
     def approve(self, amount: int) -> str:
         return self._send(self.token.functions.approve(self.deployment.escrow, amount))
 
-    def allowance(self) -> int:
+    def allowance(self, block="latest") -> int:
         """How much the escrow may still take from this account."""
-        return self.token.functions.allowance(self.account.address, self.deployment.escrow).call()
+        return self.token.functions.allowance(self.account.address, self.deployment.escrow).call(block_identifier=block)
 
     def funding(self, offer: Offer):
         """The call that pays an order, not sent."""

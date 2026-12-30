@@ -18,7 +18,7 @@ from typing import Annotated, Literal
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import adaptive, casefile, comparison, disputes, failover, losslimit, negotiation, pace, sampling, selection, settlement, wallet
+from . import adaptive, casefile, comparison, disputes, failover, losslimit, negotiation, pace, payment, sampling, selection, settlement, wallet
 from . import review as reviewing
 from . import market as trading
 from .advice import advise
@@ -32,7 +32,7 @@ from .protocol import NOT_PROOF, Offer, PricedOffer, digest, fee_on
 from .rebuild import Rebuild
 from .relay import Relay
 from .tape import Tape
-from .webui import BLOCKED, MAYBE_PAID, UNDER_WAY, Problem, Yes, explain, label, new_app
+from .webui import BLOCKED, UNDER_WAY, UNREACHED, Problem, Yes, explain, label, new_app, of_payment
 
 log = logging.getLogger("peercompute.hall")
 MAX_DRAFTS, MAX_ORDERS = 20, 100
@@ -168,6 +168,7 @@ class Draft:
     held_until: int | None = None
     trouble: Problem | None = None
     instead_of: failover.Standing | None = None
+    question: str = field(default="", repr=False)  # once it is about to be paid
     paid_out: bool | None = None  # after a failure: whether money may have moved
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -181,7 +182,13 @@ class Job:
     phase: str
     trouble: Problem | None = None
     about: dict = field(default_factory=dict)  # to show it while, or if, there is no record of a payment
+    offer: tuple | None = None  # its contract and until when its quote can be paid
     started: float = field(default_factory=time.monotonic)
+
+
+def _charged(order) -> int:
+    """What an order with a fixed price has cost, once it is over."""
+    return {"Settled": order.amount, "Rejected": order.amount // 2}.get(order.state, 0)
 
 
 def _shown(terms) -> dict:
@@ -201,6 +208,7 @@ class Hall:
         self._pool = ThreadPoolExecutor(workers, thread_name_prefix="hall")
         self._look_lock, self._seen = threading.Lock(), None
         self._check_lock = threading.Lock()
+        self._asking = threading.Lock()  # so that two ways to pay for one question do not overlook each other
         self._closed_at: dict[tuple[str, str], int] = {}
         self.relay = relay  # the simulated passing on of listings, if it is switched on
         self.streams = Requests(chain, home, client=client, trust=trust, evidence=evidence, relay=relay)
@@ -331,11 +339,18 @@ class Hall:
         return self.dispute(order_id) | {"already": done["already"]}
 
     def stream(self, wanted: StreamWanted) -> dict:
-        """One question, paid by use, with the limits the page showed. The same key again finds the same order."""
-        self.streams.begin(wanted.key, Wish(wanted.prompt, max_spend=int(wanted.max_spend), max_chars=wanted.max_chars,
-                                            listing=wanted.listing, billing="metered", step=wanted.step, preview=wanted.preview,
-                                            shown=wanted.shown and tuple(wanted.shown),
-                                            stop_at=wanted.stop_at and int(wanted.stop_at)))
+        """One question, paid by use, with the limits the page showed. The same key again finds the same order. Another key
+        gets no second order for a question that is still with a seller, unlike a program that says so with its keys."""
+
+        def paying() -> str | None:
+            return next((d.order_id for d in list(self._drafts.values())
+                         if d.state == "paying" and failover.same_question(d.question, wanted.prompt)), None)
+
+        wish = Wish(wanted.prompt, max_spend=int(wanted.max_spend), max_chars=wanted.max_chars, listing=wanted.listing, billing="metered",
+                    step=wanted.step, preview=wanted.preview, shown=wanted.shown and tuple(wanted.shown),
+                    stop_at=wanted.stop_at and int(wanted.stop_at))
+        with self._asking:
+            self.streams.begin(wanted.key, wish, once=paying)
         return self.streams.progress(wanted.key)
 
     def check(self, seed: int) -> dict:
@@ -369,6 +384,7 @@ class Hall:
         """A signed quote, checked against the listing and the budget. No slot is taken and nothing is sent to the
         chain."""
         old = self._ended(wanted.instead_of) if wanted.instead_of else None
+        self._require_certain()
         entry, budget = trading.at_revision(self.chain, wanted.listing, wanted.revision), int(wanted.budget)
         if old and entry.seller == old.seller:
             raise failover.Blocked("same_seller", old.order)
@@ -447,12 +463,17 @@ class Hall:
                 draft.state, draft.trouble, draft.paid_out = "failed", explain(error), False
             raise
 
+    def _require_certain(self) -> None:
+        """No slot is taken for an order that would be refused at the end, see payment.py. Those with a fixed price: see failover.py."""
+        payment.require_certain(self.chain, self.home, failover.Blocked, folders=("staged", "streams"))
+
     def reserve(self, draft_id: str) -> dict:
         """The seller keeps a slot for a short time. Still nothing on the chain. Again: the same reservation."""
         draft = self._draft(draft_id)
         with draft.lock:
             if draft.state not in ("quoted", "reserved"):
                 raise Problem("not_open", "这份报价已经用过或取消了。")
+            self._require_certain()
             with self._within_limit(draft):
                 self._confirmed(draft.service, draft.entry)
                 got = draft.service.reserve(draft.entry.listing.url, draft.offer)
@@ -497,11 +518,15 @@ class Hall:
             if draft.held_until <= time.time():
                 raise Problem("reservation_over", "预留已结束，没有付款。请重新获取报价。")
             # `fund` asks both again under its lock. Here they only give a quick answer, before the wallet is asked.
+            self._require_certain()
             with self._within_limit(draft):
                 self._guard(draft, wanted.prompt, draft.order_id)
-            draft.state = "paying"
+            with self._asking:
+                if not draft.instead_of:
+                    self.streams.require_other_question(wanted.prompt)
+                draft.state, draft.question = "paying", wanted.prompt
             self.jobs[draft.order_id] = Job("paying", about={
-                "amount": str(quote.amount), "seller": quote.seller, "model": label(terms.model)})
+                "amount": str(quote.amount), "seller": quote.seller, "model": label(terms.model)}, offer=(draft.service.chain, quote.expiresAt))
         self._pool.submit(self._run, draft, wanted)
         return {"order": draft.order_id, "already": False}
 
@@ -532,7 +557,7 @@ class Hall:
             # `fund` removes the record if it is certain that nothing was paid. Otherwise the order list has it.
             draft.paid_out = (self.home / "orders" / f"{order_id}.json").exists()
             draft.state = "failed"
-            self.jobs[order_id] = Job("failed", draft.trouble, self.jobs[order_id].about)
+            self.jobs[order_id] = Job("failed", draft.trouble, self.jobs[order_id].about, self.jobs[order_id].offer)
             log.warning("payment stopped: %s", draft.trouble.code)
             return
         draft.state = "paid"
@@ -556,7 +581,9 @@ class Hall:
         found = sorted(folder.glob("0x*.json"), key=lambda p: p.stat().st_mtime, reverse=True) if folder.exists() else []
         names = [p.stem for p in found]
         waiting = [i for i, job in list(self.jobs.items())[::-1] if job.about and i not in names]
-        return {"orders": [self.order(i) for i in (waiting + names)[:MAX_ORDERS]], "total": len(waiting + names)}
+        look = payment.Look(self.home)
+        return {"orders": [self.order(i, look) for i in (waiting + names)[:MAX_ORDERS]], "total": len(waiting + names),
+                "allowances": look.allowances(self.chain)}
 
     def _record(self, order_id: str) -> tuple[Purchase, BuyerService]:
         purchase = stored_purchase(self.home, order_id)
@@ -607,7 +634,26 @@ class Hall:
                      "max_tokens": purchase.sent.request.maxTokens}
         return view
 
-    def order(self, order_id: str) -> dict:
+    def _never_paid(self, order_id: str, job: Job, look: payment.Look) -> dict:
+        """Without a record nothing was paid. A payment that is about to be made has one."""
+        (contract, until), working = job.offer or (None, 0), job.phase == "paying"
+        try:
+            now = contract and contract.block_time()
+        except (ChainError, *UNREACHABLE):
+            now = None
+        return payment.before(look, order_id, int(job.about["amount"]), contract=contract, expires_at=until, now=now, working=working,
+                              code=job.trouble and job.trouble.code)
+
+    def _unusable(self, order_id: str, look: payment.Look) -> dict:
+        """The record cannot be read, but the chain may know the order."""
+        with suppress(ChainError, *UNREACHABLE):
+            for contract in self.chain.contracts():
+                if (order := contract.order(order_id)).state != "None":
+                    return payment.after(look, contract, order_id, order, contract.block_time(), charged=_charged(order), read=False, code="bad_record")
+        return payment.cannot_be_asked(order_id, code="bad_record")
+
+    def order(self, order_id: str, look: payment.Look | None = None) -> dict:
+        look = look or payment.Look(self.home)
         try:
             purchase, service = self._record(order_id)
         except (Problem, UnusableRecord) as error:
@@ -616,8 +662,9 @@ class Hall:
                 if not job or not job.about:
                     raise
                 return {"order": order_id, "state": "unpaid", "actions": [], "answer": None, "phase": job.phase,
-                        "trouble": job.trouble and job.trouble.message, **job.about}
-            return {"order": order_id, "state": "unusable", "actions": [], "trouble": explain(error).message}
+                        "trouble": job.trouble and job.trouble.message, **job.about, "payment": self._never_paid(order_id, job, look)}
+            return {"order": order_id, "state": "unusable", "actions": [], "trouble": explain(error).message,
+                    "payment": self._unusable(order_id, look)}
         quote, bps = purchase.offer.quote, service.chain.fee_bps
         answer, job = SavedAnswer.of(purchase), self.jobs.get(order_id)
         half = quote.amount // 2
@@ -636,26 +683,30 @@ class Hall:
         }
         try:
             order, now = service.order(order_id), service.chain.block_time()
-            open_quote = now <= quote.expiresAt
-            under_way = (order.state in ("Funded", "Delivered") or order.state == "None" and open_quote) and service.chain.under_way(
-                order_id, order.state)
+            busy, trouble = bool(job and job.phase in ("paying", "working")), job.trouble if job else None
+            under_way = order.state in ("Funded", "Delivered") and service.chain.under_way(order_id, order.state)
+            if order.state == "None":
+                paid = payment.before(look, order_id, quote.amount, contract=service.chain, payment_sent=purchase.payment_sent,
+                                      expires_at=quote.expiresAt, now=now, record=True, working=busy, code=trouble and trouble.code)
+            else:
+                paid = payment.after(look, service.chain, order_id, order, now, charged=_charged(order), read=answer is not None, working=busy,
+                                     under_way=under_way, code=None if trouble is None or trouble.unsure else trouble.code)
         except (ChainError, *UNREACHABLE):
-            return view | {"state": "unknown", "actions": [], "trouble": "连不上测试链，暂时不知道订单状态。"}
+            return view | {"state": "unknown", "actions": [], "trouble": UNREACHED,
+                           "payment": payment.cannot_be_asked(order_id, quote.amount)}
         actions = [command.split()[1] for command, _ in advise(order, now, True, order.buyer == self.address).now]
         if order.state == "None":
-            view["trouble"] = view["trouble"] or (
-                MAYBE_PAID if open_quote
-                else "没有付款，报价已过期。这一单不会再扣款。")
             actions = []
-            view["under_way"] = open_quote
-        if job and job.phase in ("paying", "working"):
+            view["under_way"] = paid["state"] == "unknown"
+        view["trouble"] = None if busy else of_payment(paid, trouble)[0]
+        if busy:
             actions = [a for a in actions if a != "fetch"]
         elif under_way:
             view["under_way"], view["trouble"], actions = True, UNDER_WAY, [a for a in actions if a == "fetch"]
         return view | {
             "state": order.state, "actions": actions, "deliver_in": max(0, order.deliver_by - now) if order.deliver_by else None,
             "review_in": max(0, order.review_by - now) if order.review_by else None,
-            "times": self._times(service, order_id, order, quote.deliveryWindow)}
+            "times": self._times(service, order_id, order, quote.deliveryWindow), "payment": paid}
 
     def _times(self, service: BuyerService, order_id: str, order, window: int) -> dict:
         """When each step of an order happened, by the clock of the chain."""

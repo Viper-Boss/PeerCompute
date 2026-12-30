@@ -218,7 +218,8 @@ def both(rpc, tmp_path, words):
 
 
 def said_of_it(view):
-    return {k: v for k, v in view.items() if k not in OWN}
+    paid = {k: v for k, v in view["payment"].items() if k not in ("next", "until")}  # what to do next: only one of them reads
+    return {k: v for k, v in view.items() if k not in OWN} | {"payment": paid}
 
 
 def patience(seconds):
