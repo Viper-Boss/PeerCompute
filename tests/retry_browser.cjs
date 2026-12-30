@@ -49,6 +49,7 @@ async function main() {
   const FUNDED = hex(keccak(utf8("Funded(bytes32,address,address,uint256,uint64)")));
   const seller = () => {
     const db = new DatabaseSync(path.join(root, "alice", ".peercompute", "provider", STORE), {readOnly: true});
+    db.exec("PRAGMA busy_timeout=5000");
     try { return Number(db.prepare("SELECT COUNT(*) n FROM staged WHERE request_digest IS NOT NULL").get().n); } finally { db.close(); }
   };
   const STORE = fs.readdirSync(path.join(root, "alice", ".peercompute", "provider")).find(n => n.endsWith(".sqlite"));
@@ -98,12 +99,14 @@ async function main() {
     assert.equal(page.asked.length, before, "looking it up sent something");
     return told(page).textContent();
   }
-  async function unknown(page) {
+  // unsent: only the allowance is unknown, so it is certain that nothing was paid so far, and nothing else is.
+  async function unknown(page, unsent = false) {
     await box(page).getByText("待核实").waitFor({timeout: 90000});
     await live(page).locator(".payment[data-state=unknown]").waitFor();
     const words = await live(page).textContent() + await box(page).textContent() + await told(page).textContent();
-    assert.doesNotMatch(words, /失败|没有完成|没有付款|已锁定/, "not known, and yet told as a yes or a no");
-    assert.match(await live(page).locator(".payment").textContent(), /实扣.*未知/);
+    if (unsent) assert.ok(words.includes("这一单还没有付款"));
+    assert.doesNotMatch(unsent ? words.replaceAll("这一单还没有付款", "") : words, /失败|没有完成|没有付款|已锁定/, "not known, and yet told as a yes or a no");
+    assert.match(await live(page).locator(".payment").textContent(), unsent ? /实扣Really taken0 / : /实扣Really taken未知/);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "too wide");
   }
   async function later(page) {  // the offer of the newest order has run out
@@ -116,6 +119,7 @@ async function main() {
   // refuses until then. `now`: nothing may have happened by that.
   async function buy(page, now, question, wanted = "已收完") {
     for (let i = 0; i < 20; i++) {
+      await page.evaluate(() => $("s-live").replaceChildren());  // else the words of the time before count
       await press(page, question);
       const end = live(page).getByText(new RegExp("^" + wanted + "$|卖家要求稍后再试")).first();
       await end.waitFor({timeout: 40000});
@@ -225,7 +229,7 @@ async function main() {
       await buy(page, now);
       const then = await since(now, 1, 1, 1, "after the allowance");
       assert.equal(then.allowed, 0n);
-      assert.equal(await page.locator("#s-list .allowances").count(), 0);
+      await page.locator("#s-list .allowances").waitFor({state: "detached"});
       await page.context().close();
     },
     async "the block is late"() {
@@ -234,7 +238,7 @@ async function main() {
       try {
         await press(page);
         await again(page, /还在付款/);
-        await unknown(page);  // after half a minute
+        await unknown(page, true);  // after half a minute
         await again(page);
       } finally { await blocks(true); }
       const words = await look(page);
@@ -289,7 +293,7 @@ async function main() {
     async "the payment never reaches the chain, and the program is killed"() {  // nobody can say until the offer has run out
       const page = await open(390), before = await books();
       await rpc("evm_increaseTime", 600);
-      await line("lose", {nth: 2, what: "request", cut: true});
+      await line("lose", {nth: before.allowed ? 1 : 2, what: "request", cut: true});
       await buy(page, before, undefined, "待核实");
       await unknown(page);
       await line("mend");
@@ -302,7 +306,7 @@ async function main() {
       await page.locator("#s-list article").first().getByRole("button", {name: "查询原单"}).click();
       await told(page).getByText("没有重新下单").waitFor();
       await picture(page, "restarted");
-      const now = await since(before, 1, 0, 0, "never arrived");
+      const now = await since(before, before.allowed ? 0 : 1, 0, 0, "never arrived");
       await later(page);
       assert.match(await look(page), /没有生效。.*没有付款/);
       assert.deepEqual(await books(), now);
