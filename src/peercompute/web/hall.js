@@ -365,9 +365,19 @@ function showQuote() {
 }
 
 // -- the page ---------------------------------------------------------------------------------------
+// Read with every page and after every payment, and never by itself: an old balance that came last would stay. So it is dropped if a later one is
+// there or if the connection was checked since. An old failure is not told after a later answer of either kind, or its words would take the place of
+// the later ones. A balance that arrives just after the connection was lost is from before that, and says so.
+const stateTurns = newest(), stateTroubles = newest();
 async function loadState() {
-  const said = await api("state");
+  const mine = stateTurns.ask(), trouble = stateTroubles.ask(), closed = linkClosed();
+  let said;
+  try { said = await api("state"); } catch (error) { if (trouble.late()) return null; trouble.show(); throw error; }
+  if (mine.late()) return said;
+  mine.show();
+  if (!trouble.late()) trouble.show();
   $("who").textContent = "余额 " + usd(said.balance) + " · 我的测试地址 " + brief(said.address);
+  if (!closed && linkClosed()) linkTabs();
   return said;
 }
 async function show(name) {
@@ -398,6 +408,6 @@ for (const id of ["f-model", "f-budget", "f-wait", "f-unmeasured", "f-verified"]
 button($("again"), "刷新挂牌", "plain", () => loadMarket());
 linkKnown.then(() => show(linkFirst())).then(async () => {
   if (link === "offline") return;
-  const kept = (await loadState()).drafts.find(d => d.state === "reserved" || d.state === "quoted");
+  const said = await loadState(), kept = said && said.drafts.find(d => d.state === "reserved" || d.state === "quoted");
   if (kept && !draft) { draft = kept; showQuote(); }
 }).catch(e => toast(e.message, true));
