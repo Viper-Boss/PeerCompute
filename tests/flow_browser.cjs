@@ -182,9 +182,11 @@ async function main() {
     if (paymentState === "unknown") {
       await order(number).getByRole("button", {name: LOOK}).click();
       await order(number).locator(".payment[data-state=confirmed]").waitFor({timeout: 30000});
+      report.recovery_path = "manual_lookup";
       console.log("   recovery: manual LOOK click confirmed the order");
     } else {
       assert.equal(paymentState, "confirmed", "unexpected payment state after mend: " + paymentState);
+      report.recovery_path = "auto_confirmed";
       console.log("   recovery: order already confirmed before LOOK click");
     }
     await nothing("found");

@@ -45,6 +45,7 @@ WIDTHS = (1280, 390)
 FLOW = ["--wallet", "--line"]
 MORE = {"payment": ["--line"], "retry": ["--line"], "shared": ["--line", "--wallet"], "offline": ["--history", "--line"], "wallet": ["--wallet"]}
 LEAST_STEPS, LEAST_PAYMENTS = 6, 3  # a run that did less than this did not do what it is for
+RECOVERY_PATHS = frozenset({"manual_lookup", "auto_confirmed"})
 PREFIX, LOCK, MARK = "peercompute-acceptance-", "in-use.lock", "PEERCOMPUTE_ACCEPTANCE_RUN"
 LAST = 25  # lines of each program that are shown after a failure
 PATIENCE = 15  # seconds that a program has to end by itself
@@ -434,6 +435,12 @@ class Acceptance:
             if len(said["steps"]) < LEAST_STEPS or said["expected"]["payments"] < LEAST_PAYMENTS or not local:
                 raise Wrong("the steps of the browser", f"at least {LEAST_STEPS} steps and {LEAST_PAYMENTS} payments",
                             f"{len(said['steps'])} steps, {said['expected']['payments']} payments, {local} requests")
+            if "recovery_path" not in said:
+                part["recovery_path"] = None
+            elif type(said["recovery_path"]) is str and said["recovery_path"] in RECOVERY_PATHS:
+                part["recovery_path"] = said["recovery_path"]
+            else:
+                raise Wrong("the report of the browser", "a known recovery path", "unknown recovery path")
             now = books.settled()
             checks = part["chain_agrees"] = compare(before, now, said)
             new = [o for i, o in now["orders"].items() if i not in before["orders"]]
