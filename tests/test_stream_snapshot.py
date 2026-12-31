@@ -130,7 +130,8 @@ def test_perhaps_paid(purse, kind, signed, silent, monkeypatch):  # noqa: F811
             until(lambda: count(one.chain, one.who, "pending") == 2)
             done(one)
             [held] = answer()
-        assert short(held) == ON_ITS_WAY and held["writing"] and held["payment"]["code"] is None, "as of one moment, when it was worked on"
+        assert short(held) == ON_ITS_WAY, "as of one moment, when it was worked on"
+        assert held["writing"] and held["payment"]["code"] is held["trouble"] is None
         before = one.chain.balance(one.who)
         for _ in range(3):
             [now] = listed(one)
@@ -171,7 +172,7 @@ def test_in_a_block_meanwhile(purse, kind, asked, signed, monkeypatch):  # noqa:
     for _ in range(3):
         [now] = listed(one)
         assert (now["payment"]["state"], now["payment"]["charged"], now["writing"]) == ("confirmed", CAP, False)
-        assert one.look(ONE)["payment"] == now["payment"]
+        assert short(one.look(ONE)) == short(now)  # without the time that is left: the clock of the chain goes on between the two
         assert one.said("GET", f"orders/{one.order}/money")["amounts"]["locked"] == CAP
     assert signed == ["approve", "fund"] and one.funded() == 1 and count(one.chain, one.who) == 2 and one.w.backend.calls == 1
 
