@@ -56,6 +56,13 @@ function idleBudgetText(idleState, budgetExhausted) {
   const suffix = exhausted ? "（已达上限，仅影响自动挂牌/下架）" : "（仅用于自动挂牌/下架）";
   return limit !== null ? used + " / " + limit + " 次" + suffix : used + " 次" + suffix;
 }
+function marketListingState(o, open) {
+  if (o.market === false) return {kind: "direct", pill: "直连模式", cls: "", text: open ? "直连模式，无市场挂牌（可直连下单）" : "直连模式，无市场挂牌（暂不接单）"};
+  if (!Array.isArray(o.listings)) return {kind: "unknown", pill: "市场挂牌未知", cls: "amber", text: open ? "暂无法核实市场挂牌状态；当前仍在接单，已知直连地址仍可下单" : "暂无法核实市场挂牌状态；当前暂不接单"};
+  const active = o.listings.filter(l => l && l.state === "active");
+  if (active.length) return {kind: "listed", count: active.length, pill: "已在市场挂牌", cls: "green", text: open ? "有效挂牌 " + active.length + " 项（市场可发现，也支持直连）" : "有效挂牌 " + active.length + " 项（当前暂不接单）"};
+  return {kind: "unlisted", pill: "未在市场挂牌", cls: open ? "amber" : "", text: open ? "当前未在市场挂牌（市场列表不可见；已知直连地址仍可下单）" : "当前未在市场挂牌（当前暂不接单）"};
+}
 const METERED = {quoted: ["已报价，未付款", ""], running: ["正在回答", "green"], done: ["已写完，待结算", "green"], failed: ["处理失败，退款中", "red"],
   cancelled: ["已取消", ""], expired: ["已过期，未付款", ""], refunded: ["已全额退款", ""], closed: ["已结清", ""]};
 let version = null, shown = null, known = null, held = null, timer = null, working = false;
@@ -114,7 +121,7 @@ function send(path, body = {}) {
 
 let liveText = "";
 function showLive(s, o) {
-  const text = JSON.stringify([s.paused, s.quotes, s.recovery, s.capacity, s.fleet && {...s.fleet, as_of: Math.floor(s.fleet.as_of / 20)}, s.idle && [s.idle.open, s.idle.reasons, s.idle.status_reasons, s.idle.releasing, s.idle.handoff_complete, s.idle.listing_changes_today, s.idle.listing_changes_limit, s.idle.listing_budget_exhausted, s.idle.listed_until], s.price.price, s.price.source, s.price.status, s.speed, s.queue, s.announced && s.announced.listings.map(x => ({...x, at: Math.floor(x.at / 10), valid_for_s: 0})), s.metered, s.staged, o.income && {...o.income, block: 0, as_of: 0}, o.idle, o.orders.map(x => ({...x, until: null}))]);
+  const text = JSON.stringify([s.paused, s.quotes, s.recovery, s.capacity, s.fleet && {...s.fleet, as_of: Math.floor(s.fleet.as_of / 20)}, s.idle && [s.idle.open, s.idle.reasons, s.idle.status_reasons, s.idle.releasing, s.idle.handoff_complete, s.idle.listing_changes_today, s.idle.listing_changes_limit, s.idle.listing_budget_exhausted], s.price.price, s.price.source, s.price.status, s.speed, s.queue, s.announced && s.announced.listings.map(x => ({...x, at: Math.floor(x.at / 10), valid_for_s: 0})), s.metered, s.staged, o.income && {...o.income, block: 0, as_of: 0}, o.idle, o.market, o.listings == null ? null : (Array.isArray(o.listings) ? o.listings.map(l => l && [l.name, l.state, l.revision]) : "invalid"), o.orders.map(x => ({...x, until: null}))]);
   if (text === liveText) return;
   liveText = text;
   redraw($("live"), () => showState(s, o));
@@ -131,8 +138,9 @@ function showState(s, o) {
   root.replaceChildren();
   const box = el("div", "panel stack", null, root), top = el("div", "row spread", null, box), left = el("div", "row", null, top);
   el("h2", "", "接单状态", left);
-  const alone = s.quotes.open && s.fleet && !s.fleet.confirmed, open = s.quotes.open && !alone;
+  const alone = s.quotes.open && s.fleet && !s.fleet.confirmed, open = Boolean(s.quotes.open && !alone), marketInfo = marketListingState(o, open);
   left.append(pill(open ? "正在接单" : alone ? "断网，暂不接新单" : {paused: "已暂停", resuming: "正在恢复", checking: "对账中，暂不接新单", full: "订单已满"}[s.quotes.reason] || "未接单", open ? "green" : "amber"));
+  left.append(pill(marketInfo.pill, marketInfo.cls));
   const buttons = el("div", "row", null, top);
   if (s.quotes.open || s.idle) button(buttons, "暂停接单", "danger", async () => {
     if (!await ask({title: "暂停接单", lines: [["在途订单", o.orders.filter(x => x.state !== "quoted").length + " 单"]], yes: "确认暂停", danger: true,
@@ -171,7 +179,7 @@ function showState(s, o) {
   more.href = "#idle";
   idle.append(more);
   const extraIdleRows = s.idle ? [["交还进度", idleHandoffText(s.idle, seats)], ["今日自动挂牌", idleBudgetText(s.idle, idleInfo.budgetExhausted)]] : [];
-  pairs(box, [["未结订单", orders.used + " / 最多 " + orders.limit + " 单"], ["闲时出售", idle], ...extraIdleRows]);
+  pairs(box, [["未结订单", orders.used + " / 最多 " + orders.limit + " 单"], ["市场挂牌", marketInfo.text], ["闲时出售", idle], ...extraIdleRows]);
   if (s.announced) {
     const a = s.announced, p = s.speed, made = timed(p.simulated), count = p.answers ? (p.simulated ? "模拟后端，" : "") + "近一天 " + p.answers + " 次" + (p.answers < 20 ? "，满 20 次才有 P95" : "") : null;
     el("h3", "", "买家看到的挂牌声明", box);
@@ -236,7 +244,16 @@ function showIncome(s, o) {
   el("h3", "", s.metered || s.staged ? "固定价在途订单" : "在途订单", box);
   if (o.orders.length) table(box, [{name: "订单"}, {name: "状态"}, {name: "买家"}, {name: "金额", right: true}, {name: "维护费", right: true}, {name: "预计净得", right: true}, {name: "截止时间"}],
     o.orders.map(x => [brief(x.order), pill(...(ORDER[x.state] || ["未知", ""])), x.buyer + "…", money(x.amount), money(x.fee), money(x.net), x.until ? moment(x.until) : "—"]));
-  else el("p", "empty", o.listings && !o.listings.some(l => l.state === "active") ? "没有在途订单。现在没有有效挂牌，买家看不到你。" : "没有在途订单。有买家付款后会出现在这里。", box);
+  else {
+    const alone = s.quotes.open && s.fleet && !s.fleet.confirmed, open = Boolean(s.quotes.open && !alone), marketInfo = marketListingState(o, open);
+    const emptyText = {
+      listed: open ? "没有在途订单。有买家付款后会出现在这里。" : "没有在途订单。当前暂不接新单。",
+      unlisted: open ? "没有在途订单。当前未在市场挂牌，市场列表看不到你；但本机仍在接单，已知直连地址的买家仍可下单。" : "没有在途订单。当前未在市场挂牌，且暂不接新单。",
+      unknown: open ? "没有在途订单。当前无法核实市场挂牌状态；本机仍在接单，已知直连地址的买家仍可下单。" : "没有在途订单。当前无法核实市场挂牌状态，且暂不接新单。",
+      direct: open ? "没有在途订单。直连模式无市场挂牌，有买家通过直连付款后会出现在这里。" : "没有在途订单。直连模式无市场挂牌，当前暂不接新单。"
+    }[marketInfo.kind];
+    el("p", "empty", emptyText, box);
+  }
 }
 
 function showQueue(box, q) {
