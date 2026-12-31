@@ -115,7 +115,7 @@ class ChainLine:
             def on(self, said: bytes, sends: bool) -> bytes:
                 """Passes a request on. Only one that changes nothing is repeated, if the chain has closed the connection meanwhile."""
                 kept = self.near is not None and not sends
-                if sends:
+                if sends or self.near and f"{self.near.host}:{self.near.port}" != line.target:  # `target` may be set to another chain
                     self.leave()
                 try:
                     self.near = self.near or HTTPConnection(line.target, timeout=60)

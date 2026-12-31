@@ -20,7 +20,7 @@ from eth_utils import is_address, to_checksum_address
 from requests import RequestException
 from web3.exceptions import Web3Exception
 
-from . import adaptive, comparison, compat, counterparties, devchain, disputes, failover, idle, losslimit, metering, negotiation, nodes, reconcile, recovery, sampling, selection, settlement, upgrade, usdc, webui, worldid
+from . import adaptive, comparison, compat, counterparties, devchain, disputes, failover, idle, losslimit, metering, negotiation, nodes, offline, reconcile, recovery, sampling, selection, settlement, upgrade, usdc, webui, worldid
 from . import review as reviewing
 from . import market as trading
 from .advice import advise, as_text, deadline_view, deadlines, moment, passed
@@ -42,7 +42,7 @@ from .console import Console, console_app
 from .exposure import BuyerLimit
 from .fees import FeeIndex
 from .fleet import SimulatedFleet
-from .hall import Hall, hall_app
+from .hall import Hall
 from .local import LockedError, existing_address, load_or_create_key, load_or_create_token, read_private, write_private
 from .owner import Owner
 from .procs import interrupt_on_termination
@@ -52,7 +52,6 @@ from .rebuild import VISIBLE, Rebuild, look_for, private_texts
 from .relay import Relay
 from .relaynode import cli as relay_cli
 from .store import NewerFormat, Store
-from .wallet import WalletAccount
 from .tape import Tape
 
 LIMITS = (
@@ -1614,22 +1613,30 @@ def market_hall(
         "SIMULATED: a program of its own holds the test key and asks before every payment. Without it this program signs by itself."))] = True,
     rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME,
 ):
-    """Open the buyer's trading hall (in Chinese) in a browser on this computer: compare, pay, accept or reject."""
-    files, held = _evidence(evidence, verifiers), None
-    if simulated_wallet:
-        held = WalletAccount.open(home, rpc, deployment)
-        chain = Chain(rpc, Deployment.load(deployment), held).market()
-    else:
-        chain = _market(rpc, deployment, home, key=True)
-    relay = Relay(home, [c for c in (chain.deployment.market, chain.deployment.node_market) if c]) if simulate_segments else None
-    hall = Hall(chain, home, trust=worldid.Trust.load(verifiers) if verifiers else None, evidence=files, relay=relay,
-                client=httpx.Client(timeout=30, follow_redirects=False, trust_env=False))
+    """Open the buyer's trading hall (in Chinese) in a browser on this computer: compare, pay, accept or reject.
+
+    Without the test chain it starts read only and shows the last bill that was read here."""
+    files, named = _evidence(evidence, verifiers), Deployment.load(deployment)
+    trust = worldid.Trust.load(verifiers) if verifiers else None
+
+    def make(allowed) -> Hall:
+        who = offline.account(home, rpc, deployment, allowed, simulated_wallet)
+        try:
+            chain = Chain(rpc, named, who).market()
+            relay = Relay(home, [c for c in (named.market, named.node_market) if c]) if simulate_segments else None
+            return Hall(chain, home, trust=trust, evidence=files, relay=relay, client=httpx.Client(timeout=30, follow_redirects=False, trust_env=False))
+        except BaseException:
+            if simulated_wallet:
+                who.close()
+            raise
+
+    door = offline.Door(home, rpc, named, make)
     try:
-        _open_page(hall_app(hall), port, "买家交易大厅（仅本机）")
+        door.start()
+        _open_page(door, port, "买家交易大厅（仅本机）" + ("" if door.hall else "：连不上测试链，离线只读\nRead only: the test chain does not answer. "
+                   "The page shows the last bill that was read. Nothing is signed or paid. Press “重新连接并核对 Connect and check” there."))
     finally:
-        hall.close()
-        if held:
-            held.close()
+        door.close()
 
 
 @market.command("api")
