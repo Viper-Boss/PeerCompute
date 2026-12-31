@@ -16,7 +16,7 @@ from test_stream_snapshot import signed  # noqa: F401
 from test_streaming import until
 from test_streams_unread import broken
 
-from peercompute import payment, recovery, wallet
+from peercompute import failover, payment, recovery, wallet
 from peercompute.api import ANY_STEP, Wish
 from peercompute.buyer import Blocked, BuyerError, BuyerService, UnusableRecord, require_all_known
 from peercompute.provider import ProviderService
@@ -330,3 +330,19 @@ def test_what_is_said_of_an_order_with_a_fixed_price(purse, silent, monkeypatch)
             assert one.said("GET", f"orders/{one.order}/money")["verdict"] == "unknown"
             row = {"listing": one.row["node"], "revision": 1, "budget": str(PRICE), "instead_of": one.order}
             assert one.said("POST", "quotes", row, 409)["error"] == UNREAD
+
+
+@faults
+def test_the_last_look_before_another_seller(purse, fault, monkeypatch):  # noqa: F811
+    """Made under the lock of the folder, right before the order is written down. An unread folder does not count as one without orders."""
+    one = purse("fixed")
+    old_record(one.home / "orders")
+
+    def look():
+        failover.guard(one.hall.chain, one.home, "hello", one.w.seller, "0x" + "2" * 64)
+
+    look()
+    with unread(monkeypatch, one.home / "orders", fault), pytest.raises(Blocked) as no:
+        look()
+    assert no.value.code == UNREAD
+    look()
