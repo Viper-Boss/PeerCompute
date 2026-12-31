@@ -61,7 +61,7 @@ def test_a_wrong_bill_is_noticed(tmp_path, monkeypatch, wrong):
 
 def test_the_invented_history_is_what_it_says(rpc, tmp_path):
     """Every special case is in it, whatever is wished for is made, and every coin is where the notes say."""
-    from peercompute import devchain, reconcile
+    from peercompute import devchain, payment, reconcile
 
     deployment, wanted = devchain.deploy(rpc), wishes()
     assert len(wanted) == 158 and sum(KINDS[w[0]][0] == "fixed" for w in wanted) == 104
@@ -76,3 +76,4 @@ def test_the_invented_history_is_what_it_says(rpc, tmp_path):
     assert world.chain.balance(world.buyer.address) == world.minted - cost
     assert world.chain.balance(deployment.maintenance) == sum(n.fee or 0 for n in world.notes)
     assert world.chain.sending() is False and all(c.allowance() == 0 for c in world.chain.settlement_contracts())
+    assert payment.unclear(world.chain, world.home)[0] == "maybe_paid"  # so a hall over this folder takes no new order
