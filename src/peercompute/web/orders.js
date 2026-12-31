@@ -10,19 +10,26 @@ const GROUPS = {all: ["全部", () => true], decide: ["等你决定", o => o.sta
 let orderTimer = null, underWay = false, lastOrders = "", group = "all", unfolded = new Set(), folded = new Set();
 // The orders first and the money after them: whatever is over in the orders is paid in the sums then. The other way round an order that ends in
 // between would be missing in both. What still can differ is an order that ended after the orders were read, so they are read again.
+// While the page is read only it asks for both at once and only once, so that nothing is left to ask for when the chain is back. Then either of
+// the two can be the older one. If the connection is lost in between, the money is not asked for any more: it is unknown.
 async function ordersAndMoney() {
+  const live = o => ["Funded", "Delivered"].includes(o.state), over = o => ["Settled", "Rejected", "Refunded"].includes(o.state), money = () => api("streams").catch(() => null);
+  const turn = linkTurn, shut = () => linkClosed() || turn !== linkTurn;
   for (let left = 2; ; left--) {
-    const said = await api("orders"), streams = await api("streams").catch(() => null), open = streams && streams.used && streams.used.open;
-    const apart = Boolean(open) && said.orders.some(o => o.counted && ["Funded", "Delivered"].includes(o.state) && !open.includes(o.order));
+    const asked = api("orders"), once = shut() ? money() : null, said = await asked, streams = once ? await once : shut() ? null : await money();
+    const open = streams && streams.used && streams.used.open;
+    const apart = Boolean(open) && said.orders.some(o => o.counted && (live(o) && !open.includes(o.order) || once && over(o) && open.includes(o.order)));
+    if (shut()) return [said, streams, apart && "shut"];
     if (!apart || !left) return [said, streams, apart];
   }
 }
 // Two of these can be under way at once: the timer's, and one after a click. What was asked for later counts, so an answer that comes after a later
 // one was shown is dropped, with its error and its pace. One that comes before that is shown: so there is always something, however slow it is.
+// One from before the last check of the connection does not count either: that check has the page asked for anew.
 let ordersAsked = 0, ordersShown = 0, redrawDue = false;
 async function loadOrders(force) {
   clearTimeout(orderTimer);
-  const root = $("orders"), mine = ++ordersAsked, late = () => mine < ordersShown;
+  const root = $("orders"), mine = ++ordersAsked, turn = linkTurn, late = () => mine < ordersShown || turn !== linkTurn;
   let pace = 6000;
   redrawDue ||= Boolean(force);  // whichever answer comes first, or a click would be lost with an answer that is dropped
   try {
@@ -127,7 +134,7 @@ function buyerFigures(root, orders, total, streams, apart) {
   const soonest = decide.reduce((least, o) => least == null || o.review_in < least ? o.review_in : least, null), known = total <= orders.length;
   const more = gone.filter(o => !(used && o.counted));  // `spent` has those that a program asked for by `market api`
   const byUse = used ? gone.some(o => o.counted === null) ? null : used.spent : streams && !streams.offered ? 0 : null;  // null: nobody can say, which is not nothing
-  const later = "有订单刚结束，正在重新读取，不是 0";  // the orders and the sums are not of one moment
+  const later = "有订单刚结束，" + (apart === "shut" ? "重新连接并核对后再更新" : "正在重新读取") + "，不是 0";  // the orders and the sums are not of one moment
   const never = streams && !streams.offered, open = never ? "0" : useOf(used).held;  // no contract for it: a real zero
   const box = tiles(root, [
     ["等你决定", unread ? "未知" : String(decide.length), unread ? blind : decide.length ? "最早的还剩 " + span(soonest) + "，过后卖家可自行收款" : "没有要处理的固定价订单"],
