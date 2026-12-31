@@ -127,6 +127,14 @@ function spentBar(parent, v) {
   gauge(parent, {label: "已用 " + usd(used) + "，最高 " + usd(v.cap), max: v.cap, parts: [[sure, "teal", "已确认收到"], [used - sure, "amber", v.confirmed ? "已写出，未确认" : "已写出"]],
     stop: v.budget && [v.budget, "花到这里就停"], rest: "未用，结算时退回"});
 }
+// Why a sum cannot be told yet. Nothing is read again while the page is read only, so these words change with the connection and not only with an answer.
+const partWords = () => linkClosed() ? "现在只读，金额待核对，不是 0。重新连接并核对后更新" : "有订单刚结束，正在重新读取，不是 0";
+let partHints = [];
+const statementMoved = linkMoved;
+linkMoved = () => {
+  if (statementMoved) statementMoved();
+  for (const hint of partHints) hint.textContent = partWords();
+};
 function buyerFigures(root, orders, total, streams, apart) {
   const sum = (list, of) => list.reduce((n, o) => n + BigInt(of(o)), 0n), decide = orders.filter(GROUPS.decide[1]), used = streams && streams.used;
   const kept = orders.filter(o => ["Funded", "Delivered"].includes(o.state)), way = {Settled: "confirm", Rejected: "reject"}, gone = orders.filter(o => way[o.state]);
@@ -134,7 +142,7 @@ function buyerFigures(root, orders, total, streams, apart) {
   const soonest = decide.reduce((least, o) => least == null || o.review_in < least ? o.review_in : least, null), known = total <= orders.length;
   const more = gone.filter(o => !(used && o.counted));  // `spent` has those that a program asked for by `market api`
   const byUse = used ? gone.some(o => o.counted === null) ? null : used.spent : streams && !streams.offered ? 0 : null;  // null: nobody can say, which is not nothing
-  const later = "有订单刚结束，" + (apart === "shut" ? "重新连接并核对后再更新" : "正在重新读取") + "，不是 0";  // the orders and the sums are not of one moment
+  const later = partWords();  // the orders and the sums are not of one moment
   const never = streams && !streams.offered, open = never ? "0" : useOf(used).held;  // no contract for it: a real zero
   const box = tiles(root, [
     ["等你决定", unread ? "未知" : String(decide.length), unread ? blind : decide.length ? "最早的还剩 " + span(soonest) + "，过后卖家可自行收款" : "没有要处理的固定价订单"],
@@ -142,6 +150,7 @@ function buyerFigures(root, orders, total, streams, apart) {
     ["按量最多还会花", open != null && !unread ? money(open) : "未知", unread ? blind : never ? "这条测试链没有按量计费合约" : open != null ? COIN + (BigInt(open) ? "，按量未结订单" : "，没有按量未结订单") : "暂时读不到，不是 0"],
     ["已付出", unread || byUse == null ? "未知" : apart ? "待更新" : money(sum(more, o => BigInt(o.amount) - BigInt(o.outcomes[way[o.state]].back)) + BigInt(byUse)), unread ? blind : byUse == null ? "按量花费暂时读不到，不是 0" : apart ? later : COIN + (known ? "，已扣除退款" : "，固定价只计最近 " + orders.length + " 单")]]);
   box.id = "o-figures";
+  partHints = apart ? [...box.children].map(tile => tile.lastChild).filter(hint => hint.textContent === later) : [];
   if (used && !unread) amounts(root, [["按量订单已花费", usd(useOf(used).spent)]], used).id = "o-budget";
   if (open && BigInt(open)) button(box.children[2], "去看或停止", "link", () => show("streams"));
 }
