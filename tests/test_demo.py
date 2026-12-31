@@ -7,10 +7,12 @@ held a file; the script itself reports ports left open and programs it had to ki
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 from pathlib import Path
 
+import demo as ports
 import pytest
 
 from peercompute.procs import kill_tree, spawn, stop
@@ -95,3 +97,26 @@ def test_kill_tree_takes_children_too(tmp_path):
     finally:
         if process.poll() is None:
             kill_tree(process)
+
+
+def test_two_runs_side_by_side_never_have_the_same_port(monkeypatch):
+    """Else the port of one that has ended looks as if its program were still there, because the other run is using it now."""
+    other = subprocess.Popen([sys.executable, "-c", "import demo; print(demo.free_port(), flush=True); input()"], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, text=True, cwd=Path(ports.__file__).parent)
+    try:
+        theirs = int(other.stdout.readline())
+        assert not ports.is_open(theirs), "nothing runs there"
+        free = next(p for p in range(20000, 32000) if p != theirs and p not in ports._given)
+        drawn = iter([theirs, theirs, free, *range(free + 1, 32000)])
+        monkeypatch.setattr(ports.random, "randrange", lambda *_: next(drawn))
+        ours = ports.free_port()
+        assert ours != theirs
+        with socket.socket() as program:  # the number itself is free for the program that is started there
+            program.bind(("127.0.0.1", ours))
+            program.listen()
+            assert ports.is_open(ours)
+        assert not ports.is_open(ours)
+    finally:
+        other.communicate("\n", timeout=10)
+    monkeypatch.setattr(ports.random, "randrange", lambda *_: theirs)
+    assert ports.free_port() == theirs, "whoever has ended holds nothing any more"
