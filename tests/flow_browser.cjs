@@ -166,11 +166,27 @@ async function main() {
     assert.deepEqual(await past("quotes"), [503, "lost", "read_only"]);
     await sent("unknown");
 
+    // Switch back to 我的订单 while still disconnected and wait for its forced redraw to settle,
+    // so loadOrders(true) cannot replace the card mid-click at narrow viewports.
+    await order(number).evaluate(node => { node.dataset.stale = "1"; });
+    await tab("我的订单");
+    await page.waitForFunction(id => {
+      const card = document.getElementById("order-" + id);
+      return Boolean(card && !card.dataset.stale && card.querySelector(".payment[data-state]"));
+    }, number, {timeout: 30000});
+    await sent("unknown before mend");
+
     await line("mend");
     asked = [];
-    await tab("我的订单");
-    await order(number).getByRole("button", {name: LOOK}).click();
-    await order(number).locator(".payment[data-state=confirmed]").waitFor({timeout: 30000});
+    const paymentState = await order(number).locator(".payment").getAttribute("data-state");
+    if (paymentState === "unknown") {
+      await order(number).getByRole("button", {name: LOOK}).click();
+      await order(number).locator(".payment[data-state=confirmed]").waitFor({timeout: 30000});
+      console.log("   recovery: manual LOOK click confirmed the order");
+    } else {
+      assert.equal(paymentState, "confirmed", "unexpected payment state after mend: " + paymentState);
+      console.log("   recovery: order already confirmed before LOOK click");
+    }
     await nothing("found");
     await connect(page);
     assert.equal(await pending(), null, "the wallet asks again");
