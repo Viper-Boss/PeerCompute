@@ -60,7 +60,7 @@ After three orders the buyer should have sent 9 transactions: an allowance, a pa
 
 After a normal end, a failure, a timeout or Ctrl+C it ends the demo, the browser and their child programs, makes sure that the ports are closed, and removes its own temporary folder `peercompute-acceptance-…`. It knows its programs by process number and start time, not by name or port, so it does not touch anybody else's. Pictures stay.
 
-**If it is killed hard itself** (`kill -9` or a power cut), nobody cleans up, and the demo may go on running. The next run tells you which folder was left behind, but does not touch it. End that demo first: on Linux or macOS run `kill -INT NUMBER` for the `hall_demo.py` that has this folder in its command line. It then ends all its programs. After that, delete the folder.
+**If it is killed hard itself** (`kill -9`), nobody cleans up: the demo and its programs go on running until you end them, and the browser until its test is over. After a power cut only the folder is left. The next run tells you which folder was left behind, but does not touch it. End that demo first: on Linux or macOS run `kill -INT NUMBER` for the `hall_demo.py` that has this folder in its command line. It then ends all its programs. After that, delete the folder.
 
 ## 5. What is tested where
 

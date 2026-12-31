@@ -247,13 +247,14 @@ async function main() {
     // The wallet still has its question, and the page shows it again. Whoever agrees now, agrees too late
     await question("0.25");
     assert.deepEqual([(await pending()).id, (await pending()).order], [plan.id, plan.order], "the same question as before");
+    if (folder) await masked(page, wallet, path.join(folder, "flow-too-late-" + look + ".png"));
     await sent("asked again");
     await sign(page);
     const card = order(plan.order).locator(".payment");
     await card.getByText("这一步是断开前开始的，已经停止，重连后不会自动继续").waitFor({timeout: 30000});
     assert.match(await card.innerText(), /没有付款[\s\S]*begun before the connection was lost[\s\S]*Nothing was paid/);
     const {payment} = await api("orders/" + plan.order);
-    assert.deepEqual([payment.code, payment.charged, payment.next], ["interrupted", "0", "order_again"]);
+    assert.deepEqual([payment.code, payment.charged, payment.allowance, payment.next], ["interrupted", "0", "0", "order_again"]);
     asked = [];
     await nothing("agreed too late");
     assert.equal(await pending(), null, "the wallet asks no more");
