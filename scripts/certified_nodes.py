@@ -138,8 +138,7 @@ class CertifiedRun(MarketRun):
 
     def busy(self, check, new_order) -> None:
         self.model.hold()
-        buyer = self.start("buyer", *self.order("bob"))
-        self.wait_for(buyer, self.model.entered.is_set, "buyer")
+        buyer = self.start_buying("buyer", *self.order("bob"))
         check("a working node is shown as busy", {r["seller"]: r["state"] for r in self.compared()} == {
             "alice": "available", "bob": "busy"})
         check("and not offered", [name for name, _ in self.trusted()] == ["alice"])

@@ -284,8 +284,7 @@ class NoCenterRun(StreamingRun):
     def everything_between_gone(self, check, new_order) -> None:
         """While an order is open: all relays, both programs with pages or addresses, and the buyer's own command."""
         self.model.hold()
-        buying = self.start("dora", *self.order("alice"))
-        self.wait_for(buying, self.model.entered.is_set, "buyer")
+        buying = self.start_buying("dora", *self.order("alice"))
         for process in (buying, self.hall.process, self.api):
             kill_tree(process)
         self.kill_relay("relay-2", "relay-3", "relay-4")
