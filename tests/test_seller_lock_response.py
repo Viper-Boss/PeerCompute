@@ -268,20 +268,131 @@ def test_console_connect_error_is_503_provider_down_not_unsure(monkeypatch: pyte
     _assert_no_leak(response.text, SECRET_SENTINEL, "refused")
 
 
-def test_console_500_with_locked_code_falls_through_known_nuance(monkeypatch: pytest.MonkeyPatch):
-    """Documents existing console.py:55-58 behavior: status >= 500 with code in REFUSALS falls through."""
+@pytest.mark.parametrize("endpoint,body", [("/api/appeal", APPEAL_BODY), ("/api/pause", {})])
+@pytest.mark.parametrize(
+    "status,payload",
+    [
+        (500, {"error": "locked", "message": f"{SENTINEL_PATH} {SECRET_SENTINEL}"}),
+        (502, {"error": "locked", "message": f"{SENTINEL_PATH} {SECRET_SENTINEL}"}),
+        (503, {"error": "locked", "message": f"{SENTINEL_PATH} {SECRET_SENTINEL}"}),
+        (504, {"error": "locked", "message": f"{SENTINEL_PATH} {SECRET_SENTINEL}"}),
+        (200, {"error": "locked", "message": f"{SENTINEL_PATH} {SECRET_SENTINEL}"}),
+        (200, [SECRET_SENTINEL, SENTINEL_PATH]),
+    ],
+)
+def test_console_write_5xx_and_anomalous_200_are_502_unsure_no_retry(
+    monkeypatch: pytest.MonkeyPatch, endpoint: str, body: dict, status: int, payload
+):
+    calls: list[tuple[str, str]] = []
 
-    def return_500_locked(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(500, json={"error": "locked", "message": SECRET_SENTINEL})
+    def respond(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        return httpx.Response(status, json=payload)
 
-    with httpx.Client(transport=httpx.MockTransport(return_500_locked)) as backend:
+    with httpx.Client(transport=httpx.MockTransport(respond)) as backend:
         client = _make_console_client(monkeypatch, backend)
-        response = client.post("/api/appeal", json=APPEAL_BODY)
+        response = client.post(endpoint, json=body)
 
-    # Known nuance in unmodified console.py:55 (`code not in REFUSALS` is False when code == "locked").
+    assert len(calls) == 1
+    assert response.status_code == 502
+    data = response.json()
+    assert data["error"] == "provider_failed"
+    assert data["unsure"] is True
+    _assert_no_leak(response.text, SENTINEL_PATH, SECRET_SENTINEL, "is held by another process")
+
+
+@pytest.mark.parametrize("endpoint", ["/api/cases", "/api/state"])
+@pytest.mark.parametrize(
+    "status,payload",
+    [
+        (500, {"error": "locked", "message": f"{SENTINEL_PATH} {SECRET_SENTINEL}"}),
+        (503, {"error": "locked", "message": f"{SENTINEL_PATH} {SECRET_SENTINEL}"}),
+        (200, {"error": "locked", "message": f"{SENTINEL_PATH} {SECRET_SENTINEL}"}),
+    ],
+)
+def test_console_read_5xx_and_anomalous_200_locked_are_502_not_unsure_no_retry(
+    monkeypatch: pytest.MonkeyPatch, endpoint: str, status: int, payload: dict
+):
+    calls: list[tuple[str, str]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        return httpx.Response(status, json=payload)
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as backend:
+        client = _make_console_client(monkeypatch, backend)
+        response = client.get(endpoint)
+
+    assert len(calls) == 1
+    assert response.status_code == 502
+    data = response.json()
+    assert data["error"] == "provider_failed"
+    assert not data.get("unsure")
+    _assert_no_leak(response.text, SENTINEL_PATH, SECRET_SENTINEL, "is held by another process")
+
+
+@pytest.mark.parametrize("method,endpoint,body", [("POST", "/api/appeal", APPEAL_BODY), ("GET", "/api/cases", None)])
+def test_console_genuine_409_locked_preserved_without_unsure(
+    monkeypatch: pytest.MonkeyPatch, method: str, endpoint: str, body: dict | None
+):
+    calls: list[tuple[str, str]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        return httpx.Response(409, json={"error": "locked", "message": f"{SENTINEL_PATH} {SECRET_SENTINEL}"})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as backend:
+        client = _make_console_client(monkeypatch, backend)
+        response = client.request(method, endpoint, json=body)
+
+    assert len(calls) == 1
     assert response.status_code == 409
     data = response.json()
     assert data["error"] == "locked"
     assert not data.get("unsure")
     assert data["message"] == REFUSALS["locked"]
-    _assert_no_leak(response.text, SECRET_SENTINEL)
+    _assert_no_leak(response.text, SENTINEL_PATH, SECRET_SENTINEL, "is held by another process")
+
+
+@pytest.mark.parametrize(
+    "status,body,expected_status,expected_error,expected_unsure",
+    [
+        (503, {"json": {"error": "still_paused"}}, 409, "still_paused", False),
+        (409, {"json": {"error": "settings_changed"}}, 409, "settings_changed", False),
+        (418, {"json": {"error": "not known here"}}, 409, "refused", False),
+        (422, {"json": {"error": "invalid"}}, 422, "bad_settings", False),
+        (500, {"json": {"error": "invalid"}}, 502, "provider_failed", True),
+        (503, {"json": {"error": "chain_unavailable"}}, 503, "chain_unavailable", True),
+        (500, {"text": "Internal Server Error"}, 502, "provider_failed", True),
+        (200, {"json": {"ok": True}}, 200, None, False),
+    ],
+)
+def test_console_known_refusals_and_normal_ok_preserved(
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    body: dict,
+    expected_status: int,
+    expected_error: str | None,
+    expected_unsure: bool,
+):
+    calls: list[tuple[str, str]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        return httpx.Response(status, **body)
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as backend:
+        client = _make_console_client(monkeypatch, backend)
+        response = client.post("/api/pause", json={})
+
+    assert len(calls) == 1
+    assert response.status_code == expected_status
+    data = response.json()
+    if expected_error is None:
+        assert data == {"ok": True}
+    else:
+        assert data["error"] == expected_error
+        if expected_unsure:
+            assert data["unsure"] is True
+        else:
+            assert not data.get("unsure")

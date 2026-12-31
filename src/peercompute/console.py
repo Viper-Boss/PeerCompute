@@ -41,18 +41,18 @@ class Console:
             said = response.json()
         except ValueError:
             said = None
-        if response.status_code == 200 and isinstance(said, dict):
+        if response.status_code == 200 and isinstance(said, dict) and "error" not in said:
             return said
         if response.status_code == 401:
             raise Problem("wrong_folder", "这个文件夹不属于正在运行的卖家程序。请检查 --home。", 409)
         code = said.get("error") if isinstance(said, dict) else None
         if response.status_code == 404:
             raise Problem("old_provider", "卖家程序是旧版本，请更新后重启。", 409)
-        if code == "invalid":
+        if code == "invalid" and response.status_code < 500:
             raise Problem("bad_settings", REFUSALS["bad_settings"], 422)
         if code == "chain_unavailable":
             raise Problem("chain_unavailable", "卖家程序暂时没有得到测试链的回应" + ("，" + UNSURE if asked else "。请稍后刷新。"), 503, unsure=asked)
-        if response.status_code == 200 or response.status_code >= 500 and code not in REFUSALS:
+        if response.status_code == 200 or response.status_code == 500 or response.status_code >= 500 and (code not in REFUSALS or code == "locked"):
             # No refusal: something may have been done before it broke.
             raise Problem("provider_failed", "卖家程序出错了，请查看它的终端。" + (UNSURE if asked else ""), 502, unsure=asked)
         raise Problem(code if code in REFUSALS else "refused", REFUSALS.get(code, "卖家程序没有接受这次操作。"), 409)
