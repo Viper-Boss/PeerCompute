@@ -305,12 +305,21 @@ class MeteredBuyer:
         return found
 
     def dated(self) -> list[tuple[float, str]]:
-        """The orders on record, each with the time of its last change."""
+        """The orders on record, each with the time of its last change. An OSError if the folder cannot be read to its end: `glob` would
+        hide that, and it is not the same as no orders."""
+        try:
+            paths = list(self.orders.iterdir())
+        except FileNotFoundError:  # no order was made yet
+            return []
         found = []
-        for path in self.orders.glob("0x*.json") if self.orders.exists() else ():
-            with suppress(FileNotFoundError):  # removed at this moment, because nothing was paid
-                if re.fullmatch(ORDER_ID, path.stem):
+        for path in paths:
+            if re.fullmatch(ORDER_ID + r"\.json", path.name):
+                try:
                     found.append((path.stat().st_mtime, path.stem))
+                except FileNotFoundError:  # removed at this moment, because nothing was paid
+                    pass
+                except OSError:  # it is there, so it must not get lost below the limit of a list
+                    found.append((float("inf"), path.stem))
         return found
 
     def ids(self) -> list[str]:

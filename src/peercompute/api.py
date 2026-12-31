@@ -525,7 +525,11 @@ class Requests:
 
     def streams(self) -> dict:
         found, gone, look = [], 0, payment.Look(self.home)
-        newest = sorted((pair for buyer in self.buyers.values() for pair in buyer.dated()), reverse=True)
+        try:
+            newest = sorted((pair for buyer in self.buyers.values() for pair in buyer.dated()), reverse=True)
+        except OSError:  # its words name the folder
+            raise Problem("records_unread", "本机的按量订单文件夹现在读不了，订单列表不可用，也不能判断付款状态。"
+                          "这不表示没有订单或没有付款，请不要重复下单。", 503) from None
         for _, order_id in newest[:50]:
             try:
                 found.append(self.view(order_id, look))
