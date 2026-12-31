@@ -76,7 +76,7 @@ RECORDS = ("kept", "earlier form", "missing", "damaged", "of another order", "be
 NEVER_PAID = {"not sent": ("unpaid", None, False), "expired": ("unpaid", None, False), "expired, earlier form": ("unpaid", None, False),
               "perhaps paid": ("unknown", "maybe_paid", True), "gone from the chain": ("unknown", "not_on_the_chain", True),
               "another contract": ("unknown", "other_contract", True), "damaged": ("unknown", "unreadable", False),
-              "twice": ("unknown", "listed_twice", False)}
+              "twice": ("unknown", "listed_twice", True)}
 GAS, PRICE_OF_GAS = 600_000, 10**10
 
 
@@ -341,6 +341,18 @@ class World:
         elif kept == "twice":
             write_private(self.path("staged" if name != "staged" else "direct", order), text)
         write_private(path, text)
+
+    def of_another_wallet(self) -> str:
+        """A record of somebody else's order in the same folder, as when folders were put together by hand. It is no order of this buyer."""
+        self._number += 1
+        me, self.buyer = self.buyer, Account.create()
+        try:
+            offer, _ = self._offer("market", self.sellers[0], (DAY, DAY), self.chain.block_time() + DAY, False)
+            record = self._record("market", offer, True)
+        finally:
+            self.buyer = me
+        write_private(self.path("market", record.order_id), record.to_json())
+        return record.order_id
 
     def _never_paid(self, wishes: list) -> list[Note]:
         made, now = [], self.chain.block_time()
