@@ -32,6 +32,8 @@ async function settled() {
 const doubtful = () => doubt({name: START, about: "streams", happened: settled, again: now => now ? show("streams") : loadStreamList()});
 // After a reload: goes on with what is still running, and puts the question back in sight if nobody knows the answer yet.
 async function recall() {
+  await linkKnown;
+  if (link === "offline") return;
   const id = unsettled;
   if (!id || watching || doubts.has("streams")) return;
   const said = await lookUp(id).catch(() => null);
@@ -185,7 +187,7 @@ function meters(parent, v) {
 async function watch(key) {
   clearTimeout(streamTimer);
   if (watching !== key || $("streams").hidden) return;
-  const again = pause => { streamTimer = setTimeout(() => watch(key).catch(e => toast(e.message, true)), pause); };
+  const again = pause => { if (!linkClosed()) streamTimer = setTimeout(() => watch(key).catch(e => toast(e.message, true)), pause); };
   const root = $("s-live");
   let said, lost = null;
   try { said = root.said = await api("streams/request/" + key); } catch (error) {
@@ -277,8 +279,9 @@ async function decide(v, action) {
 async function loadStreamList() {
   const said = await api("streams");
   redraw($("s-list"), () => showStreamList(said));
+  if (linkHeard && !linkClosed() && said.offered && !said.used) await readLink().catch(() => {});  // was it the connection?
   // Started before this page was opened, so nothing above tells how far it is.
-  if (!watching && said.orders.some(v => v.writing) && !$("streams").hidden) { clearTimeout(streamTimer); streamTimer = setTimeout(() => loadStreamList().catch(e => toast(e.message, true)), 2000); }
+  if (!watching && said.orders.some(v => v.writing) && !$("streams").hidden && !linkClosed()) { clearTimeout(streamTimer); streamTimer = setTimeout(() => loadStreamList().catch(e => toast(e.message, true)), 2000); }
 }
 // The order there is, once more. Nothing is ordered, allowed or paid by it.
 async function checkOrder(v) {

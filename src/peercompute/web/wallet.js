@@ -64,6 +64,8 @@ const coins = (units, p) => money(units) + " " + COIN;
   let shown = null;
   const look = async () => {
     try {
+      await linkKnown;
+      if (linkClosed()) return;
       const {owed} = await api("owed"), sum = String(owed.reduce((all, o) => all + BigInt(o.amount), 0n));
       if (shown) { shown.remove(); shown = null; }
       if (owed.length) {
@@ -90,7 +92,8 @@ const coins = (units, p) => money(units) + " " + COIN;
     clearTimeout(timer);
     let next = 700;
     try {
-      const plan = (await api("wallet")).wallet;
+      await linkKnown;
+      const plan = linkClosed() ? {} : (await api("wallet")).wallet;  // nothing can be signed then, and the banner must be within reach
       if (!plan) return;  // this hall signs by itself, or an earlier version
       if (!plan.pending) { close(); next = document.hidden ? 3000 : 700; } else {
         const now = JSON.stringify(plan);

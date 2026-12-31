@@ -6,6 +6,7 @@
 <title>PeerCompute 交易大厅</title>
 <link rel="stylesheet" href="/static/ui.css">
 <link rel="stylesheet" href="/static/bill.css">
+<link rel="stylesheet" href="/static/offline.css">
 </head>
 <body>
 <a class="skip" href="#main">跳到内容</a>
@@ -19,6 +20,7 @@
   <button type="button" role="tab" id="tab-fees" aria-controls="fees">维护费</button>
   <button type="button" role="tab" id="tab-checks" aria-controls="checks">模拟抽检</button>
 </nav><span id="who"></span></div></header>
+<div class="in" id="link"></div>
 <main class="in" id="main" tabindex="-1">
   <p class="limits" id="limits"></p>
   <div id="own"></div>
@@ -58,6 +60,7 @@
 <script src="/static/checks.js"></script>
 <script src="/static/limit.js"></script>
 <script src="/static/payment.js"></script>
+<script src="/static/offline.js"></script>
 <script src="/static/bill.js"></script>
 <script src="/static/stream.js"></script>
 <script src="/static/orders.js"></script>

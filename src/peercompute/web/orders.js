@@ -18,11 +18,12 @@ async function loadOrders(force) {
     recovered(root);
     if (force || text !== lastOrders) redraw(root, () => showOrders(said, streams));
     lastOrders = text;
+    if (!linkClosed() && said.orders.some(o => o.state === "unknown")) await readLink().catch(() => {});  // was it the connection?
     if (said.orders.some(o => PHASES[o.phase] || unclear(o))) pace = 1500;
   } catch (error) {
     failed(root, error, () => loadOrders(true));
   } finally {
-    if (!root.hidden) orderTimer = setTimeout(() => loadOrders(), pace);
+    if (!root.hidden && !linkClosed()) orderTimer = setTimeout(() => loadOrders(), pace);
   }
 }
 // What is left of the time changes with every answer. The page counts that by itself and is not drawn anew for it.
@@ -99,12 +100,13 @@ function spentBar(parent, v) {
 function buyerFigures(root, orders, total, streams) {
   const sum = (list, of) => list.reduce((n, o) => n + BigInt(of(o)), 0n), decide = orders.filter(GROUPS.decide[1]), used = streams && streams.used;
   const kept = orders.filter(o => ["Funded", "Delivered"].includes(o.state)), way = {Settled: "confirm", Rejected: "reject"}, gone = orders.filter(o => way[o.state]);
+  const unread = orders.filter(o => o.state === "unknown").length, blind = unread + " 单读不到，不是 0";  // the chain was silent: no figure can be told
   const soonest = decide.reduce((least, o) => least == null || o.review_in < least ? o.review_in : least, null), known = total <= orders.length;
   const box = tiles(root, [
-    ["等你决定", String(decide.length), decide.length ? "最早的还剩 " + span(soonest) + "，过后卖家可自行收款" : "没有要处理的固定价订单"],
-    ["固定价锁定中", money(sum(kept, o => o.amount)), COIN + "，" + kept.length + " 单"],
+    ["等你决定", unread ? "未知" : String(decide.length), unread ? blind : decide.length ? "最早的还剩 " + span(soonest) + "，过后卖家可自行收款" : "没有要处理的固定价订单"],
+    ["固定价锁定中", unread ? "未知" : money(sum(kept, o => o.amount)), unread ? blind : COIN + "，" + kept.length + " 单"],
     ["按量最多还会花", used ? money(used.held) : "未知", used ? COIN + (BigInt(used.held) ? "，未结订单" : "，没有未结订单") : "暂时读不到"],
-    ["已付出", used || !gone.length ? money(sum(gone, o => BigInt(o.amount) - BigInt(o.outcomes[way[o.state]].back)) + BigInt(used ? used.spent : 0)) : "未知", COIN + (known ? "，已扣除退款" : "，固定价只计最近 " + orders.length + " 单")]]);
+    ["已付出", unread ? "未知" : used || !gone.length ? money(sum(gone, o => BigInt(o.amount) - BigInt(o.outcomes[way[o.state]].back)) + BigInt(used ? used.spent : 0)) : "未知", unread ? blind : COIN + (known ? "，已扣除退款" : "，固定价只计最近 " + orders.length + " 单")]]);
   box.id = "o-figures";
   if (used && BigInt(used.held)) button(box.children[2], "去看或停止", "link", () => show("streams"));
 }

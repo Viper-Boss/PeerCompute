@@ -143,7 +143,21 @@ const recovered = root => root.querySelectorAll(":scope>.failed,:scope>.ghosts")
 class Trouble extends Error {
   constructor(code, message, unsure, order) { super(message); this.code = code; this.unsure = Boolean(unsure); this.order = order || null; }  // order: the one it is about, if the program names one
 }
+// Whether the program is connected to the test chain and checked, as the header of its answers says: online, lost, or offline if it was
+// started without the chain. offline.js shows it, and gives the two others. The seller's console has no such door: always online there.
+let link = "online", linkTurn = 0, linkKnown = null, linkHeard = null;
+const linkClosed = () => link !== "online";
+function needLink(looking) {  // before anything is sent
+  if (looking ? link === "offline" : linkClosed()) throw new Trouble("read_only", looking ? "现在是离线只读，这里只能看账单。这不表示没有数据。 Offline: only the bill can be seen here. This does not mean that there is no data."
+    : "现在是只读，这次操作没有执行，也不会自动重试。请先点“重新连接并核对”。 Read only: this was not done and will not be tried again by itself. Press “Connect and check” first.");
+}
 async function api(path, body) {
+  const about = path.split("?")[0], asks = ["link", "link/check"].includes(about);
+  if (!asks) {
+    await linkKnown;
+    if (body !== undefined || about !== "bill") needLink(body === undefined);
+  }
+  const turn = linkTurn;
   const options = {headers: {"x-peercompute-key": key}, cache: "no-store"};
   if (body !== undefined) {
     options.method = "POST";
@@ -154,6 +168,8 @@ async function api(path, body) {
   try {
     response = await fetch("/api/" + path, options);
     said = await response.json();
+    const heard = response.headers && response.headers.get("x-peercompute-link");
+    if (heard && linkHeard && !asks && turn === linkTurn) linkHeard(heard);  // not one that was asked for before the last check
   } catch {
     throw new Trouble("offline", "连不上本机程序。请确认终端里的程序还在运行，然后刷新。");
   }
@@ -207,6 +223,7 @@ const STATUS = {"no appeal": ["未申诉", ""], appealed: ["已申诉，待复�
 const ENTRIES = {appeal: "卖家申诉", answer: "买家说明", review: "复核", "review-correction": "复核更正", "appeal-withdrawal": "卖家撤回申诉", "rejection-withdrawal": "买家更正拒收"};
 // With `write`, a text is asked for as well and the answer is {text, extra} instead of true.
 function ask({title, lines, warn, agree, yes, danger, write, extra}) {
+  needLink();
   return new Promise(resolve => {
     const box = el("dialog", "stack", null, document.body);
     el("h2", "", title, box);
