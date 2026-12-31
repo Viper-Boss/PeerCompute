@@ -43,7 +43,7 @@ One buyer and one page go through six steps in order. After each step the number
 | 5. The old intention counts no more | Cut the chain while the wallet asks, mend it, check, and only then agree to that old question | The order has stopped: no transaction, no payment |
 | 6. Confirm anew | Order again, with a double click on every button that can take one | The wallet asks anew, and it is paid once |
 
-In step 5 the old question of the wallet appears again after the check, because the wallet still waits for an answer. If you agree then, the page says that this step was begun before the connection was lost and has stopped.
+In step 5 the old question of the wallet appears again after the check, because the wallet still waits for an answer. Its window does not say that the question is out of date, and still says that agreeing signs two transactions. In fact agreeing sends nothing, and the page then says that this step was begun before the connection was lost and has stopped.
 
 Step 6 uses another seller. The first one keeps the place of the stopped order for a while and does not give the same buyer a second one meanwhile.
 
