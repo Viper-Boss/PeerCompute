@@ -13,7 +13,7 @@ const {chromium} = require("playwright");
 const {ALONE, agree, billReady, connect, contrast, masked, readBill, sameBill, sign, watchRequests} = require("./browser_help.cjs");
 const {values: options, positionals: [file]} = parseArgs({allowPositionals: true, options: {width: {type: "string", default: "1280"}, report: {type: "string"}, pictures: {type: "string"}}});
 const urls = JSON.parse(fs.readFileSync(file, "utf8")), width = Number(options.width), look = width >= 900 ? "wide" : "narrow", folder = options.pictures;
-const report = {width, passed: false, failed: null, recovery_path: null, steps: [], orders: [], expected: {transactions: 0, payments: 0}, requests: {local: 0, outside: []}};
+const report = {width, passed: false, failed: null, steps: [], orders: [], expected: {transactions: 0, payments: 0}, requests: {local: 0, outside: []}};
 const save = () => { if (options.report) fs.writeFileSync(options.report, JSON.stringify(report, null, 1)); };
 const pause = ms => new Promise(go => setTimeout(go, ms));
 const until = async (what, look, seconds = 60) => { for (const end = Date.now() + 1000 * seconds; Date.now() < end; await pause(100)) { const now = await look(); if (now) return now; } throw new Error("waited in vain: " + what); };

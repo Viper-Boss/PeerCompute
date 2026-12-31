@@ -90,28 +90,32 @@ def browser(how: str, words: list[str]) -> int:
                "seller_net": None if n.seller_net is None else str(n.seller_net), "fee": None if n.fee is None else str(n.fee)} for n in notes]
     if how == "says another amount":
         orders[0]["fee"] = str(int(orders[0]["fee"]) - 1)
-    failed = f"4. check: {orders[0]['id']} of {world.buyer.address} in {home / 'orders' / 'a.json'}" if how == "fails" else None
-    if how == "fails":
+    is_early_fail = how in ("early fails", "early fails null", "early fails unknown")
+    is_fails = how == "fails" or is_early_fail
+    is_outside = how in ("asks outside", "asks outside null", "asks outside unknown")
+    failed = f"4. check: {orders[0]['id']} of {world.buyer.address} in {home / 'orders' / 'a.json'}" if is_fails else None
+    if is_fails:
         print("last words", home, json.loads(next((home / "orders").glob("0x*.json")).read_text(encoding="utf-8"))["sent"]["prompt"], (home / "test-key").read_text(encoding="utf-8"))
+    steps = [{"name": "1. step", "sent": sent, "seconds": 0.1}] if is_early_fail else [{"name": f"{n}. step", "sent": sent, "seconds": 0.1} for n in range(1, 7)]
     report_data = {
-        "width": int(words[words.index("--width") + 1]), "passed": how != "fails", "failed": failed,
-        "steps": [{"name": f"{n}. step", "sent": sent, "seconds": 0.1} for n in range(1, 7)], "orders": orders,
+        "width": int(words[words.index("--width") + 1]), "passed": not is_fails, "failed": failed,
+        "steps": steps, "orders": orders,
         "expected": {"transactions": sent + (how == "says another number"), "payments": len(notes)},
-        "requests": {"local": 12, "outside": ["example.invalid"] if how == "asks outside" else []}}
+        "requests": {"local": 12, "outside": ["example.invalid"] if is_outside else []}}
     if how == "recovery auto":
         report_data["recovery_path"] = "auto_confirmed"
-    elif how == "recovery omitted":
+    elif how in ("recovery omitted", "early fails"):
         pass
-    elif how == "recovery unknown":
+    elif how in ("recovery unknown", "early fails unknown", "asks outside unknown"):
         report_data["recovery_path"] = f"SENTINEL_BAD_RECOVERY {world.buyer.address} SENTINEL_PROMPT /fake/secret/path"
-    elif how == "recovery null":
+    elif how in ("recovery null", "early fails null", "asks outside null"):
         report_data["recovery_path"] = None
     elif how == "recovery non-string":
         report_data["recovery_path"] = 123
     else:
         report_data["recovery_path"] = "manual_lookup"
     Path(words[words.index("--report") + 1]).write_text(json.dumps(report_data), encoding="utf-8")
-    return int(how == "fails")
+    return int(is_fails)
 
 
 def tmp_of(entry: Path) -> str:

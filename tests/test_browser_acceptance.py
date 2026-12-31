@@ -114,6 +114,39 @@ def test_recovery_path_invalid_fails_without_echo(tmp_path, how):
     assert str(tmp_path) not in out and str(tmp_path) not in err
 
 
+@pytest.mark.parametrize(
+    ("how", "expected_step"),
+    [
+        ("early fails", "4. check: <hex> of <hex> in …/a.json"),
+        ("early fails null", "4. check: <hex> of <hex> in …/a.json"),
+        ("early fails unknown", "4. check: <hex> of <hex> in …/a.json"),
+        ("asks outside null", "requests of the browser"),
+        ("asks outside unknown", "requests of the browser"),
+    ],
+)
+def test_failure_precedence_over_recovery_path(tmp_path, how, expected_step):
+    process = begin(tmp_path, how, "--width", 390)
+    try:
+        out, err = process.communicate(timeout=100)
+    finally:
+        if process.poll() is None:
+            kill_tree(process)
+    assert process.returncode == 1, out + err
+    report = json.loads(out)
+    assert (report["passed"], report["result"]) == (False, "failed")
+    assert report["cleanup"].pop("programs_killed") == 0
+    assert report["cleanup"] == CLEAN
+    assert not list((tmp_path / "tmp").iterdir()), "something of it was left behind"
+    assert report["error"]["step"] == expected_step
+    assert report["error"]["step"] != "the report of the browser"
+    assert report["error"]["at"] == "390"
+    assert "recovery_path" not in report["parts"][0]
+    for sentinel in ("SENTINEL_BAD_RECOVERY", "SENTINEL_PROMPT", "/fake/secret/path"):
+        assert sentinel not in out and sentinel not in err
+    assert not re.search(r"0x[0-9a-fA-F]{40}", out) and not re.search(r"0x[0-9a-fA-F]{40}", err)
+    assert str(tmp_path) not in out and str(tmp_path) not in err
+
+
 WRONG = {"fails": "4. check: <hex> of <hex> in …/a.json", "crashes": "the report of the browser", "asks outside": "requests of the browser",
          "says another number": "the page against the chain", "says another amount": "the page against the chain", "pays once more": "the page against the chain",
          "no demo": "the start of the demo"}

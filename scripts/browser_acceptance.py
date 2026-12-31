@@ -427,12 +427,6 @@ class Acceptance:
                 bad = any(row["id"][:2] != "0x" for row in said["orders"])
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
                 raise Wrong("the report of the browser", "complete", f"exit code {code}, {type(error).__name__}") from None
-            if "recovery_path" not in said:
-                part["recovery_path"] = None
-            elif type(said["recovery_path"]) is str and said["recovery_path"] in RECOVERY_PATHS:
-                part["recovery_path"] = said["recovery_path"]
-            else:
-                raise Wrong("the report of the browser", "a known recovery path", "unknown recovery path")
             part["requests"] = {"local": local, "outside": [self.clean(h) for h in outside]}
             if outside:
                 raise Wrong("requests of the browser", "only to the programs of this run", part["requests"]["outside"])
@@ -441,6 +435,12 @@ class Acceptance:
             if len(said["steps"]) < LEAST_STEPS or said["expected"]["payments"] < LEAST_PAYMENTS or not local:
                 raise Wrong("the steps of the browser", f"at least {LEAST_STEPS} steps and {LEAST_PAYMENTS} payments",
                             f"{len(said['steps'])} steps, {said['expected']['payments']} payments, {local} requests")
+            if "recovery_path" not in said:
+                part["recovery_path"] = None
+            elif type(said["recovery_path"]) is str and said["recovery_path"] in RECOVERY_PATHS:
+                part["recovery_path"] = said["recovery_path"]
+            else:
+                raise Wrong("the report of the browser", "a known recovery path", "unknown recovery path")
             now = books.settled()
             checks = part["chain_agrees"] = compare(before, now, said)
             new = [o for i, o in now["orders"].items() if i not in before["orders"]]
