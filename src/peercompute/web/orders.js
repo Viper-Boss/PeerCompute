@@ -134,7 +134,7 @@ function showOrders({orders, total, allowances}, streams) {
   const shown = orders.filter(GROUPS[group][1]);
   if (!shown.length) el("p", "empty", "这一类现在没有订单。", root);
   for (const o of shown) showOrder(root, o, o === shown[0]);
-  if (total > orders.length) note(root, "只显示最近 " + orders.length + " 单，共 " + total + " 单。其余可用命令行 buyer orders 查看。");
+  if (total > orders.length) moreInBill(root, orders.length, total);
 }
 function showOrder(root, o, first) {
   const card = el("article", "panel stack", null, root), top = el("div", "row spread", null, card), name = o.model || "订单 " + brief(o.order);

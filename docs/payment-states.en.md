@@ -89,7 +89,7 @@ An order can stop after the allowance, for example because the seller just went 
 | 下一步 Next step | Wait, look up this order, order again, read the answer, accept or reject, or take the refund |
 | 到期 Ends | When the quote, the delivery or the review ends: a countdown, and the local time of your computer |
 
-"Really taken", added up over the orders in the lists, is what is missing in your simulated wallet. The lists show only the newest orders: 100 with a fixed price and 50 by use. Earlier ones are not in that sum; to check them, see [recovery and reconciliation](recovery.zh-CN.md) (in Chinese).
+"Really taken", added up over the orders in the lists, is what is missing in your simulated wallet. The lists show only the newest orders: 100 with a fixed price and 50 by use. Earlier ones are not in that sum: the whole history and its sums are in [the bill](buyer-bill.en.md). To check every order against the chain, see [recovery and reconciliation](recovery.zh-CN.md) (in Chinese).
 
 ## 5. Two programs, one wallet
 
