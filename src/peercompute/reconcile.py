@@ -205,7 +205,8 @@ def accept_buyer(home: Path, chain: Chain) -> dict:
     """The owner has read the report and says: this folder is what there is, go on with it.
 
     Paid orders without a record count against the budget of the local address from now on, with what they really cost.
-    And no open order that is confirmed in steps believes any more that its record names the last confirmation."""
+    And no open order that is confirmed in steps believes any more that its record names the last confirmation. All of these are named each
+    time, also those that an earlier run got to before it failed. Once an order is delivered, the chain has the count that is final."""
     address, doubted = chain.account.address, []
     _recorded(home)  # before the locks, which are files in these folders
     with _nobody_else(home):  # a program that is running would write its older copy again
@@ -229,11 +230,20 @@ def accept_buyer(home: Path, chain: Chain) -> dict:
                     stream = mine.record(order_id)
                 except (UnusableRecord, OtherMarket):
                     continue
-                if stream and not stream.forgot and contract.order(order_id).state == "Funded":
-                    stream.forgot = True
-                    mine._save(stream)
+                if stream and contract.order(order_id).state == "Funded":
+                    if not stream.forgot:
+                        stream.forgot = True
+                        mine._save(stream)
                     doubted.append(order_id)
-        write_private(home / ACCEPTED, json.dumps(sorted(accepted(home) | set(missing)), indent=2))
+        text = json.dumps(sorted(accepted(home) | set(missing)), indent=2)
+        try:
+            write_private(home / ACCEPTED, text)
+        except OSError:  # its words name the folder. It may come from a system that has written all of it
+            raise BuyerError("the last step, writing down which orders are accepted, reported an error, so it is not certain whether that was"
+                             " written. Do not count on it that new orders are held back now, nor that they are let through. What the paid"
+                             " orders without a record cost may count against the budget already; running this again does not count it twice."
+                             " Nothing was signed or paid now. See that the folder of this buyer can be written to and has space left, then"
+                             " run `buyer reconcile --accept` again") from None
     return {"accepted": sorted(missing), "confirmations_unknown": sorted(doubted)}
 
 
