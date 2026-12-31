@@ -179,6 +179,21 @@ class Pool:
         except UNREADABLE:
             return self.limit, 0, None
 
+    def active_holds(self, max_entries: int | None = None) -> tuple[dict[str, int], int | None] | None:
+        """Unexpired holds currently in the shared pool: (holds, overflow_until), or None if unreadable.
+
+        When `max_entries` is set and more entries exist, returns the first `max_entries` entries
+        together with the latest expiry among the uninspected entries so callers stay bounded.
+        """
+        try:
+            with self._look() as (_, holds, _):
+                if max_entries is not None and len(holds) > max_entries:
+                    items = list(holds.items())
+                    return dict(items[:max_entries]), max(at for _, at in items[max_entries:])
+                return dict(holds), None
+        except UNREADABLE:
+            return None
+
     def used(self) -> int:
         return self.state()[0]
 

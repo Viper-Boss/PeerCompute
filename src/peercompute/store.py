@@ -208,14 +208,27 @@ class Store:
         return self._all(
             "SELECT r.* FROM reservations r JOIN orders o ON o.id=r.order_id WHERE o.state='quoted' AND r.until > ?", now)
 
-    def ended_unpaid_reservations(self, now: int, since: int, limit: int = 256) -> list[sqlite3.Row]:
-        """Recently ended reservations of unpaid quotes, bounded by creation time, for startup pool recovery."""
+    def ended_unpaid_reservations_for(self, order_ids: list[str], now: int) -> list[sqlite3.Row]:
+        """Ended reservations of unpaid quotes for a bounded set of exact order ids."""
+        if not order_ids:
+            return []
+        marks = ",".join("?" for _ in order_ids)
         return self._all(
             "SELECT r.order_id, r.until, r.signed FROM reservations r JOIN orders o ON o.id=r.order_id"
-            " WHERE o.state='quoted' AND o.deliver_by IS NULL AND r.signed IS NOT NULL"
-            " AND r.until <= ? AND r.made_at >= ? ORDER BY r.made_at DESC LIMIT ?",
-            now, since, limit,
+            f" WHERE r.order_id IN ({marks}) AND o.state='quoted' AND o.deliver_by IS NULL"
+            " AND r.signed IS NOT NULL AND r.until <= ?",
+            *order_ids, now,
         )
+
+    def ended_unpaid_reservations(self, now: int, since: int, limit: int = 64) -> tuple[list[sqlite3.Row], bool]:
+        """Recently ended reservations of unpaid quotes, bounded by creation time, for unreadable-pool recovery."""
+        rows = self._all(
+            "SELECT r.order_id, r.made_at, r.until, r.signed FROM reservations r JOIN orders o ON o.id=r.order_id"
+            " WHERE o.state='quoted' AND o.deliver_by IS NULL AND r.signed IS NOT NULL"
+            " AND r.until <= ? AND r.made_at >= ? ORDER BY r.made_at DESC, r.order_id DESC LIMIT ?",
+            now, since, limit + 1,
+        )
+        return rows[:limit], len(rows) > limit
 
     def unpaid_reservations(self, buyer: str, since: int) -> list[sqlite3.Row]:
         """Those of one buyer without a known payment, oldest first. Where nothing was kept, nothing was signed."""

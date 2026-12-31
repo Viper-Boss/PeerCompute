@@ -214,33 +214,67 @@ class ProviderService:
     def handoff_complete(self) -> bool:
         return self.paused and not self.releasing_reservations and self._slots.reserved == 0
 
+    def _verified_ended_reservation(self, row, now: int) -> tuple[str, int] | None:
+        try:
+            signed = SignedReservation.model_validate_json(row["signed"])
+            res = signed.reservation
+            require_signer(res, self.escrow, signed.signature, self.address)
+        except (ValidationError, ValueError, ProtocolError):
+            return None
+        if (
+            res.orderId != row["order_id"]
+            or res.pool != self._pool_id
+            or type(res.expiresAt) is not int
+            or res.expiresAt <= now
+            or row["until"] >= res.expiresAt
+        ):
+            return None
+        return res.orderId, res.expiresAt
+
     def _recover_pending_releases(self, now: int) -> None:
-        """Restore shared-pool cancellations for recently ended unpaid reservations still within their original TTL."""
-        if self._slots.pool is None:
+        """Restore shared-pool cancellations for ended unpaid reservations matching active pool holds."""
+        pool = self._slots.pool
+        if pool is None:
             return
-        window = max(300, self.config.offer.reservation_ttl) + 60
-        for row in self.store.ended_unpaid_reservations(now, now - window):
-            try:
-                signed = SignedReservation.model_validate_json(row["signed"])
-                res = signed.reservation
-                require_signer(res, self.escrow, signed.signature, self.address)
-            except (ValidationError, ValueError, ProtocolError):
-                continue
-            if (
-                res.orderId != row["order_id"]
-                or res.pool != self._pool_id
-                or type(res.expiresAt) is not int
-                or res.expiresAt <= now
-                or row["until"] >= res.expiresAt
-            ):
-                continue
-            self._slots.recover_cancel(res.orderId, res.expiresAt)
+        cap = max(64, pool.limit)
+        max_ttl = max(300, self.config.offer.reservation_ttl)
+        window = max_ttl + 60
+        seen = pool.active_holds(max_entries=cap)
+        if seen is not None:
+            holds, overflow_until = seen
+            if holds:
+                for row in self.store.ended_unpaid_reservations_for(list(holds), now):
+                    verified = self._verified_ended_reservation(row, now)
+                    if verified is not None and holds.get(verified[0]) == verified[1]:
+                        self._slots.recover_cancel(verified[0], verified[1])
+            if overflow_until is None:
+                self._slots.set_unverified(None)
+                return
+            latest, _ = self.store.ended_unpaid_reservations(now, now - window, limit=1)
+            if latest:
+                bound = min(overflow_until, latest[0]["made_at"] + max_ttl)
+                self._slots.set_unverified(bound if bound > now else None)
+            else:
+                self._slots.set_unverified(None)
+            return
+        rows, truncated = self.store.ended_unpaid_reservations(now, now - window, limit=cap)
+        for row in rows:
+            verified = self._verified_ended_reservation(row, now)
+            if verified is not None:
+                self._slots.recover_cancel(verified[0], verified[1])
+        if truncated and rows:
+            cutoff_until = rows[-1]["made_at"] + max_ttl
+            self._slots.set_unverified(cutoff_until if cutoff_until > now else None)
+        else:
+            self._slots.set_unverified(None)
 
     def _needs_handoff_release(self) -> bool:
         return bool(self._slots.reserved or self._slots.pending_cancels)
 
     def _release_unpaid_reservations(self) -> None:
         with self._reserving:
+            if self._slots.needs_recovery():
+                self._recover_pending_releases(int(time.time()))
             self._slots.flush_cancels()
             for order_id in self.store.end_all_reservations(int(time.time())):
                 self._slots.cancel(order_id)
@@ -330,6 +364,9 @@ class ProviderService:
                 self._mode = "paused"
                 log.warning("still paused: cannot check paid orders: %s", type(error).__name__)
                 raise Refused(503, "still_paused", "cannot check paid orders on the test chain; retry") from None
+            if self._slots.needs_recovery():
+                with self._reserving:
+                    self._recover_pending_releases(int(time.time()))
             self._slots.flush_cancels()
             self._slots.back()
             self._mode = "open"
