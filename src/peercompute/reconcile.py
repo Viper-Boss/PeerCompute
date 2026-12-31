@@ -12,14 +12,16 @@ program does without them.
 """
 
 import json
+import os
 import sqlite3
 import time
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .buyer import BuyerError, UnusableRecord, stored_purchase
 from .chain import ENDED, UNREACHABLE, Chain, ChainError
-from .local import file_lock, write_private
+from .local import LockedError, hold_lock, write_private
 from .metered import OtherMarket, StagedBuyer, StagedStream, Stream
 from .protocol import CHAIN_ID
 from .recovery import ACCEPTED, FOLDERS, FRESH, _ids, accepted, on_record, paid, places
@@ -179,6 +181,26 @@ def settle_buyer(chain: Chain, address: str) -> list[str]:
     return back
 
 
+@contextmanager
+def _nobody_else(home: Path):
+    """Every lock of this buyer, or none of them. Only what goes wrong while they are taken is said in other words, since the usual ones
+    name the folder. What happens inside keeps its own."""
+    kept = " Nothing was accepted, signed or paid now, and no record was changed."
+    with ExitStack() as held:
+        try:
+            for name in ("requests.lock", *(f"{folder}/.lock" for folder in FOLDERS)):
+                held.callback(os.close, hold_lock(home / name, strict=True))
+        except LockedError:
+            raise BuyerError("another program is using the folder of this buyer, such as the hall or another `buyer` command." + kept +
+                             " Close it, or wait until it is done, then run `buyer reconcile --accept` again. Do not delete lock files:"
+                             " that would not stop the other program") from None
+        except OSError:
+            raise BuyerError("a lock file in the folder of this buyer cannot be opened or locked, so nobody can say whether another program"
+                             " is using the folder." + kept + " Put the folder back in order, then run `buyer reconcile --accept` again"
+                             ) from None
+        yield
+
+
 def accept_buyer(home: Path, chain: Chain) -> dict:
     """The owner has read the report and says: this folder is what there is, go on with it.
 
@@ -186,8 +208,7 @@ def accept_buyer(home: Path, chain: Chain) -> dict:
     And no open order that is confirmed in steps believes any more that its record names the last confirmation."""
     address, doubted = chain.account.address, []
     _recorded(home)  # before the locks, which are files in these folders
-    with file_lock(home / "requests.lock", 0), file_lock(home / "orders" / ".lock", 0), file_lock(home / "streams" / ".lock", 0), \
-            file_lock(home / "staged" / ".lock", 0):  # a program that is running would write its older copy again
+    with _nobody_else(home):  # a program that is running would write its older copy again
         funded, here = paid(chain, buyer=address), _recorded(home)  # read once, before anything is written. The order as in `lost`
         looked_at = accepted(home).union(*here.values()) if funded else set()
         missing = {i: at for i, at in funded.items() if i not in looked_at}
