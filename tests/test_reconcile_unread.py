@@ -1,16 +1,20 @@
-"""`buyer reconcile` while a folder with the records of the orders cannot be read, see `_recorded` in reconcile.py.
+"""`buyer reconcile` while a folder with the records of the orders cannot be read, see `_recorded` in reconcile.py, and `--accept` while
+its locks cannot be had, see `_nobody_else`.
 
 It must neither say that there are no orders nor that some are missing: `--accept` would then take away what stops a second payment. The
 faults are put in at an exact point, or are real where something else stands in place of the folder. No permission is changed."""
 
+import contextlib
+import errno
 import json
+import os
 import sqlite3
 import sys
 
 import pytest
 from test_unread_blocks_new import FAULTS, old_record, unread
 
-from peercompute import cli, reconcile, recovery
+from peercompute import cli, local, reconcile, recovery
 
 faults = pytest.mark.parametrize("fault", FAULTS)
 FOLDERS = tuple(recovery.FOLDERS)
@@ -135,3 +139,101 @@ def test_other_trouble_keeps_its_own_words(world, said, one_missing, monkeypatch
     monkeypatch.setattr(reconcile, "paid", lambda *_, **__: (_ for _ in ()).throw(ConnectionError("silent")))
     code, out, err = said("--accept")
     assert (code, out) == (1, "") and "folders with your orders" not in err and not (world.buyer_home / recovery.ACCEPTED).exists()
+
+
+# -- the locks of --accept ------------------------------------------------------------------------------
+LOCKS = ("requests.lock", *(f"{name}/.lock" for name in FOLDERS))  # in the order in which they are taken
+IN_USE, NO_LOCK = "error: another program is using the folder", "error: a lock file in the folder of this buyer cannot be opened or locked"
+TROUBLE = {"held": IN_USE, "refused": NO_LOCK, "not a file": NO_LOCK, "no locks here": NO_LOCK}
+
+
+@contextlib.contextmanager
+def no_lock(monkeypatch, path, trouble):
+    """`held` and `not a file` are real, the others are what a system says."""
+    if trouble == "held":
+        handle = local.hold_lock(path)
+        try:
+            yield
+        finally:
+            os.close(handle)
+    elif trouble == "not a file":
+        path.unlink(missing_ok=True)
+        path.mkdir(parents=True)
+        try:
+            yield
+        finally:
+            path.rmdir()
+    else:
+        real, handles = os.open, set()
+
+        def opened(name, *more, **others):
+            if name == path and trouble == "refused":
+                raise PermissionError(errno.EACCES, "no", str(name))
+            handle = real(name, *more, **others)
+            handles.add(handle) if name == path else handles.discard(handle)
+            return handle
+
+        module = __import__("msvcrt" if os.name == "nt" else "fcntl")
+        name = "locking" if os.name == "nt" else "flock"
+        lock = getattr(module, name)
+
+        def locked(handle, *more):
+            if handle in handles:
+                raise OSError(errno.ENOLCK, "no locks", str(path))
+            return lock(handle, *more)
+
+        with monkeypatch.context() as change:
+            change.setattr(os, "open", opened)
+            change.setattr(module, name, locked)
+            yield
+
+
+def records(w):
+    """All but the locks, which are empty, and which Windows lets nobody read while they are held."""
+    files = {str(p.relative_to(w.buyer_home)): p.read_bytes() for p in w.buyer_home.rglob("*") if p.is_file() and not p.name.endswith(".lock")}
+    return files, w.chain.w3.eth.get_transaction_count(w.buyer_address, "pending"), w.balances()
+
+
+def all_free(home):
+    """Each can be had by somebody else at once, also between threads of one program."""
+    for name in LOCKS:
+        os.close(local.hold_lock(home / name))
+
+
+@pytest.mark.parametrize("trouble", TROUBLE)
+@pytest.mark.parametrize("which", LOCKS)
+def test_a_lock_cannot_be_had(world, said, one_missing, which, trouble, monkeypatch):
+    w, (_, lost) = world, one_missing
+    monkeypatch.setattr(w.chain.__class__, "_send", lambda *_, **__: pytest.fail("nothing may be sent"))
+    before = records(w)
+    with no_lock(monkeypatch, w.buyer_home / which, trouble):
+        for _ in range(2):
+            code, out, err = said("--accept")
+            assert (code, out) == (1, "") and err.startswith(TROUBLE[trouble]) and err.count("\n") == 1, err
+            assert "Nothing was accepted, signed or paid now, and no record was changed" in err and "run `buyer reconcile --accept` again" in err
+            assert not any(part in err for part in (str(w.tmp), w.buyer_home.name + os.sep, "Errno", "no locks", "held by", "Traceback"))
+            assert records(w) == before and not (w.buyer_home / recovery.ACCEPTED).exists()
+        for name in LOCKS:  # those that were had are given back, and the one in trouble is as it was
+            if name != which:
+                os.close(local.hold_lock(w.buyer_home / name))
+        assert json.loads(said("--all")[1])["holds_new_orders"], "looking needs no lock"
+    all_free(w.buyer_home)
+    code, out, err = said("--accept")
+    assert (code, json.loads(out)["accepted"], err) == (0, [lost], "")
+    assert json.loads((w.buyer_home / recovery.ACCEPTED).read_text()) == [lost]
+    all_free(w.buyer_home)
+
+
+@pytest.mark.parametrize("error", [local.LockedError("the wallet is busy"), PermissionError(errno.EACCES, "the disk"), ValueError("damaged")])
+def test_trouble_under_the_locks_keeps_its_own_words(world, one_missing, error, monkeypatch):
+    """Of the same kinds as those of a lock, but from the work itself. The locks are given back all the same."""
+    def write(*_, **__):
+        raise error
+
+    with monkeypatch.context() as change:
+        change.setattr(reconcile, "write_private", write)
+        with pytest.raises(type(error)) as said:
+            reconcile.accept_buyer(world.buyer_home, world.chain)
+    assert said.value is error
+    all_free(world.buyer_home)
+    assert reconcile.accept_buyer(world.buyer_home, world.chain)["accepted"] == [one_missing[1]]
