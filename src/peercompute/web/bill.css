@@ -4,6 +4,8 @@
 #b-title:focus {outline:0} #b-title .two>* {display:inline} #b-title small {font-size:15px; font-weight:400; margin-left:8px}
 #b-head {margin-bottom:16px; align-items:flex-start} #b-head>div {flex:1 1 300px} #b-head .small {margin-top:4px}
 
+#b-others {margin-bottom:16px}
+
 /* three sums, side by side, each below its own name and range */
 .sums {table-layout:fixed} .sums :is(th,td):first-child {width:34%} .sums :is(th,td) {padding:10px 14px}
 .sums thead th {color:var(--ink); font-size:15px; font-weight:600; border-bottom:2px solid var(--edge)} .sums thead th small {font-weight:400}

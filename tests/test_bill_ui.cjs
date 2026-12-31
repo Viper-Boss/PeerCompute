@@ -210,6 +210,15 @@ async function main() {
     assert.ok($("b-where").textContent.includes("第 " + pages + " / " + pages + " 页，" + last), n + ": " + $("b-where").textContent);
   }
 
+  // -- orders of another wallet are named, and are in no sum
+  assert.ok($("b-others").hidden);
+  program = async where => { const [ok, said] = await honest(where); return [ok, {...said, other_wallets: 3}]; };
+  await page.loadBill({page: "1"}, true);
+  assert.ok(!$("b-others").hidden);
+  assert.match($("b-others").textContent, /另有 3 单属于别的钱包地址，不在这份账单里.*in none of its sums/);
+  assert.match(head("all"), /共 101 单/);
+  program = honest;
+
   // -- below the shortened lists: how many of how many, and the way to all of them
   const below = new Element("div");
   await page.moreInBill(below, 100, 151).find(n => n.tag === "button")[0].handlers.click();

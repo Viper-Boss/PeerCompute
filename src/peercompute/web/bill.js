@@ -143,6 +143,8 @@ function billFrame(root) {
   button(head, BILL_AGAIN, "plain", () => loadBill({page: "1"}, true)).id = "b-again";
   both(title, ["金额以" + COIN + " 计，来自本机测试链；小字是最小单位的整数，1 = 0.000001。本页只读，不会付款。",
     "Amounts in the simulated coin, from the test chain. Small figures: whole numbers of the smallest unit, 1 = 0.000001. This page only reads and never pays."], "small");
+  const others = el("div", "note amber", null, root);  // orders of another wallet in this folder
+  others.id = "b-others"; others.hidden = true;
   const wish = el("div", "", null, root);
   wish.id = "b-wish"; wish.setAttribute("role", "group"); wish.setAttribute("aria-label", "筛选 Filter");
   const choose = (name, label, options) => {
@@ -184,6 +186,9 @@ function showBill(said) {
   $("b-as-of").textContent = "";
   both($("b-as-of"), ["截至区块 " + said.block + "，" + moment(said.as_of) + "。买家 " + brief(said.address), "Up to block " + said.block + ". What happens later is here after “Load again”"]);
   const picked = i => BILL_PICKS.filter(([name]) => f[name] !== "all").map(([name, , words]) => words[f[name]][i]).join(i ? ", " : "，");
+  $("b-others").hidden = !said.other_wallets;
+  $("b-others").textContent = "";
+  if (said.other_wallets) both($("b-others"), ["本机文件夹里另有 " + said.other_wallets + " 单属于别的钱包地址，不在这份账单里，也没有计入任何合计。", said.other_wallets + (said.other_wallets === 1 ? " more order" : " more orders") + " in this folder belong to another wallet address. They are not in this bill and in none of its sums."]);
   billSums($("b-sums"), [
     {id: "all", name: ["全部历史", "Everything"], range: ["共 " + all.orders + " 单，到区块 " + said.block, "all " + all.orders + ", up to block " + said.block], sums: all},
     {id: "filter", name: ["当前筛选", "This filter"], range: plain ? ["没有筛选，同全部历史", "no filter: everything"] : [picked(0) + "，共 " + some.orders + " 单", picked(1) + ", " + some.orders + " in all"], sums: some},
