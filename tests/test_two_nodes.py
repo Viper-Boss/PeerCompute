@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -39,8 +40,9 @@ def finish(process, tmp_path, seconds, cleaned=True) -> dict:
     whole_run = process.args[1:] == [str(SCRIPT)]
     if whole_run and seconds == WHOLE_RUN and (path := os.environ.get("TWO_NODES_REPORT")):
         Path(path).write_text(out, encoding="utf-8")  # shown by the CI, also after a failure
-    unexpected = len(err)  # only its length: what a program says must not get into the CI log either
-    assert unexpected == 0, "everything there is to say belongs in the report"
+    # What a program says must not get into the CI log either. So only how long it is, and of a traceback the names of functions and errors.
+    unexpected = len(err), re.findall(r"^  File .*, line (\d+), in (\w+)$", err, re.M), re.findall(r"^(?:\w+\.)*(\w*(?:Error|Exception|Warning|Interrupt))\b", err, re.M)
+    assert unexpected == (0, [], []), "everything there is to say belongs in the report"
     report = json.loads(out)
     assert process.returncode == (0 if report["passed"] else 1)
     if cleaned:
