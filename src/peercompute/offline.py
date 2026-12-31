@@ -34,7 +34,7 @@ from .hall import PAGES, Body, Hall, hall_app
 from .history import AMOUNTS, DAMAGED, LATEST, SIZES, Bill, Pages, Records
 from .local import existing_address, load_or_create_key, read_private, write_private
 from .protocol import CHAIN_ID, STATES
-from .recovery import FOLDERS
+from .recovery import FOLDERS, on_record
 from .wallet import WalletAccount
 from .webui import Problem, new_app
 
@@ -164,15 +164,17 @@ class LastBill(Records, Pages):
         self.deployment, self.said = deployment, said
 
     def recorded(self) -> int | None:
+        """By the names of the files alone: the page asks for it often, and reading a held file may take seconds."""
         try:
-            return len(self._records())
-        except Problem:  # the folder cannot be read
+            return len(set().union(*on_record(self.home).values()))
+        except OSError:
             return None
 
     def collect(self) -> Bill:
         if self.said is None:
             raise Problem("no_cache", "本机没有这个钱包、这条链和这组合约的账单缓存，所以没有账单可看。这不表示没有订单或没有花费："
                           + ("本机记录现在读不了。" if (n := self.recorded()) is None else f"本机记录里有 {n} 单，要连上测试链才能核对。"), 503)
+        self._unread.clear()
         here, rows = self._records(), []
         for row in self.said["rows"]:
             notes = here.pop(row["order"], {})
