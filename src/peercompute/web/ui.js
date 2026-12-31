@@ -146,7 +146,9 @@ class Trouble extends Error {
 }
 // Whether the program is connected to the test chain and checked, as the header of its answers says: online, lost, or offline if it was
 // started without the chain. offline.js shows it, and gives the two others. The seller's console has no such door: always online there.
-let link = "online", linkTurn = 0, linkKnown = null, linkHeard = null;
+let link = "online", linkTurn = 0, linkKnown = null, linkHeard = null, linkMoved = null;
+// Both from statement.js: what hears of a change of the link, and the button of an order's statement. Without that file there is none.
+let moneyPart = () => {};
 const linkClosed = () => link !== "online";
 function needLink(looking) {  // before anything is sent
   if (looking ? link === "offline" : linkClosed()) throw new Trouble("read_only", looking ? "现在是离线只读，这里只能看账单。这不表示没有数据。 Offline: only the bill can be seen here. This does not mean that there is no data."
@@ -156,7 +158,7 @@ async function api(path, body) {
   const about = path.split("?")[0], asks = ["link", "link/check"].includes(about);
   if (!asks) {
     await linkKnown;
-    if (body !== undefined || about !== "bill") needLink(body === undefined);
+    if (body !== undefined || about !== "bill" && !/^orders\/0x[0-9a-f]{64}\/money$/.test(about)) needLink(body === undefined);  // these two are kept
   }
   const turn = linkTurn;
   const options = {headers: {"x-peercompute-key": key}, cache: "no-store"};

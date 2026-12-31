@@ -147,7 +147,8 @@ function showOrder(root, o, first) {
   el("h3", "said", name, top);
   const side = el("div", "row", null, top);
   side.append(pill(...(unclear(o) ? DONE.unknown : o.phase === "paying" ? ["正在付款", "amber"] : DONE[o.state] || DONE.unknown)));
-  if (o.state === "unusable") { note(card, o.trouble, "red"); return; }
+  const reconcile = row => moneyPart(row, "orders", o.order, [o.state, o.phase, o.payment && o.payment.state], card);
+  if (o.state === "unusable") { note(card, o.trouble, "red"); reconcile(el("div", "row", null, card)); return; }
   // An order that is over takes one line, except the latest one or if it was opened.
   const over = ended(o) && !PHASES[o.phase], closed = over && (first ? folded.has(o.order) : !unfolded.has(o.order));
   if (over) {
@@ -199,4 +200,5 @@ function showOrder(root, o, first) {
     button(o.state === "Rejected" ? track.end : row, "争议中心", "plain", () => openCases.has(o.order) ? shut() : showCase(o, box));
     if (openCases.has(o.order)) showCase(o, box).catch(e => toast(e.message, true));
   }
+  reconcile(row);
 }
