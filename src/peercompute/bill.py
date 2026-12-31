@@ -12,7 +12,7 @@ from .protocol import fee_on
 FILTERS = {"state": ("all", "settled", "open", "unpaid", "unknown", "gaps"), "way": ("all", "market", "direct"),
            "by": ("all", "fixed", "by_use")}
 BY_USE = ("metered", "staged")
-GAPS = ("missing", "unreadable", "differs")  # an older record was read in full, so nothing is missing there
+GAPS = ("missing", "unreadable", "differs")  # an older copy of a record still says what the bill needs of it
 WRONG = "does_not_add_up"
 _PARTS = ("locked", "back", "kept", "cost", "seller_net", "fee")
 
