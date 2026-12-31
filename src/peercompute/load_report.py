@@ -117,6 +117,19 @@ class LoadReport:
         with self._lock:
             return self._flush_cancels_locked()
 
+    def recover_cancel(self, key: str, expected_until: int) -> bool:
+        """Verify an ended hold is absent from the shared pool, or track it as pending without re-reserving."""
+        with self._lock:
+            now = self._wall()
+            self._prune_pending(now)
+            if self.pool is None or expected_until <= now or key in self._holds:
+                return True
+            if self.pool.cancel(key, expected_until=expected_until):
+                self._pending_cancels.pop(key, None)
+                return True
+            self._pending_cancels[key] = expected_until
+            return False
+
     def _reserved(self):
         """Called under the mutex. How many reservations keep a slot right now."""
         now = self._wall()

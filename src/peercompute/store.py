@@ -208,6 +208,15 @@ class Store:
         return self._all(
             "SELECT r.* FROM reservations r JOIN orders o ON o.id=r.order_id WHERE o.state='quoted' AND r.until > ?", now)
 
+    def ended_unpaid_reservations(self, now: int, since: int, limit: int = 256) -> list[sqlite3.Row]:
+        """Recently ended reservations of unpaid quotes, bounded by creation time, for startup pool recovery."""
+        return self._all(
+            "SELECT r.order_id, r.until, r.signed FROM reservations r JOIN orders o ON o.id=r.order_id"
+            " WHERE o.state='quoted' AND o.deliver_by IS NULL AND r.signed IS NOT NULL"
+            " AND r.until <= ? AND r.made_at >= ? ORDER BY r.made_at DESC LIMIT ?",
+            now, since, limit,
+        )
+
     def unpaid_reservations(self, buyer: str, since: int) -> list[sqlite3.Row]:
         """Those of one buyer without a known payment, oldest first. Where nothing was kept, nothing was signed."""
         return self._all(

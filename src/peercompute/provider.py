@@ -11,6 +11,7 @@ from typing import Literal
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import ValidationError
 
 from . import card, compat, exposure, nodes, pace
 from .backends import Backend, BackendError
@@ -122,6 +123,7 @@ class ProviderService:
         for kept in store.held(int(time.time())):  # promised before a restart
             if not self._slots.reserve(kept["order_id"], kept["until"]):
                 log.warning("cannot keep the slot reserved for order=%s", kept["order_id"])
+        self._recover_pending_releases(int(time.time()))
         self.performance = Performance()
         self._asked: dict[str, float] = {}
         self._inference: dict[str, float] = {}
@@ -211,6 +213,28 @@ class ProviderService:
     @property
     def handoff_complete(self) -> bool:
         return self.paused and not self.releasing_reservations and self._slots.reserved == 0
+
+    def _recover_pending_releases(self, now: int) -> None:
+        """Restore shared-pool cancellations for recently ended unpaid reservations still within their original TTL."""
+        if self._slots.pool is None:
+            return
+        window = max(300, self.config.offer.reservation_ttl) + 60
+        for row in self.store.ended_unpaid_reservations(now, now - window):
+            try:
+                signed = SignedReservation.model_validate_json(row["signed"])
+                res = signed.reservation
+                require_signer(res, self.escrow, signed.signature, self.address)
+            except (ValidationError, ValueError, ProtocolError):
+                continue
+            if (
+                res.orderId != row["order_id"]
+                or res.pool != self._pool_id
+                or type(res.expiresAt) is not int
+                or res.expiresAt <= now
+                or row["until"] >= res.expiresAt
+            ):
+                continue
+            self._slots.recover_cancel(res.orderId, res.expiresAt)
 
     def _needs_handoff_release(self) -> bool:
         return bool(self._slots.reserved or self._slots.pending_cancels)
