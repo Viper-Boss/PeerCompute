@@ -106,13 +106,15 @@ function buyerFigures(root, orders, total, streams) {
   const soonest = decide.reduce((least, o) => least == null || o.review_in < least ? o.review_in : least, null), known = total <= orders.length;
   const more = gone.filter(o => !(used && o.counted));  // `spent` has those that a program asked for by `market api`
   const byUse = used ? gone.some(o => o.counted === null) ? null : used.spent : streams && !streams.offered ? 0 : null;  // null: nobody can say, which is not nothing
+  const never = streams && !streams.offered, open = never ? "0" : useOf(used).held;  // no contract for it: a real zero
   const box = tiles(root, [
     ["等你决定", unread ? "未知" : String(decide.length), unread ? blind : decide.length ? "最早的还剩 " + span(soonest) + "，过后卖家可自行收款" : "没有要处理的固定价订单"],
     ["固定价锁定中", unread ? "未知" : money(sum(kept, o => o.amount)), unread ? blind : COIN + "，" + kept.length + " 单"],
-    ["按量最多还会花", used && !unread ? money(used.held) : "未知", unread ? blind : used ? COIN + (BigInt(used.held) ? "，未结订单" : "，没有未结订单") : "暂时读不到"],
+    ["按量最多还会花", open != null && !unread ? money(open) : "未知", unread ? blind : never ? "这条测试链没有按量计费合约" : open != null ? COIN + (BigInt(open) ? "，按量未结订单" : "，没有按量未结订单") : "暂时读不到，不是 0"],
     ["已付出", unread || byUse == null ? "未知" : money(sum(more, o => BigInt(o.amount) - BigInt(o.outcomes[way[o.state]].back)) + BigInt(byUse)), unread ? blind : byUse == null ? "按量花费暂时读不到，不是 0" : COIN + (known ? "，已扣除退款" : "，固定价只计最近 " + orders.length + " 单")]]);
   box.id = "o-figures";
-  if (used && BigInt(used.held)) button(box.children[2], "去看或停止", "link", () => show("streams"));
+  if (used && !unread) pairs(root, [["按量订单已花费", usd(useOf(used).spent)], ...wholeRows(used)]).id = "o-budget";
+  if (open && BigInt(open)) button(box.children[2], "去看或停止", "link", () => show("streams"));
 }
 function showOrders({orders, total, allowances}, streams) {
   const root = $("orders");

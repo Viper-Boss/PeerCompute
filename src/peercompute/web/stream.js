@@ -299,14 +299,19 @@ async function checkOrder(v) {
   if (now === null) throw new Trouble("unsure", "仍待核实：还不能确定这一单有没有付款。没有重新下单，也没有再付款。");
   toast("已核实：" + (now === true ? "这一单已经付款，没有重复付款。" : now), now !== true);
 }
+// `used` is about all requests on the list, which one budget is for: `market api` asks for fixed prices, too. Only `by_use` is paid by use.
+const useOf = used => used && used.by_use || {};  // without it nobody can say, which is not nothing
+const wholeRows = used => [["还没选定计费方式的请求，最多", BigInt(used.undecided || 0) ? usd(used.undecided) : null],
+  ["计入总额度的全部请求", "已花 " + usd(used.spent) + "，未结最多 " + usd(used.held) + "（按量，加 market api 的固定价）"],
+  ["总额度", used.budget ? usd(used.budget) + "，还剩 " + usd(used.left) : null]];
 function showStreamList({offered, orders, total, used, allowances}) {
   const root = $("s-list");
   root.replaceChildren();
   if (!offered) { note(root, "这条测试链没有按量计费合约。固定价订单不受影响。"); return; }
   allowanceNote(root, allowances);
   const box = el("div", "panel", null, root);
-  if (used) pairs(box, [["按量订单已花费", usd(used.spent)], ["未结订单最多还会花", usd(used.held)]]);
-  else el("p", "dim", "测试链没有回应，暂时算不出花费和授权余额。", box);
+  if (used) pairs(box, [["按量订单已花费", usd(useOf(used).spent)], ["按量未结订单最多还会花", usd(useOf(used).held)], ...wholeRows(used)]);
+  else el("p", "dim", "暂时算不出花费，不是 0：测试链没有回应，或本机的请求清单不能用。", box);
   if (!orders.length) el("p", "empty", "还没有按量订单。写好问题并点“核对并开始”，回答会边写边出现在这里。", box);
   for (const v of orders) {
     const card = el("article", "panel stack", null, root), top = el("div", "row spread", null, card);

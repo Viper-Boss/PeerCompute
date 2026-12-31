@@ -17,7 +17,7 @@ import os
 import sqlite3
 import threading
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
@@ -220,22 +220,27 @@ class Requests:
             return cost, order.state in OVER
         return cap, False
 
-    def used(self) -> dict:
-        """Of the budget. Open orders count with the most they can still cost."""
+    def used(self, apart: bool = False) -> dict:
+        """Of the budget, which is for all requests. Open orders count with the most they can still cost.
+
+        apart: also how much of it is paid by use, and how much belongs to requests for which no seller was chosen yet. The rest has a
+        fixed price."""
         self.require_list()
-        spent = held = 0
+        spent, held = Counter(), Counter()
         for key, kind, order_id, cap, cost in self._sql("SELECT key, kind, order_id, cap, cost FROM requests"):
             final = cost is not None
             if not final and order_id:
                 cost, final = self._cost(kind, order_id, cap)
                 if final:
                     self._sql("UPDATE requests SET cost=? WHERE key=?", cost, key)
+            sort = "undecided" if order_id is None else "fixed" if kind == "fixed" else "by use"
             if final:
-                spent += cost
+                spent[sort] += cost
             else:
-                held += cap if cost is None else cost
-        return {"budget": self.budget and str(self.budget), "spent": str(spent), "held": str(held),
-                "left": None if self.budget is None else str(max(0, self.budget - spent - held))}
+                held[sort] += cap if cost is None else cost
+        said = {"budget": self.budget and str(self.budget), "spent": str(spent.total()), "held": str(held.total()),
+                "left": None if self.budget is None else str(max(0, self.budget - spent.total() - held.total()))}
+        return said | {"by_use": {"spent": str(spent["by use"]), "held": str(held["by use"])}, "undecided": str(held["undecided"])} if apart else said
 
     def counted(self) -> set[str] | None:
         """The orders that `used` is about. One with a fixed price is on record as well: who adds those up must not count it twice.
@@ -594,7 +599,7 @@ class Requests:
                               "payment": payment.cannot_be_asked(order_id, code=explain(error).code)})
         used = None
         with suppress(ChainError, Problem, *UNREACHABLE):  # the orders are named all the same
-            used = self.used() if self.buyers else None
+            used = self.used(apart=True) if self.buyers else None
         return {"offered": bool(self.buyers), "orders": found, "total": len(newest) - gone, "used": used,
                 "gas": self._gas() if self.buyers else None, "allowances": look.allowances(self.chain)}
 
