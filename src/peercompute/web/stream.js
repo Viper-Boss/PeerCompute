@@ -66,10 +66,18 @@ function purse(parent, v) {
     ["Gas（另付）", ether(v.gas)]]);
 }
 
+// Two of these can be under way at once, for the list and for the answer above it: the timer's, and one after a click. What was asked for later
+// counts: an answer that comes after a later one was shown is dropped, with its error and its timer. So is one from before the last check of the
+// connection, which has the page asked for anew. One that comes before a later one is shown, so that slow answers do not leave the page without any.
+const newest = () => {
+  let asked = 0, shown = 0;
+  return {ask() { const mine = ++asked, turn = linkTurn; return {late: () => mine < shown || turn !== linkTurn, show() { shown = mine; }}; }};
+};
+const listTurns = newest(), watchTurns = newest();
 async function loadStreams() {
-  const list = $("s-list");
+  const list = $("s-list"), mine = listTurns.ask();
   ghosts(list);
-  try { gasNow = (await api("streams")).gas; } catch (error) { failed(list, error, loadStreams); return; }
+  try { gasNow = (await api("streams")).gas; } catch (error) { if (!mine.late()) { mine.show(); failed(list, error, loadStreams); } return; }
   recovered(list);
   await recall();
   await Promise.all([loadSellers(), loadStreamList(), watching && watch(watching)]);  // somebody who comes back reads on, and can stop
@@ -194,10 +202,13 @@ const notKnown = said => ({...said, over: false, payment: {...said.payment, stat
 async function watch(key) {
   clearTimeout(streamTimer);
   if (watching !== key || $("streams").hidden) return;
-  const again = pause => { if (!linkClosed()) streamTimer = setTimeout(() => watch(key).catch(e => toast(e.message, true)), pause); };
+  const mine = watchTurns.ask(), late = () => mine.late() || watching !== key;  // it is over, or another one is read by now
+  const again = pause => { clearTimeout(streamTimer); if (!linkClosed()) streamTimer = setTimeout(() => watch(key).catch(e => toast(e.message, true)), pause); };
   const root = $("s-live");
   let said, lost = null;
-  try { said = root.said = await api("streams/request/" + key); } catch (error) {
+  try { said = await api("streams/request/" + key); if (late()) return; root.said = said; mine.show(); } catch (error) {
+    if (late()) return;
+    mine.show();
     if (error.code === "no_record") watching = null; else again(3000);
     if (error.code === "no_record" || !root.childElementCount || unsettled !== key) throw error;
     lost = error;  // what was heard last may be wrong by now
@@ -285,7 +296,11 @@ async function decide(v, action) {
   toast(said.already ? "之前已经完成，没有重复操作。" : {stop: "已要求停止。", fetch: "正在接着读取。"}[action] || "已完成。");
 }
 async function loadStreamList() {
-  const said = await api("streams");
+  const mine = listTurns.ask();
+  let said;
+  try { said = await api("streams"); } catch (error) { if (mine.late()) return; throw error; }
+  if (mine.late()) return;
+  mine.show();
   redraw($("s-list"), () => showStreamList(said));
   if (linkHeard && !linkClosed() && said.offered && !said.used) await readLink().catch(() => {});  // was it the connection?
   // Started before this page was opened, so nothing above tells how far it is.
