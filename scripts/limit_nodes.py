@@ -20,6 +20,7 @@ import json
 import math
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -281,40 +282,95 @@ class Own:
 
 
 # -- the network ----------------------------------------------------------------------------------------------
+_DISCONNECT = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
+
+
 class Line:
     """Stands between the buyers and one seller. It can lose a request or its answer, or do something at just that moment."""
 
-    def __init__(self, port: int):
+    def __init__(self, port: int, *, close_timeout: float = 5.0):
         self.rules, self.seen, outer = [], [], self
+        self._lock = threading.Lock()
+        self._idle = threading.Condition(self._lock)
+        self._closing = self._closed = False
+        self._active = 0
+        self._active_sockets: set[socket.socket] = set()
+        self._active_responses: set[httpx.Response] = set()
+        self._close_timeout = close_timeout
         client = httpx.Client(trust_env=False, timeout=90)
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            def handle_one_request(self):
+                try:
+                    super().handle_one_request()
+                except _DISCONNECT:
+                    self.close_connection = True
+
             def do_GET(self):
-                body = self.rfile.read(int(self.headers.get("content-length") or 0))
-                outer.seen.append(self.path)
-                rule = next((r for r in outer.rules if self.path.endswith(r["path"]) and r["skip"] <= 0), None)
-                for r in outer.rules:
-                    r["skip"] -= self.path.endswith(r["path"])
-                if rule:
-                    outer.rules.remove(rule)
                 self.close_connection = True
+                length = int(self.headers.get("content-length") or 0)
+                if length < 0:
+                    raise ValueError("negative content-length")
+                try:
+                    body = self.rfile.read(length) if length else b""
+                except _DISCONNECT:
+                    return
+                if len(body) < length:
+                    return
+                with outer._lock:
+                    if outer._closing:
+                        return
+                    outer.seen.append(self.path)
+                    rule = next((r for r in outer.rules if self.path.endswith(r["path"]) and r["skip"] <= 0), None)
+                    for r in outer.rules:
+                        r["skip"] -= self.path.endswith(r["path"])
+                    if rule:
+                        outer.rules.remove(rule)
                 if rule and rule["lose"] == "request":
                     return
-                with suppress(OSError, httpx.HTTPError), client.stream(
-                        self.command, f"http://127.0.0.1:{port}{self.path}", content=body,
-                        headers={"content-type": self.headers.get("content-type") or "application/json"}) as got:
+                stream = client.stream(
+                    self.command, f"http://127.0.0.1:{port}{self.path}", content=body,
+                    headers={"content-type": self.headers.get("content-type") or "application/json"})
+                try:
+                    got = stream.__enter__()
+                except httpx.HTTPError:
+                    return
+                except RuntimeError:
+                    if outer._closing:
+                        return
+                    raise
+                with outer._lock:
+                    outer._active_responses.add(got)
+                try:
                     if rule:
                         if rule["act"]:
-                            got.read()
+                            try:
+                                got.read()
+                            except httpx.HTTPError:
+                                return
                             rule["act"]()
                         if rule["lose"] == "answer":
                             return
-                    self.send_response(got.status_code)
-                    self.send_header("content-type", got.headers.get("content-type", "application/json"))
-                    self.end_headers()
-                    for piece in [got.content] if rule else got.iter_bytes():
-                        self.wfile.write(piece)
-                        self.wfile.flush()
+                        try:
+                            chunks = [got.content if rule["act"] else got.read()]
+                        except httpx.HTTPError:
+                            return
+                    else:
+                        chunks = None
+                    try:
+                        self.send_response(got.status_code)
+                        self.send_header("content-type", got.headers.get("content-type", "application/json"))
+                        self.end_headers()
+                        for piece in chunks if chunks is not None else got.iter_bytes():
+                            self.wfile.write(piece)
+                            self.wfile.flush()
+                    except (*_DISCONNECT, httpx.HTTPError):
+                        return
+                finally:
+                    with outer._lock:
+                        outer._active_responses.discard(got)
+                    with suppress(httpx.HTTPError):
+                        stream.__exit__(None, None, None)
 
             do_POST = do_GET
 
@@ -324,18 +380,63 @@ class Line:
         class Server(http.server.ThreadingHTTPServer):
             daemon_threads = True
 
+            def process_request_thread(self, request, client_address):
+                with outer._lock:
+                    if outer._closing:
+                        self.shutdown_request(request)
+                        return
+                    outer._active += 1
+                    outer._active_sockets.add(request)
+                try:
+                    super().process_request_thread(request, client_address)
+                finally:
+                    with outer._idle:
+                        outer._active_sockets.discard(request)
+                        outer._active -= 1
+                        if outer._active == 0:
+                            outer._idle.notify_all()
+
+            def handle_error(self, request, client_address):
+                if isinstance(sys.exc_info()[1], _DISCONNECT):
+                    return
+                super().handle_error(request, client_address)
+
         self.server = Server(("127.0.0.1", 0), Handler)
         self.port, self.client = self.server.server_port, client
         self.url = f"http://127.0.0.1:{self.port}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self._serve_thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        self._serve_thread.start()
 
     def at(self, path: str, act=None, lose: str | None = None, skip: int = 0) -> None:
         """At the next request to this path, or the one after so many: do this before its answer goes on, or lose it."""
-        self.rules.append({"path": path, "act": act, "lose": lose, "skip": skip})
+        with self._lock:
+            self.rules.append({"path": path, "act": act, "lose": lose, "skip": skip})
 
     def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._closing = True
+        deadline = time.monotonic() + self._close_timeout
         self.server.shutdown()
+        self._serve_thread.join(timeout=max(0.0, deadline - time.monotonic()))
         self.server.server_close()
+        polite_until = min(deadline, time.monotonic() + min(1.0, self._close_timeout / 2))
+        with self._idle:
+            while self._active > 0 and (left := polite_until - time.monotonic()) > 0:
+                self._idle.wait(timeout=left)
+            sockets = list(self._active_sockets) if self._active > 0 else []
+            responses = list(self._active_responses) if self._active > 0 else []
+        for sock in sockets:
+            with suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+        for resp in responses:
+            with suppress(httpx.HTTPError):
+                resp.close()
+        with self._idle:
+            while self._active > 0 and (left := deadline - time.monotonic()) > 0:
+                self._idle.wait(timeout=left)
         self.client.close()
 
 
