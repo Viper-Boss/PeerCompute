@@ -42,7 +42,7 @@ WRONG = {
     "the bill of another wallet is shown": (
         "strangers", 'if (said["address"], said["contracts"]) == (self.address, self.contracts):', 'if said["contracts"] == self.contracts:',
         "another wallet: not shown, and said so"),
-    "a paid order may be gone": ("history", "if differences(before, now.rows):", "if False:", "the check finds: orders differ"),
+    "a paid order may be gone": ("history", "if before is not None and differences(before, now.rows):", "if False:", "the check finds: orders differ"),
     "what is unknown is shown as 0": (
         "history", '"state": "unknown", "chain": None, **dict.fromkeys(AMOUNTS), "at_most"', '"state": "unknown", "chain": None, **dict.fromkeys(AMOUNTS, "0"), "at_most"',
         "offline: what may have been paid since is unknown"),
