@@ -1,6 +1,6 @@
 // Run: node tests/test_by_use_amounts.cjs src/peercompute/web answers.json
 // Node's built-ins only. What both pages of the buyer say about orders paid by use and about all requests, from the answers of the program.
-// answers.json: [{name, orders, streams, says}]; says: {tile, hint, way, spent, held, all, limit, undecided}, null where the page must name nothing.
+// answers.json: [{name, orders, streams, says}]; says: {tile, hint, way, spent, held, all_spent, all_held, limit, left, undecided}, null where the page must name nothing.
 "use strict";
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -27,7 +27,7 @@ const rows = root => {
   const [dl] = root.find(n => n.tag === "dl"), all = dl ? dl.children.map(c => c.textContent) : [];
   return Object.fromEntries(all.flatMap((text, i) => i % 2 ? [] : [[text, all[i + 1]]]));
 };
-const SPENT = "按量订单已花费", HELD = "按量未结订单最多还会花", ALL = "计入总额度的全部请求", LIMIT = "总额度", UNDECIDED = "还没选定计费方式的请求，最多";
+const SPENT = "按量订单已花费", HELD = "按量未结订单最多还会花", ALL_SPENT = "计入总额度，已花费", ALL_HELD = "计入总额度，未结最多", LIMIT = "总额度", LEFT = "总额度还剩", UNDECIDED = "计费方式未定，最多";
 (async () => {
   for (const {name, says, ...answers} of cases) {
     now = answers;
@@ -39,7 +39,7 @@ const SPENT = "按量订单已花费", HELD = "按量未结订单最多还会花
     assert.equal(tile[1], says.tile, name);
     assert.ok(tile[2].includes(says.hint), name + ": " + tile[2]);
     assert.equal(tile.length > 3, Boolean(says.way), name + ": the way to these orders");
-    const whole = {[ALL]: says.all, [LIMIT]: says.limit, [UNDECIDED]: says.undecided};
+    const whole = {[ALL_SPENT]: says.all_spent, [ALL_HELD]: says.all_held, [LIMIT]: says.limit, [LEFT]: says.left, [UNDECIDED]: says.undecided};
     const told = given => Object.fromEntries(Object.entries(given).filter(([, text]) => text != null));
     assert.deepEqual(below, says.silent ? {} : told({[SPENT]: says.spent, ...whole}), name);
     if (says.spent != null) assert.deepEqual(list, told({[SPENT]: says.spent, [HELD]: says.held, ...whole}), name);

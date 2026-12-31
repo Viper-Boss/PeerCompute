@@ -113,7 +113,7 @@ function buyerFigures(root, orders, total, streams) {
     ["按量最多还会花", open != null && !unread ? money(open) : "未知", unread ? blind : never ? "这条测试链没有按量计费合约" : open != null ? COIN + (BigInt(open) ? "，按量未结订单" : "，没有按量未结订单") : "暂时读不到，不是 0"],
     ["已付出", unread || byUse == null ? "未知" : money(sum(more, o => BigInt(o.amount) - BigInt(o.outcomes[way[o.state]].back)) + BigInt(byUse)), unread ? blind : byUse == null ? "按量花费暂时读不到，不是 0" : COIN + (known ? "，已扣除退款" : "，固定价只计最近 " + orders.length + " 单")]]);
   box.id = "o-figures";
-  if (used && !unread) pairs(root, [["按量订单已花费", usd(useOf(used).spent)], ...wholeRows(used)]).id = "o-budget";
+  if (used && !unread) amounts(root, [["按量订单已花费", usd(useOf(used).spent)]], used).id = "o-budget";
   if (open && BigInt(open)) button(box.children[2], "去看或停止", "link", () => show("streams"));
 }
 function showOrders({orders, total, allowances}, streams) {

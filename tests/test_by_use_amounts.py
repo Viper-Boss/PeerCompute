@@ -37,8 +37,8 @@ def says(spent=0, held=0, fixed_spent=0, fixed_held=0, undecided=0, budget=None)
     usd = lambda units: f"{coins(units)} {COIN}"  # noqa: E731
     all_spent, all_held = spent + fixed_spent, held + fixed_held + undecided
     return {"tile": coins(held), "way": held > 0, "hint": "，按量未结订单" if held else "，没有按量未结订单", "spent": usd(spent), "held": usd(held),
-            "all": f"已花 {usd(all_spent)}，未结最多 {usd(all_held)}（按量，加 market api 的固定价）", "undecided": usd(undecided) if undecided else None,
-            "limit": f"{usd(budget)}，还剩 {usd(budget - all_spent - all_held)}" if budget else None}
+            "all_spent": usd(all_spent), "all_held": usd(all_held), "undecided": usd(undecided) if undecided else None,
+            "limit": usd(budget) if budget else None, "left": usd(budget - all_spent - all_held) if budget else None}
 
 
 NOBODY_KNOWS = {"tile": "未知", "hint": "暂时读不到，不是 0", "spent": None, "instead": BLIND, "silent": True}
@@ -151,6 +151,6 @@ def test_what_is_paid_by_use(staged, tmp_path):  # noqa: F811
             **next(c["says"] for c in cases if c["name"] == "both open"), "tile": "未知", "hint": "单读不到，不是 0", "silent": True}},
         {**end, "name": "a program that does not tell them apart", "streams": {**end["streams"], "used": {
             k: v for k, v in end["streams"]["used"].items() if k not in ("by_use", "undecided")}}, "says": {
-            **says(spent, 0, fixed), "tile": "未知", "hint": "暂时读不到，不是 0", "spent": "未知", "held": "未知"}}]
+            **next(c["says"] for c in cases if c["name"] == "both paid"), "tile": "未知", "hint": "暂时读不到，不是 0", "spent": "未知", "held": "未知"}}]
     done = shown(tmp_path, cases)
     assert done.returncode == 0 and int(done.stdout) == len(cases) == 23, done.stderr
