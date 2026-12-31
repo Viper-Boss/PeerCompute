@@ -148,7 +148,7 @@ function moneyBody(body, said, verdict, fresh, unfolded) {
   if (said.model) el("span", "said", said.model, about);
   if (way && kind) both(about, [way[0] + "，" + kind[0], way[1] + ", " + kind[1]]);
   const sheet = el("div", "money-sheet", null, body), left = el("div", "", null, sheet), right = el("div", "money-side", null, sheet);
-  const lines = (caption, cls) => { both(el("p", "money-caption", null, left), caption); return el("dl", "money-lines " + cls, null, left); };
+  const lines = (caption, cls) => { both(el("p", "money-caption" + (sure ? "" : " money-warn"), null, left), caption); return el("dl", "money-lines " + cls, null, left); };
   const row = (list, sign, name, units, otherwise, notes = []) => {
     const dt = el("dt", "", null, list), dd = el("dd", "num", null, list);
     el("span", "money-sign", sign, dt);
