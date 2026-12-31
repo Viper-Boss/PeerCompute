@@ -24,6 +24,7 @@ from .webui import Problem
 AMOUNTS = ("authorised", "allowance_left", "locked", "back", "seller_net", "fee", "in_escrow")
 # What is compared, in the order in which it is shown.
 CHECKS = ("permitted", "paid_in", "rules", "paid_out", "whole", "contract", "bill")
+ENDLESS = 2**256 - 1
 TRIES = 3  # blocks may be replaced while they are read; a contradiction that stays is one
 NAMES = ("Funded", "Delivered", "Used", "Disputed", "Closed", "FeePaid", "Owed")
 PARTS = {"Approval": (("allowed", "value"),), "Funded": (("locked", "amount"),), "Used": (("charge", "charge"),),
@@ -39,13 +40,17 @@ class Facts:
     events: list[Event]  # of the contract, with this order number, in their order
     moves: list[Event]  # of the coin, into and out of this contract, in the transactions of this order
     approval: Event | None  # the last one before the payment
-    collected: list[Event]  # what was collected later by those for whom something of this order was kept
+    spent: int  # what the buyer paid to this contract from then until the end of the block of the payment
+    rest: int | None  # what was still allowed then. None: it was changed again in that same block
+    kept_all: list[Event]  # of every order: what was ever kept for those for whom something of this one was kept
+    collected: list[Event]  # and what they have collected
     escrow: str
     maintenance: str
     bps: int
     by_use: bool
     stored: object  # the order as the contract stores it
     owed: dict[str, int]  # what the contract keeps now for those same accounts, of all their orders
+    held: int  # all coins that the contract has now
 
 
 @dataclass
@@ -88,7 +93,10 @@ def judge(facts: Facts) -> Found:
 
     amounts["locked"] = locked
     amounts["authorised"] = facts.approval and facts.approval.args["value"]
-    checks["permitted"] = None if facts.approval is None else facts.approval.args["value"] >= locked
+    if facts.approval is not None:
+        value = facts.approval.args["value"]
+        # An endless allowance does not get smaller. Every other one is used up by exactly what was paid since.
+        checks["permitted"] = value >= locked and (facts.rest is None or facts.rest == (value if value == ENDLESS else value - facts.spent))
     checks["paid_in"] = locked > 0 and took(first.tx, buyer, facts.escrow, locked)
     state = STATES[said["Closed"][0].args["state"]] if said["Closed"] else "Delivered" if said["Delivered"] else "Funded"
     stored = facts.stored
@@ -96,7 +104,9 @@ def judge(facts: Facts) -> Found:
     if not said["Closed"]:
         checks["rules"] = not said["FeePaid"] and not said["Owed"]  # nothing leaves before the end
         amounts["in_escrow"], found.waiting = locked, None
-        checks["paid_out"] = checks["whole"] = checks["rules"] and checks["contract"]
+        checks["contract"] = checks["contract"] and facts.held >= locked
+        checks["paid_out"] = checks["rules"] and not moves  # nothing else moved with the payment
+        checks["whole"] = checks["paid_in"] and checks["contract"]
         return found
 
     end = said["Closed"][0]
@@ -120,20 +130,20 @@ def judge(facts: Facts) -> Found:
             fine = False
             continue
         kept.remove(owed)
-        # What is collected is always everything that the contract keeps for this account, so also this.
-        later = next((w for w in facts.collected if w.args["account"] == who and (w.block, w.index) > (owed.block, owed.index)), None)
+        later = _after(owed, facts.collected)
         if later is None:
             waiting[name] += value
-        elif later.args["amount"] >= value and (any(m.tx == later.tx and m in found.used for m in facts.moves)
+        elif later.args["amount"] >= value and (any((m.tx, m.args["to"]) == (later.tx, who) for m in found.used)
                                                 or took(later.tx, facts.escrow, who, later.args["amount"])):
             moved[name] += value
         else:
             fine = False
-    checks["paid_out"] = fine and not kept
-    still = Counter()
-    for name, who in (("back", buyer), ("seller_net", seller), ("fee", facts.maintenance)):
-        still[who] += waiting[name]
-    checks["contract"] = checks["contract"] and all(facts.owed.get(who, 0) >= value for who, value in still.items())
+    checks["paid_out"] = fine and not kept and not moves  # a movement that nothing explains is as wrong as one that is missing
+    books = Counter()  # by the events of all orders, so that one that is missing cannot hide behind another order
+    for sign, events in ((1, facts.kept_all), (-1, facts.collected)):
+        for e in events:
+            books[e.args["account"]] += sign * e.args["amount"]
+    checks["contract"] = checks["contract"] and facts.held >= sum(waiting.values()) and dict(books) == facts.owed
     for name in ("back", "seller_net", "fee"):
         amounts[name] = moved[name]
     amounts["in_escrow"] = sum(waiting.values())
@@ -163,6 +173,11 @@ def _place(e: Event) -> tuple[int, int]:
     return e.block, e.index
 
 
+def _after(owed: Event, collected: list[Event]) -> Event | None:
+    """What this account collected first after that. It is always everything that the contract keeps for it, so also this."""
+    return next((w for w in collected if w.args["account"] == owed.args["account"] and _place(w) > _place(owed)), None)
+
+
 def read(contract: Chain, kind: str, order_id: str, head: int) -> Facts:
     """Of one order in one contract, up to the block `head`."""
     there, coin, escrow = contract.escrow, contract.token.events, contract.deployment.escrow
@@ -170,29 +185,28 @@ def read(contract: Chain, kind: str, order_id: str, head: int) -> Facts:
     events = sorted((_event(log) for name in NAMES if name in known
                      for log in there.events[name].get_logs(argument_filters={"orderId": order_id}, from_block=0, to_block=head)), key=_place)
     paid = next((e for e in events if e.kind == "Funded"), None)
-    allowed = [_event(log) for log in coin.Approval.get_logs(argument_filters={"owner": paid.args["buyer"], "spender": escrow},
-                                                             from_block=0, to_block=paid.block)] if paid else []
-    before = [e for e in allowed if _place(e) < _place(paid)]
-    kept = [e for e in events if e.kind == "Owed"]
-    who = {e.args["account"] for e in kept}
-    collected = sorted((_event(log) for account in who for log in there.events.Withdrawn.get_logs(
-        argument_filters={"account": account}, from_block=min(map(_place, kept))[0], to_block=head)), key=_place)
-    # Of each account the first one after its payment failed: that one had this order in it.
-    first = {}
-    for e in collected:
-        if any(k.args["account"] == e.args["account"] and _place(k) < _place(e) for k in kept):
-            first.setdefault(e.args["account"], e)
-    collected = list(first.values())
-    of = [e for e in events if e.kind in ("Funded", "Closed")] + collected
+    allowed = sorted((_event(log) for log in coin.Approval.get_logs(argument_filters={"owner": paid.args["buyer"], "spender": escrow},
+                                                                    from_block=0, to_block=paid.block)), key=_place) if paid else []
+    before, rest, spent = [e for e in allowed if _place(e) < _place(paid)], None, 0
+    if before:
+        spent = sum(log["args"]["amount"] for log in there.events.Funded.get_logs(
+            argument_filters={"buyer": paid.args["buyer"]}, from_block=before[-1].block, to_block=paid.block) if _place(_event(log)) > _place(before[-1]))
+        rest = contract.allowance(paid.block) if len(before) == len(allowed) else None
+    who = {e.args["account"] for e in events if e.kind == "Owed"}
+    kept, collected = (sorted((_event(log) for account in who for log in there.events[name].get_logs(
+        argument_filters={"account": account}, from_block=0, to_block=head)), key=_place) for name in ("Owed", "Withdrawn"))
+    of = [e for e in events if e.kind in ("Funded", "Closed")] + [e for e in (_after(k, collected) for k in events if k.kind == "Owed") if e]
     txs, moves = {e.tx for e in of}, {}
     for number in {e.block for e in of}:
         for way in ("from", "to"):
             for log in coin.Transfer.get_logs(argument_filters={way: escrow}, from_block=number, to_block=number):
                 if (move := _event(log)).tx in txs:
                     moves[move.key] = move
-    return Facts(events, sorted(moves.values(), key=_place), max(before, key=_place, default=None), collected, escrow,
-                 contract.deployment.maintenance, contract.fee_bps, kind != "fixed", contract.order(order_id, head),
-                 {account: contract.owed(account, head) for account in who})
+    return Facts(
+        events, sorted(moves.values(), key=_place), before[-1] if before else None, spent, rest, kept, collected, escrow,
+        contract.deployment.maintenance, contract.fee_bps, kind != "fixed", contract.order(order_id, head),
+        {account: contract.owed(account, head) for account in who},
+        contract.token.functions.balanceOf(escrow).call(block_identifier=head))
 
 
 def _text(value: int | None) -> str | None:
@@ -233,7 +247,8 @@ class Statements:
 
     def _unread(self, order_id: str, why: str, about) -> dict:
         """The chain says nothing. How much it can be at most is in the record, if there is one."""
-        notes = {kind: note for kind in WHERE if (note := self.history._look_up(kind, order_id)) not in (None, DAMAGED)}
+        notes = {kind: note for kind in WHERE if (note := self.history._look_up(kind, order_id)) not in (None, DAMAGED)
+                 and note.buyer == self.history.buyer}
         note = next(iter(notes.values()), None)
         known = about()
         most = note.amount if note else int(known[1]["amount"]) if known else None
@@ -246,6 +261,12 @@ class Statements:
         whole = self.history.collect()
         row = next((r for r in whole.rows if r["order"] == order_id), None)
         when = {"block": whole.block, "as_of": whole.as_of}
+        if row is None or row["at_is"] != "paid":
+            # No event of a payment is not enough to say that nothing was paid: somebody would order again. A node may have left it out.
+            there = next((o for _, c in self.history._found if (o := c.order(order_id, whole.block)).state != "None" and o.buyer == self.history.buyer), None)
+            if there is not None:
+                return blank(order_id, "differs", "contradiction", **when, **(_of_row(row) if row else {})) | {
+                    "at_most": str(there.amount), "state": "unknown", "checks": [{"name": "contract", "ok": False}]}
         if row is None:
             if known is None:
                 return None
@@ -298,7 +319,8 @@ class Statements:
         """For people who want to look it up on the chain themselves. Only what belongs to this order."""
         paid = next((e for e in facts.events if e.kind == "Funded"), None)
         roles = {facts.escrow: "escrow", facts.maintenance: "maintenance"} | ({paid.args["seller"]: "seller", paid.args["buyer"]: "buyer"} if paid else {})
-        chosen = [*facts.events, *facts.collected, *found.used, *([facts.approval] if facts.approval else [])]
+        later = [e for e in (_after(k, facts.collected) for k in facts.events if k.kind == "Owed") if e]
+        chosen = [*facts.events, *later, *found.used, *([facts.approval] if facts.approval else [])]
         return [{"event": e.kind, "block": e.block, "at": self._time(e), "tx": e.tx,
                  "parts": [[name, str(e.args[key])] for name, key in PARTS.get(e.kind, ())],
                  "from": roles.get(e.args.get("from")), "to": roles.get(e.args.get("to") or e.args.get("account"))}
