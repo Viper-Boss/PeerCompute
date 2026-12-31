@@ -271,11 +271,19 @@ class ProviderService:
     def _needs_handoff_release(self) -> bool:
         return bool(self._slots.reserved or self._slots.pending_cancels)
 
+    def _reconcile_pending_releases_locked(self) -> bool:
+        """Called under `self._reserving`. Re-check unverified startup recovery and retry pending cancels once."""
+        if self._slots.needs_recovery():
+            self._recover_pending_releases(int(time.time()))
+        return self._slots.flush_cancels()
+
+    def _reconcile_pending_releases(self) -> bool:
+        with self._reserving:
+            return self._reconcile_pending_releases_locked()
+
     def _release_unpaid_reservations(self) -> None:
         with self._reserving:
-            if self._slots.needs_recovery():
-                self._recover_pending_releases(int(time.time()))
-            self._slots.flush_cancels()
+            self._reconcile_pending_releases_locked()
             for order_id in self.store.end_all_reservations(int(time.time())):
                 self._slots.cancel(order_id)
                 self._leave_seat(order_id)
@@ -351,23 +359,24 @@ class ProviderService:
             if self.guard is not None and not guard:  # the owner allows it again; the guard decides when
                 self.store.put("paused_by_guard", 1)
                 return
-            if self._releasing > 0:
+            if self._releasing > 0 or not self._reconcile_pending_releases():
                 raise Refused(503, "still_paused", "closing previous reservations; retry")
             try:
                 for order_id in self.store.quoted_ids():  # the slow part, still paused
                     if self.chain.order(order_id).state == "Funded":
                         self._give_back(order_id, "quoted")
+                if not self._reconcile_pending_releases():
+                    raise Refused(503, "still_paused", "closing previous reservations; retry")
                 self._mode = "switching"
                 block = self.chain.height()
                 refunds = self.store.end_pause(block, self.chain.paid_until(block))
+            except Refused:
+                self._mode = "paused"
+                raise
             except Exception as error:
                 self._mode = "paused"
                 log.warning("still paused: cannot check paid orders: %s", type(error).__name__)
                 raise Refused(503, "still_paused", "cannot check paid orders on the test chain; retry") from None
-            if self._slots.needs_recovery():
-                with self._reserving:
-                    self._recover_pending_releases(int(time.time()))
-            self._slots.flush_cancels()
             self._slots.back()
             self._mode = "open"
             log.info("taking orders again, for payments after block %s", block)
@@ -945,7 +954,7 @@ class ProviderService:
         """
         if self.guard is not None:
             self.guard.ready()
-        self._slots.flush_cancels()
+        self._reconcile_pending_releases()
         now = self.chain.block_time()
         self.recovery.tick()
         self._notice_payments()

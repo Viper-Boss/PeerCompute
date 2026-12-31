@@ -168,14 +168,17 @@ class IdleGuard:
     def tick(self) -> None:
         """Once a second, from one thread. The chain may be slow, so it is never waited for under the lock: others
         must be able to close the provider meanwhile."""
-        if self.ready(retry_release=True) and not self.service.open_by_guard and self._steady():
-            if not self.service.pool_free():
-                self.reasons = ["the shared hardware is in use"]
-            elif not self.service.open_for_guard():
-                self.reasons = ["paused by the owner, or the chain cannot be reached"]
-            elif self.ready():  # the owner may have come back while the chain was asked
-                self._closed_since = None
-                log.info("open: this computer is idle")
+        if self.ready(retry_release=True) and not self.service.open_by_guard:
+            if getattr(self.service, "releasing_reservations", False):
+                self.service.close_for_owner(retry=True)
+            if self._steady():
+                if getattr(self.service, "releasing_reservations", False) or not self.service.pool_free():
+                    self.reasons = ["the shared hardware is in use"]
+                elif not self.service.open_for_guard():
+                    self.reasons = ["paused by the owner, or the chain cannot be reached"]
+                elif self.ready():  # the owner may have come back while the chain was asked
+                    self._closed_since = None
+                    log.info("open: this computer is idle")
         if self._closed_since is None and not self.service.open_by_guard:  # paused by hand
             self._closed_since = self._clock()
         self._list()

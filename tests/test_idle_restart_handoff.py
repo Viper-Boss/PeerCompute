@@ -17,7 +17,7 @@ from peercompute.config import ProviderConfig
 from peercompute.local import load_or_create_key
 from peercompute.nodes import Pool
 from peercompute.protocol import digest, fee_on
-from peercompute.provider import ProviderService, public_app
+from peercompute.provider import ProviderService, Refused, public_app
 from peercompute.store import FORMAT, Store
 
 
@@ -30,14 +30,16 @@ def _refused(action, code: str) -> None:
 def _build_env(rpc, tmp_path, monkeypatch):
     real_time = time.time
     offset = [0.0]
+    base = [real_time()]
 
     def now() -> float:
-        return real_time() + offset[0]
+        return base[0] + offset[0]
 
     monkeypatch.setattr(time, "time", now)
     monkeypatch.setattr(load_report, "time", now)
 
     deployment, router = devchain.deploy(rpc), Router()
+    base[0] = real_time()
     pool_dir = (tmp_path / "card").resolve()
     buyer_key = load_or_create_key(tmp_path / "buyer")
     rival_key = load_or_create_key(tmp_path / "rival")
@@ -452,16 +454,29 @@ def _insert_ended_unpaid(
     prefix: str = "ee",
 ) -> None:
     minimal_offer = f'{{"escrow": "{escrow}"}}'
-    for i in range(count):
-        oid = "0x" + f"{prefix}{'0' * 58}{i:04x}"
-        store._run(
-            "INSERT INTO orders (id, offer, forget_after, state, pay_by) VALUES (?,?,?,?,?)",
-            oid, minimal_offer, made_at + 120, "quoted", made_at + 60,
-        )
-        store._run(
-            "INSERT INTO reservations VALUES (?,?,?,?,?)",
-            oid, buyer_addr, made_at, until, "{}",
-        )
+    orders = [
+        ("0x" + f"{prefix}{'0' * 58}{i:04x}", minimal_offer, made_at + 120, "quoted", made_at + 60)
+        for i in range(count)
+    ]
+    reservations = [
+        ("0x" + f"{prefix}{'0' * 58}{i:04x}", buyer_addr, made_at, until, "{}")
+        for i in range(count)
+    ]
+    with store._lock:
+        store._db.execute("BEGIN IMMEDIATE")
+        try:
+            store._db.executemany(
+                "INSERT INTO orders (id, offer, forget_after, state, pay_by) VALUES (?,?,?,?,?)",
+                orders,
+            )
+            store._db.executemany(
+                "INSERT INTO reservations VALUES (?,?,?,?,?)",
+                reservations,
+            )
+            store._db.execute("COMMIT")
+        except BaseException:
+            store._db.execute("ROLLBACK")
+            raise
 
 
 def _reservation_made_at(store: Store, order_id: str) -> int:
@@ -765,6 +780,366 @@ def test_paused_restart_incomplete_pool_stays_conservative_and_recovers(rpc, tmp
         assert env["pool"].state()[:2] == (0, 0)
         assert env["now"]() < kept.expiresAt
         _settle_on_bob(env, env["buyer"], env["buyer_key"])
+    finally:
+        if alice_store is not None:
+            alice_store.close()
+        if restarted_store is not None:
+            restarted_store.close()
+        env["bob_store"].close()
+
+
+def _settle_on_alice(env, purchaser: BuyerService, purchaser_key) -> None:
+    chain, parties = env["buyer_chain"], env["parties"]
+    before = tuple(chain.balance(addr) for addr in parties)
+    tx_before = chain.w3.eth.get_transaction_count(purchaser_key.address)
+    offer = purchaser.request_offer(env["alice_url"], PRICE)
+    purchase = purchaser.fund(env["alice_url"], offer, "hello", 16, reserve=True)
+    assert purchaser.collect(purchase, wait=15).ok
+    purchaser.close("confirm", purchase.order_id)
+    assert chain.order(purchase.order_id).state == "Settled"
+    after = tuple(chain.balance(addr) for addr in parties)
+    deltas = tuple(now - old for old, now in zip(before, after, strict=True))
+    fee = fee_on(PRICE, chain.fee_bps)
+    assert fee == PRICE // 100 == 2500
+    assert deltas[2] == PRICE - fee and deltas[4] == fee and deltas[5] == 0
+    assert deltas[1] == 0 and sum(deltas) == 0
+    assert chain.w3.eth.get_transaction_count(purchaser_key.address) - tx_before == 3
+    assert len(chain.escrow.events.Funded.get_logs(argument_filters={"orderId": purchase.order_id}, from_block=0)) == 1
+
+
+def _make_no_guard_alice(env, alice_cfg: ProviderConfig, alice_dir, router: Router):
+    store = Store(alice_dir / "orders.sqlite")
+    svc = ProviderService(alice_cfg, env["alice_chain"], SimulatedBackend(), store)
+    client = TestClient(public_app(svc), base_url="http://127.0.0.1")
+    router.apps[9051] = client
+    router.apps[9052] = TestClient(public_app(env["bob_svc"]), base_url="http://127.0.0.1")
+    return store, svc, client
+
+
+def test_manual_resume_refuses_still_paused_while_unverified_then_recovers_via_sweep_and_resume(
+    rpc, tmp_path, monkeypatch
+):
+    env = _build_env(rpc, tmp_path, monkeypatch)
+    tmp_store, tmp_svc, _ = env["start_alice"]()
+    alice_cfg = tmp_svc.config.model_copy(update={"idle": None})
+    alice_dir = tmp_store.home
+    tmp_store.close()
+
+    router = Router()
+    alice_buyer = BuyerService(env["buyer_chain"], tmp_path / "abuyer", client=router)
+    alice_rival = BuyerService(env["rival"].chain, tmp_path / "arival", client=router)
+    alice_store, alice_svc, _ = _make_no_guard_alice(env, alice_cfg, alice_dir, router)
+    restarted_store = None
+    try:
+        alice_svc.resume()
+        offer = alice_rival.request_offer(env["alice_url"], PRICE)
+        kept = alice_rival.reserve(env["alice_url"], offer)
+        alice_oid = digest(offer.quote, env["alice_chain"].deployment.escrow)
+        r0_made_at = _reservation_made_at(alice_store, alice_oid)
+        assert env["pool"].state()[:2] == (0, 1)
+
+        real_write = _fail_pool_method(monkeypatch, "_write", env["pool_dir"])
+        env["offset"][0] += 1
+        alice_svc.close_for_owner()
+        _insert_ended_unpaid(
+            alice_store, env["alice_chain"].deployment.escrow, "0x" + "77" * 20, 256,
+            made_at=r0_made_at + 1, until=int(env["now"]()), prefix="ee",
+        )
+        alice_store.close()
+        alice_store = None
+
+        # Restart twice while pool is unreadable: manual resume must refuse still_paused and stay paused on disk.
+        real_read = _fail_pool_method(monkeypatch, "_read", env["pool_dir"])
+        for attempt in range(2):
+            env["offset"][0] += 1
+            assert env["now"]() < kept.expiresAt
+            restarted_store, restarted_svc, restarted_client = _make_no_guard_alice(env, alice_cfg, alice_dir, router)
+            with pytest.raises(Refused) as err:
+                restarted_svc.resume()
+            assert err.value.code == "still_paused"
+            assert restarted_store.setting("paused") == 1
+            assert restarted_svc.paused is True
+            st = restarted_svc.status()
+            assert st["paused"] is True and st["quotes"]["open"] is False
+            assert st["capacity"]["inference"]["reserved"] == 1
+            assert st["capacity"]["inference"]["pending_releases"] == 1
+            assert st["capacity"]["inference"]["free"] == 0
+            info = restarted_client.get("/v0/info").json()
+            assert info["accepting"] is False and info["can_start"] is False
+            _assert_public_info_clean(restarted_svc)
+            _refused(lambda: alice_buyer.request_offer(env["alice_url"], PRICE), "paused")
+            _assert_bob_busy_no_charge(env)
+            if attempt == 0:
+                restarted_store.close()
+                restarted_store = None
+
+        # Restore pool read/write BEFORE R0.expiresAt: sweep clears stale R0/unverified without unpausing.
+        monkeypatch.setattr(Pool, "_read", real_read)
+        monkeypatch.setattr(Pool, "_write", real_write)
+        env["offset"][0] += 1
+        assert env["now"]() < kept.expiresAt
+        restarted_svc.sweep()
+        assert restarted_svc.paused is True and restarted_store.setting("paused") == 1
+        st_swept = restarted_svc.status()
+        assert st_swept["capacity"]["inference"]["pending_releases"] == 0
+        assert st_swept["capacity"]["inference"]["reserved"] == 0
+        assert env["pool"].state()[:2] == (0, 0)
+
+        # Manual resume now succeeds cleanly BEFORE R0.expiresAt (no 300s wait) and settles once with 1% fee.
+        restarted_svc.resume()
+        assert restarted_svc.paused is False and restarted_store.setting("paused") == 0
+        assert env["now"]() < kept.expiresAt
+        _settle_on_alice({**env, "buyer": alice_buyer}, alice_buyer, env["buyer_key"])
+
+        # Cycle 2: direct manual resume() (without sweep() first) also clears stale R1 before TTL and settles once.
+        offer2 = alice_rival.request_offer(env["alice_url"], PRICE)
+        kept2 = alice_rival.reserve(env["alice_url"], offer2)
+        oid2 = digest(offer2.quote, env["alice_chain"].deployment.escrow)
+        r1_made_at = _reservation_made_at(restarted_store, oid2)
+        real_write = _fail_pool_method(monkeypatch, "_write", env["pool_dir"])
+        env["offset"][0] += 1
+        restarted_svc.close_for_owner()
+        _insert_ended_unpaid(
+            restarted_store, env["alice_chain"].deployment.escrow, "0x" + "88" * 20, 256,
+            made_at=r1_made_at + 1, until=int(env["now"]()), prefix="dd",
+        )
+        restarted_store.close()
+        restarted_store = None
+
+        real_read = _fail_pool_method(monkeypatch, "_read", env["pool_dir"])
+        env["offset"][0] += 1
+        assert env["now"]() < kept2.expiresAt
+        restarted_store, restarted_svc, _ = _make_no_guard_alice(env, alice_cfg, alice_dir, router)
+        with pytest.raises(Refused) as err:
+            restarted_svc.resume()
+        assert err.value.code == "still_paused"
+        assert restarted_store.setting("paused") == 1
+
+        monkeypatch.setattr(Pool, "_read", real_read)
+        monkeypatch.setattr(Pool, "_write", real_write)
+        env["offset"][0] += 1
+        assert env["now"]() < kept2.expiresAt
+        restarted_svc.resume()
+        assert restarted_svc.paused is False and restarted_store.setting("paused") == 0
+        assert restarted_svc.status()["capacity"]["inference"]["pending_releases"] == 0
+        assert env["pool"].state()[:2] == (0, 0)
+        _settle_on_alice({**env, "buyer": alice_buyer}, alice_buyer, env["buyer_key"])
+    finally:
+        if alice_store is not None:
+            alice_store.close()
+        if restarted_store is not None:
+            restarted_store.close()
+        env["bob_store"].close()
+
+
+def test_idle_guard_auto_recovery_clears_own_stale_hold_before_ttl_and_respects_owner_manual_pause(
+    rpc, tmp_path, monkeypatch
+):
+    env = _build_env(rpc, tmp_path, monkeypatch)
+    alice_store, alice_svc, alice_guard = env["start_alice"]()
+    restarted_store = None
+    try:
+        # Part A: paused_by_guard=1 stays paused while unreadable, then auto-recovers BEFORE R0.expiresAt.
+        env["open_alice"](alice_guard, alice_svc)
+        offer = env["rival"].request_offer(env["alice_url"], PRICE)
+        kept = env["rival"].reserve(env["alice_url"], offer)
+        alice_oid = digest(offer.quote, env["alice_chain"].deployment.escrow)
+        r0_made_at = _reservation_made_at(alice_store, alice_oid)
+        real_write = _fail_pool_method(monkeypatch, "_write", env["pool_dir"])
+        env["offset"][0] += 1
+        env["signal"](owner_active=True)
+        alice_guard.tick()
+        _insert_ended_unpaid(
+            alice_store, env["alice_chain"].deployment.escrow, "0x" + "77" * 20, 256,
+            made_at=r0_made_at + 1, until=int(env["now"]()), prefix="cc",
+        )
+        alice_store.close()
+        alice_store = None
+
+        real_read = _fail_pool_method(monkeypatch, "_read", env["pool_dir"])
+        env["offset"][0] += 1
+        assert env["now"]() < kept.expiresAt
+        restarted_store, restarted_svc, restarted_guard = env["start_alice"]()
+        env["signal"](owner_active=False)
+        restarted_guard.tick()
+        env["offset"][0] += 2
+        env["signal"](owner_active=False)
+        restarted_guard.tick()
+        st1 = restarted_svc.status()
+        assert st1["paused"] is True and restarted_store.setting("paused") == 1
+        assert st1["idle"]["open"] is False and st1["idle"]["releasing"] is True
+        assert st1["idle"]["handoff_complete"] is False
+        assert restarted_guard.reasons == ["the shared hardware is in use"]
+        with pytest.raises(Refused) as err:
+            restarted_svc.resume(guard=True)
+        assert err.value.code == "still_paused"
+        assert restarted_store.setting("paused") == 1
+        _refused(lambda: env["buyer"].request_offer(env["alice_url"], PRICE), "paused")
+
+        monkeypatch.setattr(Pool, "_read", real_read)
+        monkeypatch.setattr(Pool, "_write", real_write)
+        env["offset"][0] += 2
+        assert env["now"]() < kept.expiresAt
+        env["signal"](owner_active=False)
+        restarted_guard.tick()
+        st2 = restarted_svc.status()
+        assert st2["paused"] is False and st2["idle"]["open"] is True
+        assert st2["idle"]["releasing"] is False
+        assert st2["capacity"]["inference"]["pending_releases"] == 0
+        assert st2["capacity"]["inference"]["reserved"] == 0
+        assert st2["capacity"]["inference"]["free"] == 1
+        assert env["pool"].state()[:2] == (0, 0)
+        assert env["now"]() < kept.expiresAt
+        _settle_on_alice(env, env["buyer"], env["buyer_key"])
+
+        # Part B: owner manual pause (paused_by_guard=0) cleans stale R1 but NEVER auto-resumes.
+        offer2 = env["rival"].request_offer(env["alice_url"], PRICE)
+        kept2 = env["rival"].reserve(env["alice_url"], offer2)
+        oid2 = digest(offer2.quote, env["alice_chain"].deployment.escrow)
+        r1_made_at = _reservation_made_at(restarted_store, oid2)
+        real_write = _fail_pool_method(monkeypatch, "_write", env["pool_dir"])
+        env["offset"][0] += 1
+        restarted_svc.pause()
+        restarted_svc.close_for_owner(retry=True)
+        assert restarted_store.setting("paused") == 1
+        assert restarted_store.setting("paused_by_guard") == 0
+        _insert_ended_unpaid(
+            restarted_store, env["alice_chain"].deployment.escrow, "0x" + "88" * 20, 256,
+            made_at=r1_made_at + 1, until=int(env["now"]()), prefix="bb",
+        )
+        restarted_store.close()
+        restarted_store = None
+
+        real_read = _fail_pool_method(monkeypatch, "_read", env["pool_dir"])
+        env["offset"][0] += 1
+        assert env["now"]() < kept2.expiresAt
+        restarted_store, restarted_svc, restarted_guard = env["start_alice"]()
+        assert restarted_store.setting("paused_by_guard") == 0
+
+        monkeypatch.setattr(Pool, "_read", real_read)
+        monkeypatch.setattr(Pool, "_write", real_write)
+        env["signal"](owner_active=False)
+        restarted_guard.tick()
+        env["offset"][0] += 2
+        env["signal"](owner_active=False)
+        restarted_guard.tick()
+        st3 = restarted_svc.status()
+        assert st3["paused"] is True and restarted_store.setting("paused") == 1
+        assert restarted_store.setting("paused_by_guard") == 0
+        assert st3["idle"]["open"] is False and st3["idle"]["releasing"] is False
+        assert st3["idle"]["handoff_complete"] is True
+        assert st3["capacity"]["inference"]["pending_releases"] == 0
+        assert env["pool"].state()[:2] == (0, 0)
+        _refused(lambda: env["buyer"].request_offer(env["alice_url"], PRICE), "paused")
+        _settle_on_bob(env, env["buyer"], env["buyer_key"])
+
+        # Only after explicit owner resume() does the guard reopen Alice.
+        restarted_svc.resume()
+        assert restarted_store.setting("paused_by_guard") == 1
+        env["offset"][0] += 2
+        env["signal"](owner_active=False)
+        restarted_guard.tick()
+        assert restarted_svc.open_by_guard is True
+    finally:
+        if alice_store is not None:
+            alice_store.close()
+        if restarted_store is not None:
+            restarted_store.close()
+        env["bob_store"].close()
+
+
+def test_resume_recovery_preserves_other_node_prolonged_paid_and_refund_boundary(rpc, tmp_path, monkeypatch):
+    env = _build_env(rpc, tmp_path, monkeypatch)
+    alice_store, alice_svc, alice_guard = env["start_alice"]()
+    restarted_store = None
+    try:
+        # 1. Bob's active reservation is untouched when Alice reconciles after unreadable pool.
+        alice_svc.close_for_owner()
+        now_int = int(env["now"]())
+        _insert_ended_unpaid(
+            alice_store, env["alice_chain"].deployment.escrow, "0x" + "77" * 20, 256,
+            made_at=now_int - 1, until=now_int - 1, prefix="aa",
+        )
+        alice_store.close()
+        alice_store = None
+
+        bob_offer = env["rival"].request_offer(env["bob_url"], PRICE)
+        env["rival"].reserve(env["bob_url"], bob_offer)
+        assert env["pool"].state()[:2] == (0, 1)
+
+        real_read = _fail_pool_method(monkeypatch, "_read", env["pool_dir"])
+        env["offset"][0] += 1
+        restarted_store, restarted_svc, restarted_guard = env["start_alice"]()
+        with pytest.raises(Refused) as err:
+            restarted_svc.resume(guard=True)
+        assert err.value.code == "still_paused"
+        assert restarted_store.setting("paused") == 1
+
+        monkeypatch.setattr(Pool, "_read", real_read)
+        env["signal"](owner_active=False)
+        restarted_guard.tick()
+        env["offset"][0] += 2
+        env["signal"](owner_active=False)
+        restarted_guard.tick()
+        assert restarted_svc.status()["capacity"]["inference"]["pending_releases"] == 0
+        assert restarted_svc.paused is True
+        assert restarted_guard.reasons == ["the shared hardware is in use"]
+        assert env["pool"].state()[:2] == (0, 1)
+        _settle_on_bob(env, env["rival"], env["rival_key"], reservation_offer=bob_offer)
+        assert env["pool"].state()[:2] == (0, 0)
+
+        # Immediately after Bob settles (no 300s wait), Alice opens and settles cleanly.
+        env["signal"](owner_active=False)
+        restarted_guard.tick()
+        assert restarted_svc.open_by_guard is True
+        _settle_on_alice(env, env["buyer"], env["buyer_key"])
+
+        # 2. Prolonged reservation for Alice's old order_id and a running task are untouched by reconcile.
+        offer = env["rival"].request_offer(env["alice_url"], PRICE)
+        kept = env["rival"].reserve(env["alice_url"], offer)
+        alice_oid = digest(offer.quote, env["alice_chain"].deployment.escrow)
+        env["offset"][0] += 1
+        env["signal"](owner_active=True)
+        restarted_guard.tick()
+        assert env["pool"].state()[:2] == (0, 0)
+        newer_until = kept.expiresAt + 60
+        with env["pool"]._look() as (_, holds, runs):
+            env["pool"]._write({**holds, alice_oid: newer_until}, runs)
+        restarted_svc.sweep()
+        assert env["pool"].state()[:2] == (0, 1)
+        assert env["pool"].cancel(alice_oid, expected_until=newer_until) is True
+        assert env["pool"].state()[:2] == (0, 0)
+
+        ticket = env["bob_svc"]._slots.acquire()
+        assert ticket is not None
+        try:
+            restarted_svc.sweep()
+            assert env["pool"].state()[:2] == (1, 0)
+        finally:
+            env["bob_svc"]._slots.release(ticket)
+        assert env["pool"].state()[:2] == (0, 0)
+
+        # 3. Refund boundary preserved: quote paid on-chain during pause is refunded by resume().
+        env["open_alice"](restarted_guard, restarted_svc)
+        paid_offer = env["rival"].request_offer(env["alice_url"], PRICE)
+        paid_oid = digest(paid_offer.quote, env["alice_chain"].deployment.escrow)
+        env["offset"][0] += 1
+        env["signal"](owner_active=True)
+        restarted_guard.tick()
+        assert restarted_svc.paused is True
+
+        rival_bal_before = env["rival"].chain.balance(env["rival_key"].address)
+        alice_bal_before = env["buyer_chain"].balance(env["alice_chain"].account.address)
+        env["rival"].chain.approve(paid_offer.quote.amount)
+        env["rival"].chain.fund_offer(paid_offer)
+        assert env["buyer_chain"].order(paid_oid).state == "Funded"
+
+        env["offset"][0] += 2
+        env["open_alice"](restarted_guard, restarted_svc)
+        assert env["buyer_chain"].order(paid_oid).state == "Refunded"
+        assert env["rival"].chain.balance(env["rival_key"].address) == rival_bal_before
+        assert env["buyer_chain"].balance(env["alice_chain"].account.address) == alice_bal_before
+        _settle_on_alice(env, env["buyer"], env["buyer_key"])
     finally:
         if alice_store is not None:
             alice_store.close()
