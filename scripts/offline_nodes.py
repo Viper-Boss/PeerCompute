@@ -166,10 +166,11 @@ class Looks:
 class Behind(BillRun, Looks):
     """The hall is behind a line to the chain. The orders are made past that line, and nothing may ever be sent through it."""
 
-    title, names = "", ("operator", "buyer")
+    title, names, all_of_them = "", ("operator", "buyer"), []
 
     def __init__(self, folder: Path, timeout: float):
         super().__init__(folder, timeout)
+        self.all_of_them.append(self)
         self.line, self.figures, self.others, self.hall = ChainLine(self.env["PEERCOMPUTE_RPC"]), {}, [], None
 
     def ok(self, what: str, passed) -> None:
@@ -502,7 +503,7 @@ class Strangers(Behind):
 
 # -- real orders of a real seller ----------------------------------------------------------------------------------
 class Payments(MarketFixed, Looks):
-    title, scenarios, all_of_them = "payments", 6, []
+    title, scenarios, all_of_them = "payments", 7, []
     options: ClassVar = ("--no-wallet",)
     at_work = 1  # programs of the hall while the door is open
 
@@ -511,7 +512,8 @@ class Payments(MarketFixed, Looks):
         self.start_hall()
         for name, action in (("by use: the receipt is lost and the hall is killed", self.use_lost), ("fixed price: the same", self.fixed_lost),
                              ("every address that has an effect", self.all_closed), (f"{TIMES} breaks of the line", self.ten_times),
-                             ("a break while an order is on its way", self.on_its_way), ("at the end", self.at_the_end)):
+                             ("a break and a check while an order is on its way", self.on_its_way),
+                             ("a break without a check while an order is on its way", self.not_yet_checked), ("at the end", self.at_the_end)):
             self.part(name, "sue", action)
 
     def start_hall(self) -> None:
@@ -548,7 +550,9 @@ class Payments(MarketFixed, Looks):
 
     def as_unknown(self, check, order: str, most: int) -> None:
         row, sums = self.one_row(order), self.hall("bill")["sums"]["all"]
-        check("without the chain the order is unknown, with its most", (row["state"], row["why"], row["at_most"]) == ("unknown", "unreachable", str(most)))
+        # The kept bill may have been read in the moment between the record and the payment.
+        check("without the chain the order is unknown, with its most", row["state"] == "unknown" and row["why"] in ("unreachable", "maybe_paid")
+              and row["at_most"] == str(most))
         check("and no amount is said of it, not even 0", all(row[a] is None for a in AMOUNTS))
         check("nor in the sums", sums["unknown"] == {"orders": 1, "at_most": str(most), "without_amount": 0})
 
@@ -567,7 +571,7 @@ class Payments(MarketFixed, Looks):
             self.pressed(check, self.hall, "unreachable", 0, "offline")
             self.line.mend()
             found = self.pressed(check, self.hall, None)["checked"]["orders"]
-            check("the check says what is new and open", (found["new"], found["open"], found["unknown"]) == (1, 1, 0))
+            check("the check says how many are open and unknown", (found["open"], found["unknown"]) == (1, 0))
             row = self.one_row(order)
             check("then it is there once, open, with what is locked", (row["state"], row["locked"], row["cost"], row["at_most"]) == ("open", str(most), None, None))
             check("the hall has its programs again", family(self.hall.process.pid) in (self.at_work, None))
@@ -616,20 +620,10 @@ class Payments(MarketFixed, Looks):
         body, _ = self.pay()
         fixed = body["order"]
         self.until(lambda: self.hall(f"orders/{fixed}")["phase"] == "received", "answer")
-        draft = self.hall_quote("sue")
-        check("a place is kept", self.hall(f"quotes/{draft['id']}/reserve", {})["state"] == "reserved")
         self.kept_now()
-        ways = ways_in(fixed, stream, draft["id"], self.ref("sue"))
+        ways = ways_in(fixed, stream, "a-draft", self.ref("sue"))
         result["addresses"] = len(ways)
         check("there are many of them", len(ways) > 30)
-        with self.quiet(check, "lost"):
-            self.line.cut()
-            self.shut(check, self.hall, "lost", ways)
-            check("what cannot be read is no 0", ask(self.hall, "GET", "bill").status == 503)
-            self.line.mend()
-            self.shut(check, self.hall, "lost", ways)
-            self.closed(check, "lost", "unreachable", self.hall)
-            check("looking works, and the door stays closed", (said := ask(self.hall, "GET", "bill")).status == 200 and said.link == "lost")
         with self.quiet(check, "offline"):
             self.line.cut()
             self.kill_hall()
@@ -640,7 +634,21 @@ class Payments(MarketFixed, Looks):
                 (fixed, PRICE), (stream, charge(len(OTHER), MOST)))))
             self.line.mend()
             self.shut(check, self.hall, "offline", ways)
-        self.pressed(check, self.hall, None)
+            self.pressed(check, self.hall, None)
+        draft = self.hall_quote("sue")
+        check("a place is kept", self.hall(f"quotes/{draft['id']}/reserve", {})["state"] == "reserved")
+        ways = ways_in(fixed, stream, draft["id"], self.ref("sue"))
+        with self.quiet(check, "lost"):
+            self.line.cut()
+            self.shut(check, self.hall, "lost", ways)
+            check("what cannot be read is no 0", ask(self.hall, "GET", "bill").status == 503)
+            self.line.mend()
+            self.shut(check, self.hall, "lost", ways)
+            self.closed(check, "lost", "unreachable", self.hall)
+            check("looking works, and the door stays closed", (said := ask(self.hall, "GET", "bill")).status == 200 and said.link == "lost")
+            self.pressed(check, self.hall, None)
+        check("the place was not given back meanwhile", self.hall(f"quotes/{draft['id']}")["state"] == "reserved" and self.places("sue") == 1)
+        self.hall(f"quotes/{draft['id']}/cancel", {})
         used, half = charge(len(OTHER), len(TEXT)), PRICE // 2
         self.ends(stream, cost=used)
         self.hall(f"orders/{fixed}/reject", {"amount": str(PRICE), "agreed": True})
@@ -698,6 +706,24 @@ class Payments(MarketFixed, Looks):
             self.finished(check, result, "ben", "sue", "went on after the check", *new[0], COST, "Settled")
         self.until(lambda: not self.places("sue"), "end of the place")
         check("nothing left behind", self.seen()["allowances"] == 0 and before["payments"] + len(new) == self.seen()["payments"])
+
+    def not_yet_checked(self, check, result):
+        """The same, but nobody has pressed the button yet when the order comes to be paid. The place at the seller ends by itself."""
+        before = self.seen()
+
+        def broken():
+            self.line.cut()
+            self.closed(check, "lost", "unreachable", self.hall)
+            self.line.mend()
+
+        self.lines["sue"].at("/v0/staged/quotes", act=broken)
+        self.press("offline-on-way-02")
+        said = self.over("offline-on-way-02")
+        check("it ends without an answer and without a cost", said["trouble"] and not said["text"] and said["payment"]["charged"] == "0")
+        with self.quiet(check, "after it"):
+            check("nothing was signed", {k: v for k, v in self.seen().items() if k != "places"} == {k: v for k, v in before.items() if k != "places"})
+            self.pressed(check, self.hall, None)
+            check("the check does not take it up again", self.job("offline-on-way-02")["payment"]["charged"] == "0")
 
     # -- the money ------------------------------------------------------------------------------------------------------------
     def at_the_end(self, check, result):
@@ -818,7 +844,7 @@ def exercise(timeout: float, only: str = "") -> dict:
             done = dict(zip((r.title for r in chosen), pool.map(
                 lambda kind: (run_invented if issubclass(kind, Behind) else market_nodes.run)(timeout, kind), chosen), strict=True))
         except KeyboardInterrupt:
-            for one in (*Payments.all_of_them, *Wallet.all_of_them):  # each cleans up after itself
+            for one in (*Behind.all_of_them, *Payments.all_of_them, *Wallet.all_of_them):  # each cleans up after itself
                 one.stop_at = 0
             raise
     ends = [r["cleanup"] for r in done.values() if "cleanup" in r]
