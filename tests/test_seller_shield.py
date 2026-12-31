@@ -103,7 +103,11 @@ def _reading_with_diag(buyer, stream):
     return thread, diag
 
 
-def _format_shield_diag(w, buyer, stream, reader, diag):
+def _capture_shield_snapshot(w, buyer, stream, reader, diag) -> dict:
+    # Read in-memory trigger state once immediately after join(30), before any RPC reads.
+    reader_alive = bool(reader.is_alive())
+    caught_kind = _allow(diag.get("caught_kind"), _CAUGHT_KINDS)
+    refused_code = _allow(diag.get("refused_code"), _REFUSED_CODES) if caught_kind == "provider_refused" else "none"
     raw_problems = getattr(stream, "problems", None)
     if isinstance(raw_problems, (list, tuple, set)):
         problems_count = len(raw_problems)
@@ -111,48 +115,55 @@ def _format_shield_diag(w, buyer, stream, reader, diag):
         problems_count = 1
     else:
         problems_count = 0
+    stream_started = bool(getattr(stream, "started", False))
     raw_text = getattr(stream, "text", None)
     text_len = len(raw_text) if isinstance(raw_text, str) else 0
-    try:
-        delivery_count = int(deliveries(w))
-    except Exception:
-        delivery_count = -1
+    text_matches = raw_text == TEXT
     try:
         backend_calls = int(getattr(w.backend, "calls", -1))
     except Exception:
         backend_calls = -1
     try:
-        height = w.streams.chain.height()
-        paid_in = w.streams.chain.paid_in(stream.order_id)
-        depth = 0 if paid_in is None else int(height - paid_in + 1)
-    except Exception:
-        depth = None
-    try:
-        raw_db_state = state(w, stream.order_id)
-    except Exception:
-        raw_db_state = None
-    try:
         order = buyer.chain.order(stream.order_id)
         raw_chain_state = None if order is None else getattr(order, "state", None)
     except Exception:
         raw_chain_state = None
-    caught_kind = _allow(diag.get("caught_kind"), _CAUGHT_KINDS)
-    refused_code = _allow(diag.get("refused_code"), _REFUSED_CODES) if caught_kind == "provider_refused" else "none"
-    summary = {
-        "reader_alive": bool(reader.is_alive()),
+    return {
+        "reader_alive": reader_alive,
         "caught_kind": caught_kind,
         "refused_code": refused_code,
         "has_problems": problems_count > 0,
         "problems_count": problems_count,
-        "stream_started": bool(getattr(stream, "started", False)),
+        "stream_started": stream_started,
         "text_len": text_len,
         "expected_text_len": len(TEXT),
-        "text_matches": raw_text == TEXT,
+        "text_matches": text_matches,
         "backend_calls": backend_calls,
-        "deliveries": delivery_count,
-        "depth": depth,
-        "db_state": _allow(raw_db_state, _DB_STATES),
         "chain_state": _allow(raw_chain_state, _CHAIN_STATES),
+    }
+
+
+def _format_shield_diag(w, buyer, stream, snap):
+    del buyer
+    try:
+        post_deliveries = int(deliveries(w))
+    except Exception:
+        post_deliveries = -1
+    try:
+        height = w.streams.chain.height()
+        paid_in = w.streams.chain.paid_in(stream.order_id)
+        post_depth = 0 if paid_in is None else int(height - paid_in + 1)
+    except Exception:
+        post_depth = None
+    try:
+        raw_db_state = state(w, stream.order_id)
+    except Exception:
+        raw_db_state = None
+    summary = {
+        **snap,
+        "post_deliveries": post_deliveries,
+        "post_depth": post_depth,
+        "post_db_state": _allow(raw_db_state, _DB_STATES),
     }
     return "shield diagnostic: " + " ".join(f"{key}={value}" for key, value in summary.items())
 
@@ -179,20 +190,16 @@ def test_model_waits_until_the_payment_is_deep_enough(staged):
     assert w.backend.calls == 0
     mine(buyer.chain)
     reader.join(30)
-    try:
-        order = buyer.chain.order(stream.order_id)
-        order_state = None if order is None else order.state
-    except Exception:
-        order_state = None
+    snap = _capture_shield_snapshot(w, buyer, stream, reader, diag)
     if (
-        reader.is_alive()
-        or diag["caught_kind"] != "none"
-        or bool(stream.problems)
-        or stream.text != TEXT
-        or w.backend.calls != 1
-        or order_state != "Delivered"
+        snap["reader_alive"]
+        or snap["caught_kind"] != "none"
+        or snap["has_problems"]
+        or not snap["text_matches"]
+        or snap["backend_calls"] != 1
+        or snap["chain_state"] != "Delivered"
     ):
-        raise AssertionError(_format_shield_diag(w, buyer, stream, reader, diag))
+        raise AssertionError(_format_shield_diag(w, buyer, stream, snap))
 
 
 def test_payment_taken_back_before_the_start_is_not_worked_for(staged):
