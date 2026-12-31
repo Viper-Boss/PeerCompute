@@ -8,13 +8,17 @@ const REASONS = {"no fresh signal": "没有新的电脑状态信号", "owner is 
   "the owner has not allowed it, or changed the configuration since": "你还没有授权，或授权后改过设置"};
 const METERED = {quoted: ["已报价，未付款", ""], running: ["正在回答", "green"], done: ["已写完，待结算", "green"], failed: ["处理失败，退款中", "red"],
   cancelled: ["已取消", ""], expired: ["已过期，未付款", ""], refunded: ["已全额退款", ""], closed: ["已结清", ""]};
-let version = null, shown = null, known = null, held = null, timer = null, working = false;
+let version = null, shown = null, known = null, held = null, timer = null, working = false, refreshSeq = 0, pendingForms = false;
 
 async function refresh(forms) {
+  const seq = ++refreshSeq;
+  if (forms) pendingForms = true;
   clearTimeout(timer);
+  timer = null;
   try {
     ghosts($("live"));
     const {status, owner} = await api("state");
+    if (seq !== refreshSeq) return;
     incomeStale = false;
     recovered($("live"));
     $("who").textContent = "余额 " + usd(status.balance) + " · 卖家地址 " + brief(status.seller);
@@ -27,7 +31,9 @@ async function refresh(forms) {
     const open = inc ? inc.waiting.orders + "/" + inc.working.orders : null;
     // A new rejection can be answered at once. The other orders wait while one of them is being read.
     if (rejected !== null && (rejected !== known || open !== held && !shownCase)) { known = rejected; held = open; loadCases(); }
-    if (forms || shown === null) {
+    const reloadForms = pendingForms || shown === null;
+    pendingForms = false;
+    if (reloadForms) {
       version = shown = owner.version;
       showPrice(owner);
       showIdle(owner, status);
@@ -37,10 +43,12 @@ async function refresh(forms) {
       toast("设置在别处改过。保存前请先刷新页面。", true);
     }
   } catch (error) {
+    if (seq !== refreshSeq) return;
+    pendingForms = false;
     markIncomeStale();
     failed($("live"), error, () => refresh());
   } finally {
-    timer = setTimeout(() => refresh(), working ? 1200 : 4000);
+    if (seq === refreshSeq) timer = setTimeout(() => refresh(), working ? 1200 : 4000);
   }
 }
 // What one sees afterwards if an action took effect. [state of the page, what was sent] -> true, false, or null for not known.
