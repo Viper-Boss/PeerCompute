@@ -3,11 +3,14 @@
 import json
 import os
 import shutil
+import socket
+import time
 from pathlib import Path
 
 import offline_nodes
 import pytest
 from bill_nodes import AMOUNTS
+from chain_line import ChainLine
 from test_two_nodes import finish, start
 
 import peercompute
@@ -80,3 +83,21 @@ def test_a_hall_that_does_not_start_is_told_and_leaves_nothing_behind(monkeypatc
     assert not report["passed"] and report["parts"]["strangers"]["error"]["category"] == "program ended early", report
     assert report["cleanup"] == {"programs_that_had_to_be_killed": 0, "ports_still_open": 0, "temporary_folder_removed": True}
     assert len(chains) == 2 and all(c.poll() is not None for c in chains)
+
+
+@pytest.mark.parametrize("sent", [b"", b'{"jsonrpc": "2.0", "met'])
+def test_a_program_that_is_stopped_while_it_asks_leaves_no_error_of_the_line(capfd, sent):
+    """A hall that is killed at that moment has sent the head of its question and not, or not all of, the rest."""
+    line = ChainLine("http://127.0.0.1:9")  # nobody is asked
+    try:
+        for address in (line.url, line.control):
+            with socket.create_connection(("127.0.0.1", int(address.rsplit(":", 1)[1]))) as asking:
+                asking.sendall(b"POST / HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: 60\r\n\r\n" + sent)
+                asking.shutdown(socket.SHUT_WR)
+                asking.settimeout(10)
+                assert asking.recv(1) == b"", "it ends without an answer"
+        time.sleep(0.2)
+        assert (line.sent, line.dead) == (0, False)
+    finally:
+        line.close()
+    assert capfd.readouterr() == ("", "")
