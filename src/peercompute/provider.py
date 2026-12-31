@@ -116,6 +116,7 @@ class ProviderService:
         self._mode = "paused" if store.setting("paused") else "open"
         self.owner_reachable: Callable[[], bool] = lambda: True  # whether the owner could pause this program right now
         self.guard = None  # with `idle.IdleGuard`: asked before every promise and every start
+        self._last_guard_error: str | None = None
         self._pool_id = chain.node(self.binding.node).pool if self.binding else NOWHERE
         self._reserving = threading.Lock()
         self._slots = card.slots(config)
@@ -203,6 +204,14 @@ class ProviderService:
     @property
     def open_by_guard(self) -> bool:
         return self.guard is not None and self._mode == "open"
+
+    @property
+    def paused_by_owner(self) -> bool:
+        return bool(self.paused and not self.store.setting("paused_by_guard"))
+
+    @property
+    def last_guard_error(self) -> str | None:
+        return self._last_guard_error
 
     @property
     def releasing_reservations(self) -> bool:
@@ -311,16 +320,35 @@ class ProviderService:
                 with self._pausing:
                     self._releasing -= 1
 
+    def _classify_guard_error(self, message: str) -> str | None:
+        if self.paused_by_owner:
+            return "owner_paused"
+        if not self.owner_reachable():
+            return "owner_unreachable"
+        if self.releasing_reservations or "closing previous reservations" in message:
+            return "releasing"
+        if "cannot check paid orders" in message:
+            return "chain_unavailable"
+        return None
+
     def open_for_guard(self) -> bool:
         """False if the owner has paused it, or if the end of the pause cannot be settled with the chain."""
         try:
             self.resume(guard=True)
-        except Refused:
+        except Refused as error:
+            self._last_guard_error = self._classify_guard_error(error.message)
             return False
-        return self._mode == "open"
+        if self._mode == "open":
+            self._last_guard_error = None
+            return True
+        self._last_guard_error = self._classify_guard_error("")
+        return False
 
     def pool_free(self) -> bool:
         return self._slots.pool_free()
+
+    def other_pool_in_use(self) -> bool:
+        return self._slots.other_pool_in_use()
 
     def may_sell(self) -> bool:
         """Asked before each promise and each start. Closes the provider if its owner could not do so any more, or if

@@ -168,6 +168,29 @@ class LoadReport:
         running, reserved, _ = self.pool.state()
         return running + reserved < self.pool.limit
 
+    def other_pool_in_use(self) -> bool:
+        """Read-only check: True when another provider holds or runs on the shared pool (or state is unreadable
+        while this provider is not releasing its own holds)."""
+        with self._lock:
+            if self.pool is None:
+                return False
+            self._prune_pending(self._wall())
+            own_active = len(self._active)
+            own_keys = set(self._holds) | set(self._pending_cancels)
+            own_releasing = bool(self._pending_cancels) or self._unverified_until is not None
+            active_holds = getattr(self.pool, "active_holds", None)
+            if callable(active_holds):
+                seen = active_holds(max_entries=max(64, self.pool.limit))
+                if seen is None:
+                    return not own_releasing
+                holds, overflow_until = seen
+                if overflow_until is not None or any(key not in own_keys for key in holds):
+                    return True
+                running, _, _ = self.pool.state()
+                return running > own_active
+            running, reserved, _ = self.pool.state()
+            return running > own_active or reserved > len(own_keys)
+
     def reserve(self, key: str, until: int) -> bool:
         """Keep a slot for one order until then, here and in the shared pool. Repeating it changes nothing."""
         with self._lock:
