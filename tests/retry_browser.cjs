@@ -30,6 +30,9 @@ async function main() {
     const page = await (await browser.newContext({viewport: {width, height: 900}, deviceScaleFactor: 2, locale: "zh-CN"})).newPage();
     page.on("pageerror", e => errors.push("error " + e.message));
     page.on("request", r => { if (!r.url().startsWith("http://127.0.0.1:")) errors.push("outside " + r.url()); });
+    page.reading = new Set();  // what the page has asked for and has no answer to yet
+    page.on("request", r => page.reading.add(r));
+    for (const end of ["requestfinished", "requestfailed"]) page.on(end, r => page.reading.delete(r));
     page.asked = [];  // whatever has an effect
     page.on("request", r => { if (r.method() === "POST" && !/\/(pick|exposure)$/.test(r.url())) page.asked.push(new URL(r.url()).pathname); });
     if (oldButton) await page.route("**/static/stream.js", async route => {
@@ -334,6 +337,7 @@ async function main() {
     },
     async "the list could not be read"() {
       const page = await open(), before = await books(), where = u => u.pathname === "/api/streams", cut = route => route.abort();
+      for (let quiet = 0; quiet < 5; await pause(100)) quiet = page.reading.size ? 0 : quiet + 1;  // else an answer from before the cut may still come, and mend the list
       await page.route(where, cut);
       await page.getByRole("tab", {name: "我的订单"}).click();
       await page.getByRole("tab", {name: "流式按量"}).click();
