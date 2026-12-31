@@ -291,7 +291,14 @@ def test_buyer_who_is_gone_after_reading(staged, after):
 
     w.streams.confirm = confirm
     w.streams._wait = wait
-    buyer = silent(w.buyer(), after)
+    buyer = w.buyer()
+    said_received = buyer._received
+
+    def confirm_up_to_steps(stream, asked=False):
+        if asked and stream.confirmed < units(stream.text) <= after * SIZE:
+            said_received(stream, True)
+
+    buyer._received = confirm_up_to_steps
     stream = buyer.run(w.buy(buyer))
     own = buyer.chain.w3.eth.get_transaction_count(buyer.address)
     w.streams.sweep(buyer.chain.block_time())
