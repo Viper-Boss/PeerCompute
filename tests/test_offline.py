@@ -11,7 +11,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from test_history import CAP, SECRET, Past
 
-from peercompute import devchain, offline, webui
+from peercompute import devchain, history, offline, webui
 from peercompute.chain import Chain, ChainError, Deployment, NotSigned
 from peercompute.hall import Hall, hall_app
 from peercompute.local import load_or_create_key
@@ -144,13 +144,16 @@ def test_nothing_that_was_not_seen_is_a_zero_or_paid(house):
     assert {r["order"]: r["state"] for r in house.get("bill")["orders"]}[lost.id] == "open" and house.sent() == before
 
 
-def test_without_a_kept_bill_it_says_so(house):
+def test_without_a_kept_bill_it_says_so(house, monkeypatch):
     house.past.order()
     house.line.cut()
     said = house.start()
     assert said["cache"] is None and said["state"] == "offline"
     trouble = house.get("bill", 503)
-    assert trouble["error"] == "no_cache" and "不表示没有订单" in trouble["message"] and "1 单" in trouble["message"]
+    assert trouble["error"] == "no_cache" and "不表示没有订单" in trouble["message"] and "1 单" in trouble["message"] and said["records"] == 1
+    with monkeypatch.context() as change:
+        change.setattr(history, "on_record", lambda home: (_ for _ in ()).throw(PermissionError()))
+        assert house.get("link")["records"] is None and "读不了" in house.get("bill", 503)["message"], "not none, but unknown"
     house.line.mend()
     assert house.check()["state"] == "online" and house.get("bill")["sums"]["all"]["orders"] == 1
 
@@ -291,7 +294,7 @@ def test_a_damaged_file_is_not_shown(house):
         return json.dumps(said | {"mark": offline._mark(said)})
 
     row = good["rows"][0]
-    bad = [whole[:-20], whole.replace('"cost": "1000"', '"cost": "1"'), "[]", "{}", "", "[" * 500, marked(version=2), marked(block="1"), marked(more=1),
+    bad = [whole[:-20], whole.replace('"model": "tiny"', '"model": "other"'), "[]", "{}", "", "[" * 500, marked(version=2), marked(block="1"), marked(more=1),
            marked(rows=[row, row]), marked(rows=[row | {"cost": "0"}]), marked(rows=[row | {"cost": None}]), marked(rows=[row | {"state": "fine"}]),
            marked(rows=[row | {"locked": 1000}]), marked(rows=[row | {"at": float("nan")}]), marked(rows=[{}]), marked(rows=[7])]
     assert whole != bad[1]
@@ -390,6 +393,16 @@ def test_other_contracts_and_another_wallet(house, tmp_path):
     load_or_create_key(tmp_path / "another")
     key.write_text((tmp_path / "another" / "test-key").read_text(encoding="utf-8"), encoding="utf-8")
     assert house.check()["why"]["code"] == "other_wallet" and house.door.hall is None
+    key.write_text(own, encoding="utf-8")
+    assert house.check()["state"] == "online"
+    # The same while the hall runs on: it still has the old key, but whoever opens this folder now is somebody else.
+    house.line.cut()
+    assert house.get("link")["state"] == "lost"
+    house.line.mend()
+    key.write_text("damaged", encoding="utf-8")
+    assert house.check()["why"]["code"] == "other_wallet"
+    key.write_text((tmp_path / "another" / "test-key").read_text(encoding="utf-8"), encoding="utf-8")
+    assert house.check()["why"]["code"] == "other_wallet" and house.door.state == "lost"
     key.write_text(own, encoding="utf-8")
     assert house.check()["state"] == "online"
 

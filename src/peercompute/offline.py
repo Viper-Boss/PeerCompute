@@ -160,13 +160,16 @@ class LastBill(Records, Pages):
         Pages.__init__(self, address)
         self.deployment, self.said = deployment, said
 
-    def recorded(self) -> int:
-        return len(self._records())
+    def recorded(self) -> int | None:
+        try:
+            return len(self._records())
+        except Problem:  # the folder cannot be read
+            return None
 
     def collect(self) -> Bill:
         if self.said is None:
-            raise Problem("no_cache", f"本机没有这个钱包、这条链和这组合约的账单缓存，所以没有账单可看。这不表示没有订单或没有花费："
-                          f"本机记录里有 {self.recorded()} 单，要连上测试链才能核对。", 503)
+            raise Problem("no_cache", "本机没有这个钱包、这条链和这组合约的账单缓存，所以没有账单可看。这不表示没有订单或没有花费："
+                          + ("本机记录现在读不了。" if (n := self.recorded()) is None else f"本机记录里有 {n} 单，要连上测试链才能核对。"), 503)
         here, rows = self._records(), []
         for row in self.said["rows"]:
             notes = here.pop(row["order"], {})
@@ -422,6 +425,7 @@ class Door:
                      "old": "unclear" if age < -5 else "fresh" if age <= FRESH else "stale"}
         why = self.why and {"code": self.why, "message": WHY[self.why][0], "english": WHY[self.why][1]}
         return {"state": self.state, "since": self.since, "address": self.address, "why": why, "cache": cache,
+                "records": self.last.recorded() if self.hall is None and self.last else None,  # not None is no promise that these are all
                 "other_caches": getattr(self, "elsewhere", 0), "damaged_caches": getattr(self, "damaged", 0), "checked": self.checked}
 
     def _pages(self) -> FastAPI:
