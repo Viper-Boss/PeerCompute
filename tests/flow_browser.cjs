@@ -266,11 +266,14 @@ async function main() {
     assert.equal(said.over, true);
     over(said.payment);
     await live.or(doubt).first().waitFor({timeout: 30000});
-    if (await doubt.count()) {
+    const looked = await doubt.count() > 0;
+    if (looked) {
       await doubt.getByRole("button", {name: "去核实"}).click();
       await told.getByText(/没有生效[\s\S]*没有付款/).waitFor({timeout: 30000});
     }
-    assert.equal(await doubt.count(), 0);
+    console.log("   by use: " + (looked ? "the page asked to look it up" : "the page knew it by itself"));
+    await live.waitFor({timeout: 30000});  // either way it is certain now, so nothing may go on calling it unknown
+    assert.deepEqual([await doubt.count(), await page.locator("#streams .payment[data-state=unknown]").count()], [0, 0]);
     await sent("by use");
     await picture("interrupted-by-use");
 
