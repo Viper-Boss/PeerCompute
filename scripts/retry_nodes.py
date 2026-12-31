@@ -361,7 +361,9 @@ class MarketBySteps(HallRun):
                 check("the list claims nothing", listed["allowances"] is None and {o["payment"]["state"] for o in listed["orders"]} == {"unknown"})
             [told["order"]] = self.records() - old
             self.line.mend()
-            with self.nothing_moves(check, "another press while the first order is not delivered"):
+            with self.nothing_moves(check, "connected again, and another press while the first order is not delivered"):
+                check("until the check nothing is taken", self.refusal("cut-at-payment-04")[0] == "read_only")
+                self.hall.connect()
                 check("the first order is named", self.refusal("cut-at-payment-03") == ("same_question", told["order"]))
             self.same_question(check, told["order"], use_too=False)
             self.press(key)
@@ -431,6 +433,7 @@ class MarketAllowance(HallRun):
         self.pays(check, "cut", self.over(key), state="unknown", next="look")
         self.line.mend()
         self.none_waits()
+        self.hall.connect()
         now = self.seen()
         check("only the allowance is there", (now["allowances"], now["payments"], now["runs"], now["balance"]) == (
             CAP, before["payments"], before["runs"], before["balance"]))
@@ -508,6 +511,7 @@ class MarketFixed(HallRun):
                 self.pays(check, "cut", self.hall(this), state="unknown", next="look")
                 self.hall(draft + "/pay", body, None)
             self.line.mend()
+            self.hall.connect()
             said = self.until(lambda: (now := self.hall(this))["payment"]["state"] == "confirmed" and now, "sight of the payment")
             self.pays(check, "mended", said, charged=str(PRICE), final=False)
             self.same_question(check, told["order"])

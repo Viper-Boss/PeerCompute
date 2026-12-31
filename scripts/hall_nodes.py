@@ -45,6 +45,12 @@ class Page:
                          page=self.name, asked=path.split("/")[0], code=code_of(response))
         return response.json()
 
+    def connect(self) -> None:
+        """The button after a break of the line to the chain, see offline.py. Until then the hall only shows."""
+        said = self("link/check", {})
+        if said["state"] != "online":
+            raise Failed("check failed", "connection after a break", page=self.name, code=said["why"]["code"])
+
 
 class HallRun(MarketRun):
     scenarios = 9
