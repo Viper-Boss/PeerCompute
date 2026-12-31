@@ -74,7 +74,8 @@ def test_the_buyer_sees_when_each_step_was(fair):
         fair.advance(20)
         page.act(order, "reject")
         closed = page.get("orders/" + order)["times"]["closed"]
-        assert closed >= times["delivered"] + 20 and closed == fair.chain.block_time()
+        ended = fair.chain.escrow.events.Closed.get_logs(argument_filters={"orderId": order}, from_block=0)[-1]["blockNumber"]  # there may be newer ones by now
+        assert closed >= times["delivered"] + 20 and closed == fair.chain.w3.eth.get_block(ended)["timestamp"]
         assert view["amount"] == str(PRICE)
     finally:
         page.hall.close()
