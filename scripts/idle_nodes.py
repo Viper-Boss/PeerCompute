@@ -30,6 +30,35 @@ min_change_interval = 0
 """
 
 
+def handoff_ready(status: object) -> bool:
+    """True only when the seller is closed, handoff finished, and shared pool is readable and idle."""
+    if not isinstance(status, dict):
+        return False
+    idle = status.get("idle")
+    capacity = status.get("capacity")
+    load = status.get("load")
+    inf = capacity.get("inference") if isinstance(capacity, dict) else None
+    pool = load.get("pool") if isinstance(load, dict) else None
+    return (
+        isinstance(idle, dict)
+        and idle.get("open") is False
+        and idle.get("handoff_complete") is True
+        and idle.get("releasing") is False
+        and isinstance(inf, dict)
+        and type(inf.get("reserved")) is int
+        and inf["reserved"] == 0
+        and type(inf.get("pending_releases")) is int
+        and inf["pending_releases"] == 0
+        and isinstance(pool, dict)
+        and type(pool.get("slots")) is int
+        and pool["slots"] > 0
+        and type(pool.get("reserved")) is int
+        and pool["reserved"] == 0
+        and type(pool.get("running")) is int
+        and pool["running"] == 0
+    )
+
+
 class IdleRun(ReservationRun):
     """Alice sells while idle. Bob always sells and uses the same card."""
 
@@ -64,10 +93,7 @@ class IdleRun(ReservationRun):
     def wait_handoff(self) -> dict:
         def ready():
             status = self.status()
-            return (status if status["idle"]["open"] is False
-                    and status["idle"]["handoff_complete"] is True
-                    and status["capacity"]["inference"]["reserved"] == 0
-                    and status["load"].get("pool", {}).get("reserved") == 0 else None)
+            return status if handoff_ready(status) else None
 
         return self.until(ready, "seller closed and reservation released")
 
