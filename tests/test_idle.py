@@ -323,6 +323,7 @@ def test_flapping_causes_few_transactions(home):
 
 
 def test_long_absence_withdraws_once_and_a_budget_survives_restarts(home):
+    home.wall = (int(home.wall) // idle.DAY) * idle.DAY + 12 * 3600
     home.opened()
     first = home.sent()
     home.after(1, owner_active=True)
@@ -341,6 +342,35 @@ def test_long_absence_withdraws_once_and_a_budget_survives_restarts(home):
         home.after(100, owner_active=True)
     home.opened()
     assert home.sent() == first + 2, "no budget: no transaction, but orders are taken or refused as always"
+
+
+def test_daily_listing_budget_survives_same_day_restart_and_resets_at_utc_midnight(home):
+    day = int(home.wall) // idle.DAY
+    home.wall = day * idle.DAY + idle.DAY - 350
+    home.opened()
+    first = home.sent()
+    assert home.listed() == ["active"]
+    home.service.store.put("idle_changes", home.config.idle.max_changes_per_day)
+    home.stop()
+    home.start()
+    for _ in range(2):
+        home.after(100, owner_active=True)
+    assert home.sent() == first and home.listed() == ["active"]
+    home.opened()
+    assert home.sent() == first
+    for _ in range(2):
+        home.after(100, owner_active=True)
+    assert home.sent() == first + 1 and home.listed() == ["withdrawn"]
+    for _ in range(3):
+        home.after(60, owner_active=True)
+    assert home.sent() == first + 1 and home.listed() == ["withdrawn"]
+    home.after(0)
+    assert home.after(60)
+    assert home.sent() == first + 2 and home.listed() == ["active"]
+    home.after(60)
+    assert home.sent() == first + 2
+    assert home.service.store.setting("idle_day") == day + 1
+    assert home.service.store.setting("idle_changes") == 2
 
 
 def test_listing_is_renewed_and_a_failing_chain_is_not_hammered(home, monkeypatch):
