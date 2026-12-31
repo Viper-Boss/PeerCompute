@@ -72,6 +72,7 @@ class Line:
 
         class Server(ThreadingHTTPServer):
             daemon_threads = True
+            request_queue_size = 64  # several buyers ask several things at once, and Windows refuses what does not fit in
 
             def handle_error(self, *_):
                 pass
