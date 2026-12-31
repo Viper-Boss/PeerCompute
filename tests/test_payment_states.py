@@ -15,6 +15,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from functools import partial
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -44,6 +45,7 @@ from peercompute.protocol import digest
 
 ONE, TWO, THREE = "a" * 16, "b" * 16, "c" * 16  # keys of the page
 CAP, SPEND = "40500", "50000"  # what is locked for "hello", and enough for longer questions
+QUOTE_TTL = 60  # seconds, by default. The seller counts them from the later one of its own clock and the chain's, see Chain.now
 FIELDS = {"state", "about", "order", "asked", "allowance", "charged", "final", "code", "next", "until"}
 
 
@@ -131,6 +133,30 @@ def mine(chain):
     chain.w3.provider.make_request("evm_mine", [])
 
 
+ahead = pytest.mark.parametrize("ahead", [0, 1], ids=["clocks agree", "computer a second ahead"])
+
+
+@contextmanager
+def stopped_clocks(chain, ahead):
+    """The clock of this computer as `Chain.now` reads it, and that of the chain so many seconds behind. Both stand still, so that every
+    number is known. One that is started at the turn of a second may stay a second behind. Gives the time here, and moves the chain's."""
+    ask, here = chain.w3.provider.make_request, chain.w3.eth.get_block("latest")["timestamp"] + 1
+
+    def block_at(moment):
+        assert "error" not in ask("evm_setNextBlockTimestamp", [moment]) | ask("evm_mine", [])
+        assert chain.block_time() == moment
+
+    with pytest.MonkeyPatch.context() as change:
+        change.setattr("peercompute.chain.time", SimpleNamespace(time=lambda: here + 0.5, sleep=time.sleep))
+        block_at(here - ahead)
+        assert "error" not in ask("anvil_setBlockTimestampInterval", [0])  # every later block has the same time
+        try:
+            yield here, block_at
+        finally:
+            ask("anvil_removeBlockTimestampInterval", [])
+            ask("evm_setTime", [max(int(time.time()), chain.block_time())])
+
+
 def unheard(one, press):
     """An order whose payment is sent and gets neither a block nor an answer. Inside of `silent`."""
     before = count(one.chain, one.who)
@@ -141,17 +167,22 @@ def unheard(one, press):
 
 
 # -- an unknown payment -------------------------------------------------------------------------------
-def test_nothing_new_while_a_payment_is_unknown(window, silent):
+@ahead
+def test_nothing_new_while_a_payment_is_unknown(window, silent, ahead):
     one = window()
     w, chain, who = one.w, one.chain, one.who
     w.backend.gate_at = 1
-    with silent(chain):
+    with stopped_clocks(chain, ahead) as (here, _), silent(chain):
         unheard(one, lambda: one.press(ONE))
         first = one.over(ONE)
         order, paid = first["order"], first["payment"]
         assert (paid["state"], paid["about"], paid["order"], paid["asked"], paid["allowance"], paid["charged"], paid["final"], paid["next"]) == (
             "unknown", "payment", order, CAP, CAP, None, False, "look")
-        assert paid["until"]["what"] == "quote" and 0 <= paid["until"]["left_s"] <= 60 and first["code"] == "unsure"
+        ends, block = one.buyer.record(order).offer.quote.expiresAt, chain.block_time()  # as signed by the seller, and the block that was asked
+        assert (ends, block) == (here + QUOTE_TTL, here - ahead)
+        # The contract goes by the time of the block, and so does what is left: a second more, if the seller's clock was a second ahead.
+        assert paid["until"] == {"what": "quote", "at": ends, "left_s": ends - block} and ends - block == QUOTE_TTL + ahead
+        assert first["code"] == "unsure"
         row = {"listing": one.row["node"], "revision": 1, "budget": str(PRICE)}
 
         def refused(one):
@@ -171,6 +202,7 @@ def test_nothing_new_while_a_payment_is_unknown(window, silent):
         found = one.look(ONE)
         assert found["over"] and "待核实" in found["trouble"] and found["code"] == "maybe_paid", "not over without a word"
         assert found["payment"]["state"] == "unknown" and "失败" not in found["trouble"]
+        assert found["payment"]["until"] == paid["until"] and chain.block_time() == block
         refused(one)
     found = one.look(ONE)
     assert found["trouble"] is None and "code" not in found, "it is certain now"
@@ -186,6 +218,29 @@ def test_nothing_new_while_a_payment_is_unknown(window, silent):
     one.said("POST", f"streams/{order}/fetch", {"agreed": True})
     until(lambda: one.look(ONE)["payment"]["next"] == "decide")
     assert w.backend.calls == 2 and len(set(one.missing())) == 1
+
+
+@ahead
+def test_the_last_second_of_a_quote(window, monkeypatch, ahead):
+    """At the deadline itself the contract still takes a payment, whatever the clock of this computer says. One second later it does not."""
+    one = window()
+    with stopped_clocks(one.chain, ahead) as (here, block_at):
+        with monkeypatch.context() as lost:
+            lost.setattr(one.chain, "fund_offer", lambda offer: (_ for _ in ()).throw(Unsure("lost")))
+            one.press(ONE)
+            assert one.paid(ONE) == ("unknown", "payment", CAP, None, "unsure")
+        order = one.look(ONE)["order"]
+        ends = one.buyer.record(order).offer.quote.expiresAt
+        assert ends == here + QUOTE_TTL
+        for left in (1, 0):
+            block_at(ends - left)
+            said = one.look(ONE)["payment"]
+            assert (said["state"], said["charged"], said["until"]) == ("unknown", None, {"what": "quote", "at": ends, "left_s": left})
+            no = one.press(TWO, 409)
+            assert (no["error"], no["order"]) == ("maybe_paid", order)
+        block_at(ends + 1)
+        assert one.paid(ONE) == ("authorised_unpaid", None, CAP, "0", "expired") and one.look(ONE)["payment"]["until"] is None
+        assert (one.funded(), count(one.chain, one.who, "pending"), one.w.backend.calls) == (0, 1, 0), "the allowance, and nothing else"
 
 
 def test_the_end_of_the_quote_makes_it_certain(window, monkeypatch):
