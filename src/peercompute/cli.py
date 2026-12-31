@@ -362,12 +362,24 @@ AdminPort = Annotated[int, typer.Option("--admin-port")]
 PagePort = Annotated[int, typer.Option("--port", min=1024, max=65535, help="On 127.0.0.1 only.")]
 
 
-def _say_if_missing(requests: Requests | None) -> None:
+def _say_if_incomplete(requests: Requests | None) -> None:
     if requests is not None and requests.missing:
         typer.echo("The list of requests (requests.sqlite) is missing from this folder, although `market api` was used with it. Nothing new is"
                    " ordered and no request is repeated: it could be paid twice, and the budget is not known. Earlier orders can still be looked"
                    " at, confirmed, disputed and refunded. Keep this folder as it is and delete nothing. Close this program, put back a copy of"
                    " that file from the same time as the rest of the folder, then start again. An older one leaves out what came after it.", err=True)
+        return
+    try:
+        if requests is not None:
+            requests.require_list()
+    except webui.Problem:
+        typer.echo("The list of requests (requests.sqlite) is not complete: an order by use was paid, or may have been, for a request that is not"
+                   " on it. It may be an older copy, or an earlier version of this program began an empty one. Nothing new is ordered and no"
+                   " request is repeated: it could be paid twice, and the budget is not known. Earlier orders can still be looked at, confirmed,"
+                   " disputed and refunded. The list is not changed or rebuilt. Keep this folder as it is and delete nothing. Close this program,"
+                   " save the present file elsewhere, put back a copy from the same time as the orders, then start again.", err=True)
+    except (ChainError, *UNREACHABLE):
+        pass  # before an order it is asked again
 
 
 def _open_page(application, port: int, what: str) -> None:
@@ -1641,7 +1653,7 @@ def market_hall(
     door = offline.Door(home, rpc, named, make)
     try:
         door.start()
-        _say_if_missing(door.hall and door.hall.streams)
+        _say_if_incomplete(door.hall and door.hall.streams)
         _open_page(door, port, "买家交易大厅（仅本机）" + ("" if door.hall else "：连不上测试链，离线只读\nRead only: the test chain does not answer. "
                    "The page shows the last bill that was read. Nothing is signed or paid. Press “重新连接并核对 Connect and check” there."))
     finally:
@@ -1659,7 +1671,7 @@ def market_api(
     files, chain = _evidence(evidence, verifiers), _market(rpc, deployment, home, key=True)
     requests = Requests(chain, home, budget=budget, trust=worldid.Trust.load(verifiers) if verifiers else None, evidence=files,
                         client=httpx.Client(timeout=30, follow_redirects=False, trust_env=False))
-    _say_if_missing(requests)
+    _say_if_incomplete(requests)
     key = home / "api-key"
     if not key.exists():
         write_private(key, secrets.token_urlsafe(32), exclusive=True)
@@ -1680,7 +1692,7 @@ def market_streams(
 ):
     """Your orders paid by use: both counts, the speed, and what they cost. Decides about one with --do."""
     requests = Requests(_market(rpc, deployment, home, key=True), home, client=httpx.Client(timeout=30, follow_redirects=False, trust_env=False))
-    _say_if_missing(requests)
+    _say_if_incomplete(requests)
     try:
         if do and (order is None or do not in ("stop", "confirm", "dispute", "reject", "refund")):
             raise BuyerError("name one order and one of: stop, confirm, dispute, reject, refund")
