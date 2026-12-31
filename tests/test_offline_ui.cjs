@@ -46,7 +46,7 @@ async function open(program, session = {}) {
   page.select = name => tabs.forEach(t => t.setAttribute("aria-selected", String(t.id === "tab-" + name)));
   page.show = async name => { page.select(name); w.shown.push(name); };
   vm.runInNewContext("let orderTimer = 11, streamTimer = 12, rows = [], underWay = false, watching = null;\n" + ["ui.js", "payment.js", "offline.js", "bill.js"].map(read).join("\n")
-    + "\nObject.assign(this, {api, change, ask, loadBill, linkFirst, known: linkKnown, state: () => link});", page, {timeout: 3000});
+    + "\nObject.assign(this, {api, change, ask, button, Trouble, paymentCard, loadBill, linkFirst, known: linkKnown, state: () => link});", page, {timeout: 3000});
   await page.known;
   page.select("orders");
   const $ = page.document.getElementById;
@@ -183,10 +183,22 @@ async function main() {
   p = await open(opened, p.session);
   assert.equal(p.page.linkFirst(), "bill");
   p.says(["共 1 单：未结 0 单，付款未知 0 单。"]);
+  assert.ok(!p.text().includes("上次没有读到"));
   assert.ok(p.$("link-unknown").hidden && p.page.document.activeElement === p.$("link-title"));
   assert.deepEqual([p.reloads, p.asked], [0, ["GET link"]]);
   p = await open(opened, p.session);
   assert.deepEqual([p.page.linkFirst(), p.$("link-box").className], ["market", ""], "said once");
+
+  // -- nothing was here to compare with: that is said, and not "0 new"
+  p = await open(async where => where === "link" ? [200, "online", view("online", {checked: passed({all: 9, open: 1, unknown: 1, new: null})})] : [200, "online", {}], {"link-opened": "1"});
+  p.says(["共 9 单：未结 1 单，付款未知 1 单。之前没有账单可以比较。", "There was no earlier bill to compare them with.", "断开前没做完的操作已经停止", "What was not finished before that has stopped"]);
+  assert.doesNotMatch(p.text(), /null|0 单是上次|0 of them/);
+
+  // -- a step that was begun before the connection was lost, and is refused after the check: in both languages, on the button and on the order
+  await p.page.button(p.$("main"), "x", "", () => { throw new p.page.Trouble("interrupted", "这一步是测试链断开前开始的，已经停止。"); }).handlers.click();
+  p.says(["这一步是测试链断开前开始的", "begun before the connection was lost and has stopped. Nothing was signed, sent or paid by it"], p.$("toast").textContent);
+  const card = p.page.paymentCard(p.$("main"), {state: "not_authorised", about: null, order: "0x" + "ab".repeat(32), asked: "8000", allowance: "0", charged: "0", final: true, code: "interrupted", next: "order_again", until: null});
+  p.says(["重连后不会自动继续", "does not go on by itself", "也没有付款", "nothing was paid"], card.textContent);
 
   // -- a program without such a door: as before
   p = await open(async where => where === "link" ? [404, null, {error: "nothing_here", message: ""}] : [200, null, {}]);

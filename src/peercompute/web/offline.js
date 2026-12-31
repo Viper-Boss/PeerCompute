@@ -10,7 +10,7 @@ const LINK_WORDS = {
   kept: ["下面是最后一次读到的账单，之后的变化这里看不到。未知就是未知，不是 0。", "Below is the last bill that was read here. Later changes are not in it. Unknown means unknown, not 0."],
   lost: ["页面上的内容可能已经变了。读不到的写“未知”，不是 0。", "What the page shows may have changed. What cannot be read is called unknown, not 0."],
   closed: ["现在不能下单、付款、签名或改动订单，也不会自动重连或重试。", "No order, payment, signature or change now. Nothing connects or tries again by itself."],
-  nothing: ["没有重复付款，没有签名，也没有自动重试任何操作。", "Nothing was paid again, signed or tried again."],
+  nothing: ["没有重复付款，没有签名，也没有自动重试。断开前没做完的操作已经停止，需要时请重新操作。", "Nothing was paid again, signed or tried again. What was not finished before that has stopped. Do it again yourself if you still want it."],
   unknown: ["付款未知的订单要按订单号逐单核对。弄清之前，不要重新下单。", "Look up the unknown ones by their order numbers. Do not order again before that is clear."]};
 // What the program said last, when that was, and what the page shows of a check that just passed.
 let linkSaid = null, linkSaidAt = 0, linkOpened = false, linkBusy = false;
@@ -70,8 +70,8 @@ function showLink() {
     else if (linkSaid) line(words, linkNothing());
     line(words, LINK_WORDS.closed);
   } else {
-    if (orders) line(words, ["共 " + orders.all + " 单：未结 " + orders.open + " 单，付款未知 " + orders.unknown + " 单。" + (orders.new ? "其中 " + orders.new + " 单是上次没有读到的。" : ""),
-      orders.all + " orders: " + orders.open + " open, " + orders.unknown + " with an unknown payment." + (orders.new ? " " + orders.new + " of them were not in what was read before." : "")], "link-count");
+    if (orders) line(words, ["共 " + orders.all + " 单：未结 " + orders.open + " 单，付款未知 " + orders.unknown + " 单。" + (orders.new == null ? "之前没有账单可以比较。" : orders.new ? "其中 " + orders.new + " 单是上次没有读到的。" : ""),
+      orders.all + " orders: " + orders.open + " open, " + orders.unknown + " with an unknown payment." + (orders.new == null ? " There was no earlier bill to compare them with." : orders.new ? " " + orders.new + " of them were not in what was read before." : "")], "link-count");
     line(words, LINK_WORDS.nothing);
     if (orders && orders.unknown) line(words, LINK_WORDS.unknown, "link-why");
   }

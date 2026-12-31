@@ -216,6 +216,7 @@ async function main() {
     await is("opened");
     same(await whole(), first);
     assert.deepEqual(await funds(), before, "no transaction and no coins");
+    if (look === "wide") fs.rmSync(path.join(kept, "x.json"));
     await fine("opened after no kept bill");
     await context.close();
   }

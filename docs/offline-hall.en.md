@@ -42,7 +42,9 @@ While it is connected, the program keeps a copy on this computer each time it ha
 | The same test wallet | The folder has another wallet, or the simulated wallet was switched to another account |
 | Orders and payments agree | A paid order is gone or ended differently. Or the history was just changing: press again a little later |
 
-The check only reads. It pays and signs nothing and does not finish what was under way before. When it has passed, the page says how many orders there are, how many are open and how many have an unknown payment.
+The check only reads. It pays and signs nothing. When it has passed, the page says how many orders there are, how many are open and how many have an unknown payment. Without a kept bill there is nothing to compare them with, and the page says that, too.
+
+**What was begun before the connection was lost does not go on afterwards.** A step that was not finished has stopped. It signed nothing and paid nothing. An answer by use that was being confirmed in steps stops as well. Look at the order or the bill first, and do it again if you still want it.
 
 **An unknown payment stays unknown.** Look up each of these orders by its number, and do not order again before that is clear, see [was it paid or not](payment-states.en.md).
 
@@ -65,5 +67,6 @@ node tests/offline_browser.cjs urls.json
 
 - A kept bill says what was read at that moment, not how things are now.
 - It has a checksum that finds damage. That does not protect against somebody who changes files in your folder on purpose.
+- Two test chains that were started in the same second have the same first block. The check of the chain cannot tell them apart then, only the comparison of the orders can.
 - The deadlines of paid orders go on on the test chain while you are offline. Read only does not stop them.
 - A check that passed means that the records agree with what was read before. It does not prove which model a seller used, and promises nothing about the quality.
