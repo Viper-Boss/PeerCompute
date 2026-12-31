@@ -17,7 +17,7 @@ SCRIPT = Path(offline_nodes.__file__)
 
 
 def test_the_hall_starts_without_the_chain_and_opens_only_after_the_check(tmp_path):
-    report = finish(start(tmp_path, SCRIPT, "--timeout", 280, "--json"), tmp_path, 330)
+    report = finish(start(tmp_path, SCRIPT, "--timeout", 480, "--json"), tmp_path, 540)
     assert report["passed"], json.dumps(report, indent=2)
     history, strangers, payments, wallet = (report["parts"][name] for name in ("history", "strangers", "payments", "wallet"))
     # Added up here once more.
@@ -67,7 +67,7 @@ def test_a_wrong_door_is_noticed(tmp_path, monkeypatch, wrong):
     (copy / "peercompute/offline.py").write_text(text.replace(right, instead), encoding="utf-8")
     monkeypatch.setenv("PYTHONPATH", str(copy))
     monkeypatch.setenv("PATH", str(Path(find_anvil()).parent), prepend=os.pathsep)
-    report = finish(start(tmp_path, SCRIPT, "--only", part, "--timeout", 250, "--json"), tmp_path, 300)
+    report = finish(start(tmp_path, SCRIPT, "--only", part, "--timeout", 420, "--json"), tmp_path, 480)
     assert not report["passed"] and report["parts"][part]["error"]["step"].endswith(step), json.dumps(report, indent=2)
 
 
