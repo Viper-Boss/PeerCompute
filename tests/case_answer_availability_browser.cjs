@@ -299,13 +299,30 @@ async function runViewport(browser, baseUrl, viewport, seen) {
     assert.equal(posts[posts.length - 1].with_answer, false);
   }
 
-  // 6. Mismatched fresh.order response: NO checkbox + warning + with_answer: false
-  caseHandler = () => ({status: 200, body: makeCaseView(ORDER_B, {answer: true})});
-  await btnA.click();
-  await fillAndConfirm(page, "mismatch-order", {expectExtra: false, expectWarn: true});
-  await waitFor(() => posts.length === 8, "post mismatch");
-  assert.equal(posts[7].order, ORDER_A);
-  assert.equal(posts[7].with_answer, false);
+  // 6. Strict view validation failures: wrong/omitted order, missing holds, non-boolean holds.answer
+  // -> NO checkbox + warning + with_answer: false
+  const omitKey = (obj, key) => {
+    const copy = {...obj};
+    delete copy[key];
+    return copy;
+  };
+  const invalidPayloads = [
+    ["mismatch-order", makeCaseView(ORDER_B, {answer: true})],
+    ["omitted-order", omitKey(makeCaseView(ORDER_A, {answer: true}), "order")],
+    ["missing-holds", omitKey(makeCaseView(ORDER_A, {answer: true}), "holds")],
+    ["non-boolean-answer-str", {...makeCaseView(ORDER_A, {answer: true}), holds: {files: true, answer: "true"}}],
+    ["non-boolean-answer-null", {...makeCaseView(ORDER_A, {answer: true}), holds: {files: true, answer: null}}],
+  ];
+  for (const [name, payload] of invalidPayloads) {
+    const beforePosts = posts.length;
+    caseHandler = () => ({status: 200, body: payload});
+    await btnA.click();
+    await fillAndConfirm(page, name, {expectExtra: false, expectWarn: true});
+    await waitFor(() => posts.length === beforePosts + 1, `post ${name}`);
+    assert.equal(posts[posts.length - 1].order, ORDER_A, `${name}: order`);
+    assert.equal(posts[posts.length - 1].with_answer, false, `${name}: with_answer`);
+  }
+  const postsAfterInvalid = posts.length;
 
   // 7. Cancel (button + Escape) and reopen -> fresh re-check
   const callsBeforeCancel = viewCalls.length;
@@ -322,7 +339,7 @@ async function runViewport(browser, baseUrl, viewport, seen) {
   await page.locator("dialog").waitFor({state: "detached"});
   assert.equal(await btnA.isDisabled(), false);
   assert.equal(viewCalls.length, callsBeforeCancel + 2);
-  assert.equal(posts.length, 8);
+  assert.equal(posts.length, postsAfterInvalid);
 
   // 8. Late detail pre-check after switching detail view to ORDER_B -> no stale modal, no POST, guard released
   let releaseStale = null;
@@ -342,7 +359,7 @@ async function runViewport(browser, baseUrl, viewport, seen) {
   await page.waitForTimeout(80);
   assert.equal(await page.locator("dialog").count(), 0, "stale modal must not appear after switching to ORDER_B");
   assert.equal(await btnA.isDisabled(), false, "guard must be released after stale abort");
-  assert.equal(posts.length, 8);
+  assert.equal(posts.length, postsAfterInvalid);
 
   // 9. Background loadCases() redraw while view() pre-check is pending does NOT abort active pre-check
   let releaseBg = null;
@@ -363,8 +380,8 @@ async function runViewport(browser, baseUrl, viewport, seen) {
   assert.equal(await page.locator(`#cases button[data-case-key='${keyA}']`).nth(0).isDisabled(), true);
   await releaseBg();
   await fillAndConfirm(page, "bg-redraw-ok", {expectExtra: false, expectWarn: false});
-  await waitFor(() => posts.length === 9, "post after bg redraw");
-  assert.equal(posts[8].with_answer, false);
+  await waitFor(() => posts.length === postsAfterInvalid + 1, "post after bg redraw");
+  assert.equal(posts[postsAfterInvalid].with_answer, false);
   assert.ok(viewCalls.length >= callsBeforeBg + 1);
 
   // 10. Double-click while view() pre-check is pending: only 1 view call, 1 dialog, 1 POST
@@ -386,8 +403,8 @@ async function runViewport(browser, baseUrl, viewport, seen) {
   await page.locator("dialog").waitFor({state: "visible"});
   assert.equal(await page.locator("dialog").count(), 1);
   await fillAndConfirm(page, "double-click-once", {expectExtra: true, checkExtra: true, expectWarn: false});
-  await waitFor(() => posts.length === 10, "post after double-click");
-  assert.equal(posts[9].with_answer, true);
+  await waitFor(() => posts.length === postsAfterInvalid + 2, "post after double-click");
+  assert.equal(posts[postsAfterInvalid + 1].with_answer, true);
 
   await checkNoOverflow(page, label + " final");
   await context.close();

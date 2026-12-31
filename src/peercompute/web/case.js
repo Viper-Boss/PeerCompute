@@ -185,15 +185,21 @@ async function enterCase(order, entry, holds) {
           readOk = false;
         }
         if (askSeq !== caseAskSeq || (typeof document !== "undefined" && typeof document.querySelector === "function" && document.querySelector("dialog[open]"))) return false;
-        const validOrder = Boolean(fresh && typeof fresh === "object" && (!("order" in fresh) || fresh.order === order));
-        if (!readOk || !validOrder) {
+        const validView = Boolean(
+          readOk
+          && fresh && typeof fresh === "object" && !Array.isArray(fresh)
+          && fresh.order === order
+          && fresh.holds && typeof fresh.holds === "object" && !Array.isArray(fresh.holds)
+          && typeof fresh.holds.answer === "boolean"
+        );
+        if (!validView) {
           canAttach = false;
           words.warn = (words.warn ? words.warn + " " : "") + "未能核实本机是否仍保留回答，本次登记不会附带回答原文。";
         } else {
-          canAttach = Boolean(fresh.holds && fresh.holds.answer === true);
+          canAttach = fresh.holds.answer === true;
         }
       } else {
-        canAttach = Boolean(holds && holds.answer === true);
+        canAttach = Boolean(holds && typeof holds === "object" && holds.answer === true);
       }
       if (!canAttach) delete words.extra;
     }

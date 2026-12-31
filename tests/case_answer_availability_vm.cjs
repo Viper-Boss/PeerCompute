@@ -512,12 +512,29 @@ async function run() {
     assert.equal(h.posts[0].body.with_answer, false);
   }
 
-  // 5. Mismatched fresh.order response (and null/primitive fresh): NO checkbox, warning shown, with_answer: false.
-  for (const payload of [
-    makeCaseView(ORDER_B, {side: "seller", holds: {files: true, answer: true}}),
-    null,
-    "bad-payload",
-  ]) {
+  // 5. Invalid/incomplete fresh view responses: missing/wrong order, non-object/array fresh,
+  // missing/null/array holds, non-boolean holds.answer -> NO checkbox, warning shown, with_answer: false.
+  const withoutKey = (obj, key) => {
+    const copy = {...obj};
+    delete copy[key];
+    return copy;
+  };
+  const invalidViews = [
+    ["omitted-order", withoutKey(makeCaseView(ORDER_A, {side: "seller", holds: {files: true, answer: true}}), "order")],
+    ["wrong-order", makeCaseView(ORDER_B, {side: "seller", holds: {files: true, answer: true}})],
+    ["fresh-null", null],
+    ["fresh-array", []],
+    ["fresh-string", "ok"],
+    ["missing-holds", withoutKey(makeCaseView(ORDER_A, {side: "seller", holds: {files: true, answer: true}}), "holds")],
+    ["holds-null", makeCaseView(ORDER_A, {side: "seller", holds: null})],
+    ["holds-array", makeCaseView(ORDER_A, {side: "seller", holds: []})],
+    ["answer-undefined", makeCaseView(ORDER_A, {side: "seller", holds: {files: true}})],
+    ["answer-null", makeCaseView(ORDER_A, {side: "seller", holds: {files: true, answer: null}})],
+    ["answer-string-true", makeCaseView(ORDER_A, {side: "seller", holds: {files: true, answer: "true"}})],
+    ["answer-number-1", makeCaseView(ORDER_A, {side: "seller", holds: {files: true, answer: 1}})],
+    ["answer-object", makeCaseView(ORDER_A, {side: "seller", holds: {files: true, answer: {}}})],
+  ];
+  for (const [name, payload] of invalidViews) {
     const h = createHarness({sellerSide: true, useRealAsk: true});
     await h.api.loadCases();
     await flushMicrotasks();
@@ -526,15 +543,16 @@ async function run() {
     const p = buttonsForKey(h.byId.cases, h, ORDER_A, "appeal")[0].click();
     await flushMicrotasks();
     const dialog = h.docBody.querySelector("dialog");
-    assert.ok(dialog);
-    assert.ok(!dialog.allText.includes(EXTRA_LABEL), "invalid/mismatched view must omit checkbox");
-    assert.ok(dialog.allText.includes(WARN_UNVERIFIED), "invalid/mismatched view must show warning");
-    confirmRealDialog(h, "mismatched-order");
+    assert.ok(dialog, `${name}: expected dialog`);
+    assert.ok(!dialog.allText.includes(EXTRA_LABEL), `${name}: invalid view must omit checkbox`);
+    assert.ok(dialog.allText.includes(WARN_UNVERIFIED), `${name}: invalid view must show warning`);
+    assert.equal(dialog.querySelectorAll("input").filter(i => i.type === "checkbox").length, 1, `${name}: only agree checkbox`);
+    confirmRealDialog(h, "invalid-" + name);
     await p;
     await flushMicrotasks();
-    assert.equal(h.posts.length, 1);
-    assert.equal(h.posts[0].body.order, ORDER_A);
-    assert.equal(h.posts[0].body.with_answer, false);
+    assert.equal(h.posts.length, 1, `${name}: expected 1 post`);
+    assert.equal(h.posts[0].body.order, ORDER_A, `${name}: expected ORDER_A`);
+    assert.equal(h.posts[0].body.with_answer, false, `${name}: expected with_answer: false`);
   }
 
   // 6. Late detail pre-check after switching Seller detail view to Order B: aborts cleanly, zero stale modal, zero POST, releases guard.
