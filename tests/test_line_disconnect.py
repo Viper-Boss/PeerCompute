@@ -74,20 +74,36 @@ def test_line_client_rst_and_truncated_body_are_silent_and_never_forwarded_or_co
         line.at("/v0/test", lose="request")
         with contextlib.redirect_stderr(buf):
             # 1. TCP RST mid-body
-            with socket.create_connection(("127.0.0.1", line.port), timeout=2) as sock:
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            sock = socket.create_connection(("127.0.0.1", line.port), timeout=2)
+            try:
                 sock.sendall(b"POST /v0/test HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 50\r\n\r\npartial")
+                assert _wait_until(lambda: line._active == 1)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            finally:
+                sock.close()
+            assert _wait_until(lambda: getattr(line, "_handled", 0) == 1 and line._active == 0)
+
             # 2. TCP FIN truncated body
-            with socket.create_connection(("127.0.0.1", line.port), timeout=2) as sock:
+            sock = socket.create_connection(("127.0.0.1", line.port), timeout=2)
+            try:
                 sock.sendall(b"POST /v0/test HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 50\r\n\r\n12345")
+                assert _wait_until(lambda: line._active == 1)
                 sock.shutdown(socket.SHUT_WR)
                 sock.recv(64)
+            finally:
+                sock.close()
+            assert _wait_until(lambda: getattr(line, "_handled", 0) == 2 and line._active == 0)
+
             # 3. TCP RST mid-request-line
-            with socket.create_connection(("127.0.0.1", line.port), timeout=2) as sock:
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            sock = socket.create_connection(("127.0.0.1", line.port), timeout=2)
+            try:
                 sock.sendall(b"POST /v0/")
-            assert _wait_until(lambda: getattr(line, "_active", 0) == 0)
-            time.sleep(0.1)
+                assert _wait_until(lambda: line._active == 1)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            finally:
+                sock.close()
+            assert _wait_until(lambda: getattr(line, "_handled", 0) == 3 and line._active == 0)
+
             assert buf.getvalue() == ""
             assert calls == []
             assert line.seen == []
@@ -199,6 +215,48 @@ def test_line_unexpected_exceptions_stay_visible_on_stderr():
                 sock.recv(64)
             assert _wait_until(lambda: "ValueError" in buf.getvalue())
             assert len(calls) == before_calls
+
+            # Callback raising disconnect-subclass errors must NOT be silently swallowed.
+            def raise_reset():
+                raise ConnectionResetError("callback-reset-bug")
+
+            def raise_pipe():
+                raise BrokenPipeError("callback-pipe-bug")
+
+            line.at("/v0/err-reset", act=raise_reset)
+            with pytest.raises(httpx.HTTPError):
+                httpx.get(f"{line.url}/v0/err-reset", timeout=2, trust_env=False)
+            assert _wait_until(lambda: "callback-reset-bug" in buf.getvalue() and "ConnectionResetError" in buf.getvalue())
+
+            line.at("/v0/err-pipe", act=raise_pipe)
+            with pytest.raises(httpx.HTTPError):
+                httpx.get(f"{line.url}/v0/err-pipe", timeout=2, trust_env=False)
+            assert _wait_until(lambda: "callback-pipe-bug" in buf.getvalue() and "BrokenPipeError" in buf.getvalue())
+
+            # Arbitrary RuntimeError from client.stream.__enter__ while closing must NOT be swallowed.
+            real_stream = line.client.stream
+
+            class BrokenStream:
+                def __enter__(self):
+                    raise RuntimeError("unexpected-closing-stream-bug")
+
+                def __exit__(self, *_):
+                    return False
+
+            def broken_stream(*args, **kwargs):
+                line._closing = True
+                return BrokenStream()
+
+            line.client.stream = broken_stream
+            try:
+                with pytest.raises(httpx.HTTPError):
+                    httpx.get(f"{line.url}/v0/err-stream", timeout=2, trust_env=False)
+                assert _wait_until(
+                    lambda: "unexpected-closing-stream-bug" in buf.getvalue() and "RuntimeError" in buf.getvalue()
+                )
+            finally:
+                line._closing = False
+                line.client.stream = real_stream
     finally:
         line.close()
         _stop_upstream(server, thread)

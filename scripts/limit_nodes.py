@@ -293,7 +293,7 @@ class Line:
         self._lock = threading.Lock()
         self._idle = threading.Condition(self._lock)
         self._closing = self._closed = False
-        self._active = 0
+        self._active = self._handled = 0
         self._active_sockets: set[socket.socket] = set()
         self._active_responses: set[httpx.Response] = set()
         self._close_timeout = close_timeout
@@ -301,12 +301,22 @@ class Line:
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def handle_one_request(self):
+                self._in_dispatch = False
                 try:
                     super().handle_one_request()
                 except _DISCONNECT:
+                    if self._in_dispatch:
+                        raise
                     self.close_connection = True
 
             def do_GET(self):
+                self._in_dispatch = True
+                self._serve_one()
+                self._in_dispatch = False
+
+            do_POST = do_GET
+
+            def _serve_one(self):
                 self.close_connection = True
                 length = int(self.headers.get("content-length") or 0)
                 if length < 0:
@@ -335,8 +345,8 @@ class Line:
                     got = stream.__enter__()
                 except httpx.HTTPError:
                     return
-                except RuntimeError:
-                    if outer._closing:
+                except RuntimeError as error:
+                    if outer._closing and client.is_closed and "client has been closed" in str(error):
                         return
                     raise
                 with outer._lock:
@@ -372,8 +382,6 @@ class Line:
                     with suppress(httpx.HTTPError):
                         stream.__exit__(None, None, None)
 
-            do_POST = do_GET
-
             def log_message(self, *_):
                 pass
 
@@ -393,13 +401,9 @@ class Line:
                     with outer._idle:
                         outer._active_sockets.discard(request)
                         outer._active -= 1
+                        outer._handled += 1
                         if outer._active == 0:
                             outer._idle.notify_all()
-
-            def handle_error(self, request, client_address):
-                if isinstance(sys.exc_info()[1], _DISCONNECT):
-                    return
-                super().handle_error(request, client_address)
 
         self.server = Server(("127.0.0.1", 0), Handler)
         self.port, self.client = self.server.server_port, client
