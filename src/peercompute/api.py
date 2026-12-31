@@ -224,9 +224,9 @@ class Requests:
         """Of the budget, which is for all requests. Open orders count with the most they can still cost.
 
         apart: also how much of it is paid by use, and how much belongs to requests for which no seller was chosen yet. The rest has a
-        fixed price."""
+        fixed price: `open` names those of them that are not over in these sums, for whoever shows them next to the orders."""
         self.require_list()
-        spent, held = Counter(), Counter()
+        spent, held, still_open = Counter(), Counter(), []
         for key, kind, order_id, cap, cost in self._sql("SELECT key, kind, order_id, cap, cost FROM requests"):
             final = cost is not None
             if not final and order_id:
@@ -238,9 +238,11 @@ class Requests:
                 spent[sort] += cost
             else:
                 held[sort] += cap if cost is None else cost
+                still_open += [order_id] if sort == "fixed" else []
         said = {"budget": self.budget and str(self.budget), "spent": str(spent.total()), "held": str(held.total()),
                 "left": None if self.budget is None else str(max(0, self.budget - spent.total() - held.total()))}
-        return said | {"by_use": {"spent": str(spent["by use"]), "held": str(held["by use"])}, "undecided": str(held["undecided"])} if apart else said
+        return said | {"by_use": {"spent": str(spent["by use"]), "held": str(held["by use"])}, "undecided": str(held["undecided"]),
+                       "open": still_open} if apart else said
 
     def counted(self) -> set[str] | None:
         """The orders that `used` is about. One with a fixed price is on record as well: who adds those up must not count it twice.
