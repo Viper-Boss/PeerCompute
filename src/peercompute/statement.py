@@ -261,6 +261,12 @@ class Statements:
         whole = self.history.collect()
         row = next((r for r in whole.rows if r["order"] == order_id), None)
         when = {"block": whole.block, "as_of": whole.as_of}
+        if row is None or row["at_is"] != "paid":
+            # No event of a payment is not enough to say that nothing was paid: somebody would order again. A node may have left it out.
+            there = next((o for _, c in self.history._found if (o := c.order(order_id, whole.block)).state != "None" and o.buyer == self.history.buyer), None)
+            if there is not None:
+                return blank(order_id, "differs", "contradiction", **when, **(_of_row(row) if row else {})) | {
+                    "at_most": str(there.amount), "state": "unknown", "checks": [{"name": "contract", "ok": False}]}
         if row is None:
             if known is None:
                 return None

@@ -166,6 +166,17 @@ def test_blocks_that_are_replaced_while_they_are_read(past, monkeypatch):
     assert said["why"] == "contradiction" and said["at_most"] == "1000" and {"name": "paid_in", "ok": False} in said["checks"] and said["events"]
 
 
+def test_a_payment_that_the_node_leaves_out_is_not_called_unpaid(past, monkeypatch):
+    """The quote is over and there is no event. Whoever is told that nothing was paid may order again."""
+    order, lost = past.order(amount=700), past.order("staged_market", "", record=False)
+    past.later(4000)
+    past.history._events.clear()
+    monkeypatch.setattr(type(past.history), "_read", lambda *_: [])
+    for number, most in ((order, "700"), (lost, str(CAP))):
+        said = nothing_is_said(of(past, number, lambda: ("failed", {"seller": "0x", "model": "tiny", "amount": "700"})), "differs")
+        assert (said["state"], said["why"], said["at_most"]) == ("unknown", "contradiction", most)
+
+
 def test_the_request_only_reads(past):
     order, open_ = past.order(amount=1000), past.order("staged", "")
     another = load_or_create_key(past.home.parent / "another")
