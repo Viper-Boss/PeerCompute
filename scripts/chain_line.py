@@ -193,7 +193,11 @@ class Quiet(BaseHTTPRequestHandler):
     protocol_version, disable_nagle_algorithm = "HTTP/1.1", True
 
     def body(self) -> bytes:
-        return self.rfile.read(int(self.headers.get("content-length") or 0))
+        promised = int(self.headers.get("content-length") or 0)
+        body = self.rfile.read(promised)
+        if len(body) < promised:
+            raise ConnectionResetError("the program at the other end was stopped while it asked")
+        return body
 
     def answer(self, body: bytes, status: int = 200) -> None:
         self.send_response(status)
