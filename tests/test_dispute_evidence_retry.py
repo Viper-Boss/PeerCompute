@@ -11,12 +11,16 @@ from types import SimpleNamespace
 
 import pytest
 from eth_utils import to_checksum_address
+from pydantic import ValidationError
 from web3.exceptions import ContractLogicError
 
 from peercompute import disputes
-from peercompute.chain import ChainError, NotSigned, Refused, Unsure
+from peercompute.chain import UNREACHABLE, ChainError, NotSigned, Refused, Unsure
 from peercompute.disputes import Case, DisputeError, Entry, Statement
+from peercompute.hall import DisputeWanted, Hall
+from peercompute.owner import AppealWanted, Owner
 from peercompute.protocol import new_salt, salted_digest
+from peercompute.provider import Refused as OwnerRefused
 
 ORDER = "0x" + "11" * 32
 ESCROW = to_checksum_address("0x" + "aa" * 20)
@@ -37,6 +41,7 @@ class FakeLedger:
         self.visible_count = 0
         self.sends: list[Statement] = []
         self.behaviors: list = []
+        self.case_errors: list[BaseException] = []
         self.output_digest = output_digest or salted_digest(ANS_SALT, ANS_TEXT)
 
     def reveal(self) -> None:
@@ -51,6 +56,8 @@ class FakeRegister:
         self.ledger = ledger
 
     def case(self, order: str, block: int | None = None) -> Case:
+        if self.ledger.case_errors:
+            raise self.ledger.case_errors.pop(0)
         return Case(
             order=order,
             now=100,
@@ -512,3 +519,308 @@ def test_legacy_v1_file_compatibility_and_private_permissions(env):
     answer_path = disputes._file(env.home, ORDER, "answer", 0)
     if os.name == "posix":
         assert _mode(answer_path) == 0o600
+
+
+def _make_hall(env, *, stream=None):
+    hall = object.__new__(Hall)
+    hall.chain = make_chain(BUYER)
+    hall.home = env.home
+    hall._by_use = lambda order_id: stream
+    purchase = SimpleNamespace(delivery=SimpleNamespace(output=ANS_TEXT, output_salt=ANS_SALT))
+    service = SimpleNamespace(chain=hall.chain)
+    hall._record = lambda order_id: (purchase, service)
+    hall.dispute = lambda order_id: {"order": order_id, "status": "answered"}
+    return hall
+
+
+def _make_owner(env, *, has_answer: bool = True):
+    owner = object.__new__(Owner)
+    owner.home = env.home
+    delivery_json = (
+        json.dumps({"output": ANS_TEXT, "output_salt": ANS_SALT, "output_digest": env.order.output_digest})
+        if has_answer
+        else None
+    )
+    row = {"delivery": delivery_json} if delivery_json is not None else None
+    store = SimpleNamespace(get=lambda order_id: row)
+    staged = SimpleNamespace(answer=lambda order_id: (ANS_TEXT, ANS_SALT) if has_answer else None)
+    owner.service = SimpleNamespace(chain=make_chain(SELLER), store=store, staged=staged)
+    return owner
+
+
+def _seed_appeal(env) -> None:
+    env.ledger.mined.append(Entry("appeal", SELLER, "0x" + "33" * 32, 0, block=1, index=0, at=50))
+    env.ledger.reveal()
+
+
+# 10. Strict schema keeps with_answer non-nullable on both buyer and seller models
+def test_with_answer_remains_strict_bool():
+    with pytest.raises(ValidationError):
+        DisputeWanted(entry="answer", text=ALPHA, with_answer=None, agreed=True)
+    with pytest.raises(ValidationError):
+        AppealWanted(order=ORDER, entry="appeal", text=ALPHA, with_answer=None, agreed=True)
+
+
+# 11. Buyer Hall.enter (fixed-price and metered stream): omitted vs explicit with_answer
+@pytest.mark.parametrize("mode", ["fixed", "stream"])
+def test_hall_enter_omitted_vs_explicit_with_answer_with_attachment(env, monkeypatch, mode):
+    _seed_appeal(env)
+    stream = (
+        SimpleNamespace(text=ANS_TEXT, end=SimpleNamespace(output_salt=ANS_SALT), problems=[])
+        if mode == "stream"
+        else None
+    )
+    if mode == "fixed":
+        monkeypatch.setattr(
+            "peercompute.hall.SavedAnswer.of",
+            lambda purchase: SimpleNamespace(viewable=True),
+        )
+    hall = _make_hall(env, stream=stream)
+    path = disputes._file(env.home, ORDER, "answer", 0)
+
+    # First submission attaches the answer, receipt lost & lagged
+    env.ledger.behaviors.append("mine_hidden_and_lose")
+    with pytest.raises(ConnectionError):
+        hall.enter(ORDER, DisputeWanted(entry="answer", text=ALPHA, with_answer=True, agreed=True))
+
+    original_bytes = path.read_bytes()
+    original_stmt = Statement.load(path)
+    assert original_stmt.output == ANS_TEXT
+    assert original_stmt.output_salt == ANS_SALT
+    assert len(env.ledger.sends) == 1
+
+    # While undetermined: omitted OR explicit with_answer=False both raise in_progress and preserve file & salt
+    for body in (
+        {"entry": "answer", "text": ALPHA, "agreed": True},
+        {"entry": "answer", "text": ALPHA, "with_answer": False, "agreed": True},
+    ):
+        with pytest.raises(DisputeError) as exc:
+            hall.enter(ORDER, DisputeWanted(**body))
+        assert exc.value.code == "in_progress"
+        assert path.read_bytes() == original_bytes
+        assert Statement.load(path).salt == original_stmt.salt
+        assert len(env.ledger.sends) == 1
+
+    # Once entered on chain: omitted with_answer returns already=True without rewriting, deleting, leaking, or resending
+    env.ledger.reveal()
+    writes = []
+    monkeypatch.setattr(disputes, "write_private", lambda p, text: writes.append(p))
+
+    done = hall.enter(ORDER, DisputeWanted(entry="answer", text=ALPHA, agreed=True))
+    assert done["already"] is True
+    assert ANS_TEXT not in json.dumps(done)
+    assert ANS_SALT not in json.dumps(done)
+    assert writes == []
+    assert path.exists() and path.read_bytes() == original_bytes
+    assert len(env.ledger.sends) == 1
+
+    # Explicit with_answer=False MUST fail with already_entered without modifying file
+    with pytest.raises(DisputeError) as refused:
+        hall.enter(ORDER, DisputeWanted(entry="answer", text=ALPHA, with_answer=False, agreed=True))
+    assert refused.value.code == "already_entered"
+    assert path.read_bytes() == original_bytes
+    assert len(env.ledger.sends) == 1
+
+
+@pytest.mark.parametrize("mode", ["fixed", "stream"])
+def test_hall_enter_already_entered_without_attachment(env, monkeypatch, mode):
+    _seed_appeal(env)
+    stream = (
+        SimpleNamespace(text=ANS_TEXT, end=SimpleNamespace(output_salt=ANS_SALT), problems=[])
+        if mode == "stream"
+        else None
+    )
+    if mode == "fixed":
+        monkeypatch.setattr(
+            "peercompute.hall.SavedAnswer.of",
+            lambda purchase: SimpleNamespace(viewable=True),
+        )
+    hall = _make_hall(env, stream=stream)
+    path = disputes._file(env.home, ORDER, "answer", 0)
+
+    env.ledger.behaviors.append("mine_visible")
+    first = hall.enter(ORDER, DisputeWanted(entry="answer", text=ALPHA, agreed=True))
+    assert first["already"] is False
+    original_bytes = path.read_bytes()
+    assert Statement.load(path).output is None
+
+    # Omitted with_answer returns already=True
+    retry = hall.enter(ORDER, DisputeWanted(entry="answer", text=ALPHA, agreed=True))
+    assert retry["already"] is True
+    assert path.read_bytes() == original_bytes
+    assert len(env.ledger.sends) == 1
+
+    # Explicit with_answer=True fails with already_entered
+    with pytest.raises(DisputeError) as refused:
+        hall.enter(ORDER, DisputeWanted(entry="answer", text=ALPHA, with_answer=True, agreed=True))
+    assert refused.value.code == "already_entered"
+    assert path.read_bytes() == original_bytes
+    assert len(env.ledger.sends) == 1
+
+
+# 12. Seller Owner.appeal: omitted vs explicit with_answer (with and without attachment)
+def test_owner_appeal_omitted_vs_explicit_with_answer_with_attachment(env, monkeypatch):
+    owner = _make_owner(env, has_answer=True)
+    monkeypatch.setattr(
+        "peercompute.owner.Delivery.model_validate_json",
+        lambda raw: SimpleNamespace(**json.loads(raw)),
+    )
+    path = disputes._file(env.home, ORDER, "appeal", 0)
+
+    # First submission attaches answer, receipt lost & lagged
+    env.ledger.behaviors.append("mine_hidden_and_lose")
+    with pytest.raises(ConnectionError):
+        owner.appeal(AppealWanted(order=ORDER, entry="appeal", text=ALPHA, with_answer=True, agreed=True))
+
+    original_bytes = path.read_bytes()
+    original_stmt = Statement.load(path)
+    assert original_stmt.output == ANS_TEXT
+    assert len(env.ledger.sends) == 1
+
+    # While undetermined: omitted OR explicit with_answer=False both raise 409 dispute_in_progress
+    for body in (
+        {"order": ORDER, "entry": "appeal", "text": ALPHA, "agreed": True},
+        {"order": ORDER, "entry": "appeal", "text": ALPHA, "with_answer": False, "agreed": True},
+    ):
+        with pytest.raises(OwnerRefused) as exc:
+            owner.appeal(AppealWanted(**body))
+        assert exc.value.status == 409 and exc.value.code == "dispute_in_progress"
+        assert path.read_bytes() == original_bytes
+        assert Statement.load(path).salt == original_stmt.salt
+        assert len(env.ledger.sends) == 1
+
+    # Once visible: omitted with_answer returns already=True without rewriting, deleting, leaking, or resending
+    env.ledger.reveal()
+    writes = []
+    monkeypatch.setattr(disputes, "write_private", lambda p, text: writes.append(p))
+
+    done = owner.appeal(AppealWanted(order=ORDER, entry="appeal", text=ALPHA, agreed=True))
+    assert done["already"] is True
+    assert done["digest"] == original_stmt.digest()
+    assert ANS_TEXT not in json.dumps(done)
+    assert ANS_SALT not in json.dumps(done)
+    assert writes == []
+    assert path.exists() and path.read_bytes() == original_bytes
+    assert len(env.ledger.sends) == 1
+
+    # Explicit with_answer=False MUST fail with 409 dispute_already_entered without modifying file
+    with pytest.raises(OwnerRefused) as refused:
+        owner.appeal(AppealWanted(order=ORDER, entry="appeal", text=ALPHA, with_answer=False, agreed=True))
+    assert refused.value.status == 409 and refused.value.code == "dispute_already_entered"
+    assert path.read_bytes() == original_bytes
+    assert len(env.ledger.sends) == 1
+
+
+def test_owner_appeal_already_entered_without_attachment(env, monkeypatch):
+    owner = _make_owner(env, has_answer=True)
+    monkeypatch.setattr(
+        "peercompute.owner.Delivery.model_validate_json",
+        lambda raw: SimpleNamespace(**json.loads(raw)),
+    )
+    path = disputes._file(env.home, ORDER, "appeal", 0)
+
+    env.ledger.behaviors.append("mine_visible")
+    first = owner.appeal(AppealWanted(order=ORDER, entry="appeal", text=ALPHA, agreed=True))
+    assert first["already"] is False
+    original_bytes = path.read_bytes()
+
+    retry = owner.appeal(AppealWanted(order=ORDER, entry="appeal", text=ALPHA, agreed=True))
+    assert retry["already"] is True
+    assert path.read_bytes() == original_bytes
+    assert len(env.ledger.sends) == 1
+
+    with pytest.raises(OwnerRefused) as refused:
+        owner.appeal(AppealWanted(order=ORDER, entry="appeal", text=ALPHA, with_answer=True, agreed=True))
+    assert refused.value.status == 409 and refused.value.code == "dispute_already_entered"
+    assert path.read_bytes() == original_bytes
+    assert len(env.ledger.sends) == 1
+
+
+# 13. Legacy v1 file WITH attachment + omitted output
+def test_legacy_v1_file_with_attachment_and_omitted_output(env, monkeypatch):
+    path = disputes._file(env.home, ORDER, "appeal", 0)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    legacy_salt = new_salt()
+    legacy_payload = {
+        "version": 1,
+        "order": ORDER,
+        "escrow": ESCROW,
+        "by": SELLER,
+        "kind": "appeal",
+        "position": 0,
+        "text": ALPHA,
+        "output": ANS_TEXT,
+        "output_salt": ANS_SALT,
+        "salt": legacy_salt,
+    }
+    legacy_bytes = json.dumps(legacy_payload).encode("utf-8")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(legacy_bytes)
+    expected_stmt = Statement.load(path)
+
+    # Undetermined: omitted output raises in_progress and preserves legacy file & salt
+    with pytest.raises(DisputeError) as pending:
+        disputes.submit(env.chain, env.home, "appeal", ORDER, ALPHA)
+    assert pending.value.code == "in_progress"
+    assert path.read_bytes() == legacy_bytes
+    assert Statement.load(path).salt == legacy_salt
+
+    # Entered on chain: omitted output returns already=True without rewriting, deleting, leaking, or sending
+    env.ledger.mined.append(
+        Entry("appeal", SELLER, expected_stmt.digest(), 0, block=1, index=0, at=100)
+    )
+    env.ledger.reveal()
+    writes = []
+    monkeypatch.setattr(disputes, "write_private", lambda p, text: writes.append(p))
+
+    done = disputes.submit(env.chain, env.home, "appeal", ORDER, ALPHA)
+    assert done["already"] is True
+    assert done["digest"] == expected_stmt.digest()
+    assert ANS_TEXT not in json.dumps(done)
+    assert writes == []
+    assert path.read_bytes() == legacy_bytes
+    assert len(env.ledger.sends) == 0
+
+
+# 14. Refused + RPC becomes UNREACHABLE during _find MUST NOT delete newly created file
+def test_refused_with_unreachable_find_preserves_new_file(env):
+    path = disputes._file(env.home, ORDER, "appeal", 0)
+    unreachable_exc = next(
+        (cls for cls in UNREACHABLE if issubclass(cls, ConnectionError)),
+        UNREACHABLE[0],
+    )("rpc down during _find")
+
+    def refuse_then_disconnect(ledger, said):
+        ledger.case_errors.append(unreachable_exc)
+        raise Refused("maybe refused")
+
+    env.ledger.behaviors.append(refuse_then_disconnect)
+
+    with pytest.raises(Refused):
+        disputes.submit(env.chain, env.home, "appeal", ORDER, ALPHA)
+
+    assert path.exists()
+    stmt = Statement.load(path)
+    assert stmt.text == ALPHA
+    # Different text must still be refused as in_progress to avoid re-salting
+    with pytest.raises(DisputeError) as exc:
+        disputes.submit(env.chain, env.home, "appeal", ORDER, BETA)
+    assert exc.value.code == "in_progress"
+    assert Statement.load(path).salt == stmt.salt
+
+
+# 15. Definite Refused + RPC reachable + absent deletes newly created file for clean recovery
+def test_refused_with_reachable_find_absent_deletes_new_file_and_recovers(env):
+    path = disputes._file(env.home, ORDER, "appeal", 0)
+    env.ledger.behaviors.extend([Refused("NotAllowed"), "mine_visible"])
+
+    with pytest.raises(Refused):
+        disputes.submit(env.chain, env.home, "appeal", ORDER, ALPHA)
+
+    assert not path.exists()
+
+    done = disputes.submit(env.chain, env.home, "appeal", ORDER, BETA)
+    assert done["already"] is False
+    assert path.exists()
+    assert Statement.load(path).text == BETA
