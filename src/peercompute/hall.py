@@ -269,7 +269,10 @@ class Hall:
         Nobody else's figures are in it. `pace` compares them with what the seller says of the same day."""
         found: dict[str, list] = {}
         for buyer in self.streams.buyers.values():
-            for at, order_id in sorted(buyer.dated(), reverse=True)[:50]:
+            dated = []
+            with suppress(OSError):  # the market is there without them, too
+                dated = buyer.dated()
+            for at, order_id in sorted(dated, reverse=True)[:50]:
                 try:
                     stream = buyer.record(order_id)
                 except BuyerError:

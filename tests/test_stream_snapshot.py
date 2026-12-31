@@ -184,7 +184,7 @@ def test_a_record_that_is_removed_while_the_folder_is_read(purse, kind, monkeypa
     one.yes(ONE)
     until(lambda: one.chain.order(one.order).state == "Delivered")
     done(one)
-    real, gone = Path.glob, one.buyer.orders / f"0x{'7' * 64}.json"
-    monkeypatch.setattr(Path, "glob", lambda self, *a, **more: [*real(self, *a, **more), *([gone] if self == one.buyer.orders else [])])
+    real, gone = Path.iterdir, one.buyer.orders / f"0x{'7' * 64}.json"
+    monkeypatch.setattr(Path, "iterdir", lambda self: [*real(self), *([gone] if self == one.buyer.orders else [])])
     said = one.said("GET", "streams")
     assert [o["order"] for o in said["orders"]] == [one.order] and said["total"] == 1
