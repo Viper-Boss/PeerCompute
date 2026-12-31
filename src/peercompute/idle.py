@@ -182,11 +182,24 @@ class IdleGuard:
         self.service.close_for_owner(retry=retry_release)
         return False
 
-    def _other_pool_in_use(self) -> bool:
-        check = getattr(self.service, "other_pool_in_use", None)
+    def _clear_guard_error(self) -> None:
+        clear = getattr(self.service, "clear_guard_error", None)
+        if callable(clear):
+            clear()
+
+    def _pool_diagnosis(self) -> tuple[bool, bool]:
+        """Return (pool_unavailable, other_in_use) without mutating pool state."""
+        check = getattr(self.service, "pool_diagnosis", None)
         if callable(check):
-            return bool(check())
-        return not self.service.pool_free()
+            diag = check()
+            return bool(diag.unavailable), bool(diag.other_in_use)
+        check_other = getattr(self.service, "other_pool_in_use", None)
+        if callable(check_other):
+            return False, bool(check_other())
+        return False, not self.service.pool_free()
+
+    def _other_pool_in_use(self) -> bool:
+        return self._pool_diagnosis()[1]
 
     def _guard_open_reasons(self) -> list[str]:
         paused_by_owner = getattr(self.service, "paused_by_owner", None)
@@ -204,17 +217,22 @@ class IdleGuard:
     def tick(self) -> None:
         """Once a second, from one thread. The chain may be slow, so it is never waited for under the lock: others
         must be able to close the provider meanwhile."""
-        if self.ready(retry_release=True) and not self.service.open_by_guard:
+        if not self.ready(retry_release=True):
+            self._clear_guard_error()
+        elif not self.service.open_by_guard:
             if getattr(self.service, "releasing_reservations", False):
                 self.service.close_for_owner(retry=True)
             if self._steady():
                 if getattr(self.service, "releasing_reservations", False) or not self.service.pool_free():
+                    self._clear_guard_error()
                     self.reasons = ["the shared hardware is in use"]
                 elif not self.service.open_for_guard():
                     self.reasons = self._guard_open_reasons()
                 elif self.ready():  # the owner may have come back while the chain was asked
                     self._closed_since = None
                     log.info("open: this computer is idle")
+            else:
+                self._clear_guard_error()
         if self._closed_since is None and not self.service.open_by_guard:  # paused by hand
             self._closed_since = self._clock()
         self._list()
@@ -289,24 +307,22 @@ class IdleGuard:
             if code not in codes:
                 codes.append(code)
 
-        if bool(getattr(self.service, "paused_by_owner", False)):
+        paused_by_owner = bool(getattr(self.service, "paused_by_owner", False))
+        if paused_by_owner:
             add("manual_pause")
         if not is_open:
             last_error = getattr(self.service, "last_guard_error", None)
-            if last_error == "chain_unavailable":
+            if last_error == "chain_unavailable" and not paused_by_owner:
                 add("chain_unreachable")
             elif last_error == "owner_unreachable":
                 add("owner_unreachable")
         releasing = bool(getattr(self.service, "releasing_reservations", False))
         if releasing:
             add("releasing")
-        if not is_open:
-            if releasing:
-                if self._other_pool_in_use():
-                    add("shared_hardware_in_use")
-            elif not self.service.pool_free():
-                add("shared_hardware_in_use")
-        elif self._other_pool_in_use() and not self.service.pool_free():
+        pool_unavailable, other_in_use = self._pool_diagnosis()
+        if pool_unavailable:
+            add("shared_pool_unavailable")
+        elif other_in_use:
             add("shared_hardware_in_use")
         live = self._look()
         for reason in live:

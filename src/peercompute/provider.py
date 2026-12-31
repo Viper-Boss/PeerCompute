@@ -18,7 +18,7 @@ from .backends import Backend, BackendError
 from .chain import UNREACHABLE, Chain, ChainError, Order
 from .config import ProviderConfig
 from .fleet import Gateway, NoMajority, SeatProof
-from .load_report import MIN_SAMPLES
+from .load_report import MIN_SAMPLES, PoolDiagnosis
 from .negotiation import Desk
 from .performance import Performance, summary
 from .pricing import PriceRule
@@ -198,6 +198,7 @@ class ProviderService:
         """By the owner. Nothing but the owner ends it."""
         with self._pausing:
             self.store.put("paused_by_guard", 0)
+            self._last_guard_error = None
             self.paused = True
 
     # A pause made by the idle guard is an ordinary one, with the same refunds, but it remembers who made it.
@@ -303,6 +304,7 @@ class ProviderService:
         releasing = False
         try:
             with self._pausing:
+                self._last_guard_error = None
                 if not self.paused:
                     self._releasing += 1
                     releasing = True
@@ -344,8 +346,15 @@ class ProviderService:
         self._last_guard_error = self._classify_guard_error("")
         return False
 
+    def clear_guard_error(self) -> None:
+        with self._pausing:
+            self._last_guard_error = None
+
     def pool_free(self) -> bool:
         return self._slots.pool_free()
+
+    def pool_diagnosis(self) -> PoolDiagnosis:
+        return self._slots.pool_diagnosis()
 
     def other_pool_in_use(self) -> bool:
         return self._slots.other_pool_in_use()
@@ -386,6 +395,7 @@ class ProviderService:
                 raise Refused(503, "still_paused", "the admin port has ended; restart the provider first")
             if self.guard is not None and not guard:  # the owner allows it again; the guard decides when
                 self.store.put("paused_by_guard", 1)
+                self._last_guard_error = None
                 return
             if self._releasing > 0 or not self._reconcile_pending_releases():
                 raise Refused(503, "still_paused", "closing previous reservations; retry")
@@ -406,6 +416,7 @@ class ProviderService:
                 log.warning("still paused: cannot check paid orders: %s", type(error).__name__)
                 raise Refused(503, "still_paused", "cannot check paid orders on the test chain; retry") from None
             self._slots.back()
+            self._last_guard_error = None
             self._mode = "open"
             log.info("taking orders again, for payments after block %s", block)
             for order_id in refunds:

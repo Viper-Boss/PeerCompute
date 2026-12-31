@@ -1,5 +1,6 @@
 """Seller local idle status distinctions, coexistence, UTC rollover, compatibility, and public privacy."""
 
+import json
 import time
 
 from conftest import CONFIG, PRICE, START
@@ -11,8 +12,9 @@ from test_nodes import CARD
 from peercompute import devchain, idle, load_report, nodes
 from peercompute.backends import SimulatedBackend
 from peercompute.buyer import BuyerService
+from peercompute.card import CardPool
 from peercompute.chain import Chain, ChainError
-from peercompute.config import ProviderConfig
+from peercompute.config import CardConfig, ProviderConfig
 from peercompute.load_report import LoadReport
 from peercompute.local import load_or_create_key
 from peercompute.nodes import Pool
@@ -35,6 +37,7 @@ FORBIDDEN_PUBLIC_TERMS = (
     "chain_unreachable",
     "owner_unreachable",
     "shared_hardware_in_use",
+    "shared_pool_unavailable",
     "outside_hours",
     "paused_by_owner",
     "last_guard_error",
@@ -527,3 +530,287 @@ def test_fake_service_double_and_obstacle_codes(tmp_path):
 
     report = LoadReport(1, pool=MinimalPool())
     assert report.other_pool_in_use() is True
+    assert report.pool_diagnosis() == load_report.PoolDiagnosis(
+        unavailable=False, other_in_use=True, pool_full=True
+    )
+
+    # Fake pool whose active_holds() explicitly returns None -> shared_pool_unavailable, not other_in_use.
+    class UnavailablePool:
+        limit = 1
+
+        def active_holds(self, max_entries=None):
+            return None
+
+        def state(self):
+            return (1, 0, None)
+
+    unavail_report = LoadReport(1, pool=UnavailablePool())
+    assert unavail_report.other_pool_in_use() is False
+    assert unavail_report.pool_diagnosis() == load_report.PoolDiagnosis(
+        unavailable=True, other_in_use=False, pool_full=True
+    )
+
+
+def test_shared_pool_unavailable_recovery_and_readonly_state(rpc, tmp_path, monkeypatch):
+    env = _build_env(rpc, tmp_path, monkeypatch, pool_concurrency=1)
+    try:
+        state_path = env["pool_dir"] / "state.json"
+        env["pool_dir"].mkdir(parents=True, exist_ok=True)
+
+        # 1. Expired hold in state.json: diagnostic reads MUST NOT prune or touch bytes/mtime.
+        expired_payload = json.dumps({"holds": {"expired-other": int(env["now"]()) - 60}, "runs": {}})
+        state_path.write_text(expired_payload, encoding="utf-8")
+        before_bytes = state_path.read_bytes()
+        before_mtime_ns = state_path.stat().st_mtime_ns
+
+        write_calls = []
+        real_write = Pool._write
+
+        def spy_write(self, holds, runs):
+            if self.folder == env["pool_dir"]:
+                write_calls.append((holds, runs))
+            return real_write(self, holds, runs)
+
+        monkeypatch.setattr(Pool, "_write", spy_write)
+        v_status = env["alice_svc"].status()["idle"]
+        v_view = env["alice_guard"].view()
+        _assert_legacy_schema(v_status)
+        _assert_legacy_schema(v_view)
+        assert write_calls == []
+        assert state_path.read_bytes() == before_bytes
+        assert state_path.stat().st_mtime_ns == before_mtime_ns
+        assert "shared_pool_unavailable" not in v_status["status_reasons"]
+        assert "shared_hardware_in_use" not in v_status["status_reasons"]
+        monkeypatch.setattr(Pool, "_write", real_write)
+
+        # 2. Corrupt state.json -> shared_pool_unavailable (never shared_hardware_in_use).
+        state_path.write_text("{corrupt", encoding="utf-8")
+        env["settle_and_tick"]()
+        v = env["alice_svc"].status()["idle"]
+        _assert_legacy_schema(v)
+        assert v["open"] is False
+        assert "shared_pool_unavailable" in v["status_reasons"]
+        assert "shared_hardware_in_use" not in v["status_reasons"]
+        _assert_public_clean(env, expect_quote_ok=False)
+
+        # 3. Recover state.json -> clears shared_pool_unavailable.
+        state_path.write_text(json.dumps({"holds": {}, "runs": {}}), encoding="utf-8")
+        env["settle_and_tick"]()
+        v = env["alice_svc"].status()["idle"]
+        _assert_legacy_schema(v)
+        assert v["open"] is True
+        assert "shared_pool_unavailable" not in v["status_reasons"]
+        assert "shared_hardware_in_use" not in v["status_reasons"]
+        _assert_public_clean(env, expect_quote_ok=True)
+
+        # 4. active_holds() returning None -> shared_pool_unavailable (never shared_hardware_in_use).
+        real_active_holds = Pool.active_holds
+        monkeypatch.setattr(Pool, "active_holds", lambda self, max_entries=None: None)
+        v = env["alice_svc"].status()["idle"]
+        _assert_legacy_schema(v)
+        assert "shared_pool_unavailable" in v["status_reasons"]
+        assert "shared_hardware_in_use" not in v["status_reasons"]
+        _assert_public_clean(env, expect_quote_ok=True)
+        monkeypatch.setattr(Pool, "active_holds", real_active_holds)
+    finally:
+        env["alice_store"].close()
+        env["bob_store"].close()
+
+
+def test_full_pool_own_hold_vs_other_node(rpc, tmp_path, monkeypatch):
+    env = _build_env(rpc, tmp_path, monkeypatch, pool_concurrency=1)
+    try:
+        env["settle_and_tick"]()
+        assert env["alice_svc"].open_by_guard is True
+
+        # Own hold fills the single-slot pool -> neither shared_pool_unavailable nor shared_hardware_in_use.
+        alice_offer = env["buyer"].request_offer(env["alice_url"], PRICE)
+        alice_kept = env["buyer"].reserve(env["alice_url"], alice_offer)
+        assert env["pool"].state()[:2] == (0, 1)
+        v = env["alice_svc"].status()["idle"]
+        _assert_legacy_schema(v)
+        assert "shared_pool_unavailable" not in v["status_reasons"]
+        assert "shared_hardware_in_use" not in v["status_reasons"]
+
+        # Own running slot fills the single-slot pool -> neither shared_pool_unavailable nor shared_hardware_in_use.
+        ticket = env["alice_svc"]._slots.acquire(key=alice_kept.orderId)
+        assert ticket is not None
+        assert env["pool"].state()[:2] == (1, 0)
+        v = env["alice_svc"].status()["idle"]
+        assert "shared_pool_unavailable" not in v["status_reasons"]
+        assert "shared_hardware_in_use" not in v["status_reasons"]
+        env["alice_svc"]._slots.release(ticket)
+        assert env["pool"].state()[:2] == (0, 0)
+
+        # Other node fills the single-slot pool -> shared_hardware_in_use.
+        bob_offer = env["rival"].request_offer(env["bob_url"], PRICE)
+        bob_kept = env["rival"].reserve(env["bob_url"], bob_offer)
+        assert env["pool"].state()[:2] == (0, 1)
+        v = env["alice_svc"].status()["idle"]
+        _assert_legacy_schema(v)
+        assert "shared_hardware_in_use" in v["status_reasons"]
+        assert "shared_pool_unavailable" not in v["status_reasons"]
+        env["rival"].release(env["bob_url"], bob_kept.orderId)
+    finally:
+        env["alice_store"].close()
+        env["bob_store"].close()
+
+
+def test_unreadable_coexistence_with_releasing_and_manual_pause(rpc, tmp_path, monkeypatch):
+    env = _build_env(rpc, tmp_path, monkeypatch, pool_concurrency=2)
+    try:
+        env["settle_and_tick"]()
+        alice_offer = env["buyer"].request_offer(env["alice_url"], PRICE)
+        env["buyer"].reserve(env["alice_url"], alice_offer)
+        assert env["pool"].state()[:2] == (0, 1)
+
+        real_write = _fail_pool_write(monkeypatch, env["pool_dir"])
+        env["alice_svc"].close_for_owner(retry=True)
+        assert env["alice_svc"].releasing_reservations is True
+
+        # releasing + unreadable -> BOTH releasing AND shared_pool_unavailable (never shared_hardware_in_use).
+        state_path = env["pool_dir"] / "state.json"
+        saved_state = state_path.read_text(encoding="utf-8")
+        state_path.write_text("{broken", encoding="utf-8")
+        v = env["alice_svc"].status()["idle"]
+        _assert_legacy_schema(v)
+        assert "releasing" in v["status_reasons"]
+        assert "shared_pool_unavailable" in v["status_reasons"]
+        assert "shared_hardware_in_use" not in v["status_reasons"]
+        _assert_public_clean(env, expect_quote_ok=False)
+
+        # manual_pause + releasing + unreadable -> all three present, no shared_hardware_in_use.
+        env["alice_svc"].pause()
+        v = env["alice_svc"].status()["idle"]
+        _assert_legacy_schema(v)
+        assert {"manual_pause", "releasing", "shared_pool_unavailable"}.issubset(set(v["status_reasons"]))
+        assert "shared_hardware_in_use" not in v["status_reasons"]
+        _assert_public_clean(env, expect_quote_ok=False)
+
+        # Restore state.json while still releasing and manually paused -> clears shared_pool_unavailable.
+        state_path.write_text(saved_state, encoding="utf-8")
+        v = env["alice_svc"].status()["idle"]
+        assert "manual_pause" in v["status_reasons"]
+        assert "releasing" in v["status_reasons"]
+        assert "shared_pool_unavailable" not in v["status_reasons"]
+        assert "shared_hardware_in_use" not in v["status_reasons"]
+
+        # Clean up pending release so teardown is tidy.
+        monkeypatch.setattr(Pool, "_write", real_write)
+        env["alice_svc"].close_for_owner(retry=True)
+    finally:
+        env["alice_store"].close()
+        env["bob_store"].close()
+
+
+def test_stale_last_guard_error_cleared_across_transitions(rpc, tmp_path, monkeypatch):
+    env = _build_env(rpc, tmp_path, monkeypatch, pool_concurrency=1, hours=PRIVATE_HOURS)
+    try:
+        real_height = env["alice_chain"].height
+        state_path = env["pool_dir"] / "state.json"
+
+        def trigger_chain_unreachable():
+            env["minute"][0] = 3 * 60 + 18  # inside PRIVATE_HOURS
+            env["alice_svc"].resume()
+            monkeypatch.setattr(env["alice_chain"], "height", lambda: (_ for _ in ()).throw(ChainError("rpc down")))
+            env["settle_and_tick"]()
+            v = env["alice_svc"].status()["idle"]
+            assert env["alice_svc"].last_guard_error == "chain_unavailable"
+            assert v["status_reasons"] == ["chain_unreachable"]
+            monkeypatch.setattr(env["alice_chain"], "height", real_height)
+
+        # (a) chain_unreachable -> manual pause
+        trigger_chain_unreachable()
+        env["alice_svc"].pause()
+        assert env["alice_svc"].last_guard_error is None
+        v = env["alice_svc"].status()["idle"]
+        assert "manual_pause" in v["status_reasons"]
+        assert "chain_unreachable" not in v["status_reasons"]
+
+        # (b) chain_unreachable -> outside_hours
+        trigger_chain_unreachable()
+        env["minute"][0] = 600  # outside 03:17-03:19
+        env["settle_and_tick"]()
+        assert env["alice_svc"].last_guard_error is None
+        v = env["alice_svc"].status()["idle"]
+        assert "outside_hours" in v["status_reasons"]
+        assert "chain_unreachable" not in v["status_reasons"]
+
+        # (c) chain_unreachable -> shared_pool_unavailable
+        trigger_chain_unreachable()
+        env["pool_dir"].mkdir(parents=True, exist_ok=True)
+        state_path.write_text("{corrupt", encoding="utf-8")
+        env["settle_and_tick"]()
+        assert env["alice_svc"].last_guard_error is None
+        v = env["alice_svc"].status()["idle"]
+        assert "shared_pool_unavailable" in v["status_reasons"]
+        assert "chain_unreachable" not in v["status_reasons"]
+        assert "shared_hardware_in_use" not in v["status_reasons"]
+        _assert_public_clean(env, expect_quote_ok=False)
+        state_path.write_text(json.dumps({"holds": {}, "runs": {}}), encoding="utf-8")
+
+        # (d) chain_unreachable -> shared_hardware_in_use
+        trigger_chain_unreachable()
+        bob_offer = env["rival"].request_offer(env["bob_url"], PRICE)
+        bob_kept = env["rival"].reserve(env["bob_url"], bob_offer)
+        env["settle_and_tick"]()
+        assert env["alice_svc"].last_guard_error is None
+        v = env["alice_svc"].status()["idle"]
+        assert "shared_hardware_in_use" in v["status_reasons"]
+        assert "chain_unreachable" not in v["status_reasons"]
+        env["rival"].release(env["bob_url"], bob_kept.orderId)
+
+        # (e) chain_unreachable -> manual resume/reopen
+        trigger_chain_unreachable()
+        env["alice_svc"].resume()
+        env["settle_and_tick"]()
+        assert env["alice_svc"].open_by_guard is True
+        assert env["alice_svc"].last_guard_error is None
+        assert "chain_unreachable" not in env["alice_svc"].status()["idle"]["status_reasons"]
+
+        # Also verify _status_reasons never reports chain_unreachable when paused_by_owner is True
+        # even if a double leaves last_guard_error == "chain_unavailable".
+        env["alice_svc"].pause()
+        env["alice_svc"]._last_guard_error = "chain_unavailable"
+        v = env["alice_svc"].status()["idle"]
+        assert "manual_pause" in v["status_reasons"]
+        assert "chain_unreachable" not in v["status_reasons"]
+    finally:
+        env["alice_store"].close()
+        env["bob_store"].close()
+
+
+def test_card_pool_readonly_snapshot_corrupt_card_json(tmp_path):
+    now = [1_700_000_000.0]
+    rules = CardConfig(
+        simulated=True,
+        folder=tmp_path / "card-pool",
+        memory_gb=24,
+        model_gb=12,
+        seats=1,
+        load_seconds=5,
+        stay_seconds=10,
+    )
+    cp = CardPool(rules, "model-a", own=1, timeout=30, clock=lambda: now[0])
+    cp.require_same()
+    report = LoadReport(1, pool=cp, wall=lambda: now[0])
+
+    state_path = rules.folder / "state.json"
+    card_path = rules.folder / "card.json"
+    state_path.write_text(json.dumps({"holds": {"expired": int(now[0]) - 5}, "runs": {}}), encoding="utf-8")
+    state_before, state_mtime = state_path.read_bytes(), state_path.stat().st_mtime_ns
+    card_before, card_mtime = card_path.read_bytes(), card_path.stat().st_mtime_ns
+
+    diag = report.pool_diagnosis()
+    assert diag == load_report.PoolDiagnosis(unavailable=False, other_in_use=False, pool_full=False)
+    assert state_path.read_bytes() == state_before
+    assert state_path.stat().st_mtime_ns == state_mtime
+    assert card_path.read_bytes() == card_before
+    assert card_path.stat().st_mtime_ns == card_mtime
+
+    # Corrupt card.json -> unavailable (not other_in_use).
+    card_path.write_text("{bad-card", encoding="utf-8")
+    assert report.pool_diagnosis() == load_report.PoolDiagnosis(
+        unavailable=True, other_in_use=False, pool_full=True
+    )
+    assert report.other_pool_in_use() is False
