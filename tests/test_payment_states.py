@@ -542,9 +542,9 @@ def test_who_waits_too_long_for_the_same_question_is_told_which_order(by_use):  
         assert (no.value.code, no.value.order) == ("same_question", stream.order_id)
         with again("something else"):
             pass
-    pressed = payment.answered(buyer.chain, buyer.home, "hello")
+    pressed = payment.answered(buyer.chain, buyer.home, "hello", Blocked)
     buyer.run(stream, wait=20)
-    assert (pressed, payment.answered(buyer.chain, buyer.home, "hello")) == (set(), {stream.order_id})
+    assert (pressed, payment.answered(buyer.chain, buyer.home, "hello", Blocked)) == (set(), {stream.order_id})
     with pytest.raises(Blocked, match="same question"), payment.only_once(buyer.chain, buyer.home, "hello", Blocked, "new", pressed):
         pass  # answered meanwhile
     with payment.only_once(buyer.chain, buyer.home, "hello", Blocked, "new", {stream.order_id}):
@@ -718,7 +718,7 @@ def test_hundreds_of_old_orders_cost_a_few_questions(window, monkeypatch, sent):
     def cost():
         asked.clear()
         assert payment.unclear(one.hall.chain, one.home) is None
-        assert payment.still_open(one.hall.chain, one.home, "nobody asked this") is None
+        assert payment.still_open(one.hall.chain, one.home, "nobody asked this", Blocked) is None
         return len(asked)
 
     def old(numbers):

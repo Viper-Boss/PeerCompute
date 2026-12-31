@@ -51,11 +51,11 @@ def closed(contract: Chain, order_id: str) -> tuple[int, int]:
 
 # -- buyer ------------------------------------------------------------------------------------------
 def on_record(home: Path) -> dict[str, set[str]]:
-    """By file name only: a damaged record is not a missing one."""
+    """By file name only: a damaged record is not a missing one. An OSError if a folder is there and cannot be read, or is none."""
     def names(folder: Path) -> set[str]:
         try:
             return {found[1] for path in folder.iterdir() if (found := RECORD.fullmatch(path.name))}
-        except (FileNotFoundError, NotADirectoryError):
+        except FileNotFoundError:
             return set()
 
     return {kind: names(home / folder) for folder, kind in FOLDERS.items()}

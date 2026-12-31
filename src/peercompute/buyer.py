@@ -98,15 +98,16 @@ BLOCKED = {
     "already_switched": "order {} was already replaced by another purchase",
     "same_seller": "order {} was with this very seller",
     "no_record": "there is no record of order {} here",
+    "records_unread": "a folder with the records of your orders cannot be read, so nobody can say whether one of them was paid",
 }
 
 
 class Blocked(BuyerError):
-    """Nothing was paid and the question went nowhere. `order` is the one to ask about instead."""
+    """Nothing was paid and the question went nowhere. `order` is the one to ask about instead, if its number is known."""
 
-    def __init__(self, code: str, order: str, wait: int | None = None):
+    def __init__(self, code: str, order: str | None = None, wait: int | None = None):
         super().__init__(BLOCKED[code].format(order) + "; nothing was paid and your question was not sent."
-                         f" See `buyer status {order}`")
+                         + (f" See `buyer status {order}`" if order else ""))
         self.code, self.order, self.wait = code, order, wait
 
 
@@ -179,6 +180,8 @@ class Purchase:
 def require_all_known(chain: Chain, home: Path, buyer: str) -> None:
     """Before a new order is written down. Whoever has lost sight of a paid one may be about to pay for the same again. An order that
     another folder pays later than that does not stop this one any more."""
+    if any(payment.records(home, folder) is None for folder in payment.FOLDERS):  # else it looks as if they were lost, or as if there were none
+        raise Blocked("records_unread")
     if missing := recovery.lost(chain, home, buyer):
         raise BuyerError(f"{len(missing)} paid orders have no record here, for example {min(missing)}: this folder is an old backup, or"
                          " another folder or program uses the same wallet. Nothing was paid now. `buyer reconcile` names them, and after"
