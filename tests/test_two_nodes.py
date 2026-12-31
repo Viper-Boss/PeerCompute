@@ -99,7 +99,7 @@ def broken(self, check, new_order):
         two_nodes.CLI[:] = real
 real = list(two_nodes.CLI)
 Run.purchase = broken""", {"scenario": "purchase", "category": "wrong exit code", "step": "buyer buy",
-                           "exit_code": 1, "expected": 0}),
+                           "exit_code": 1, "expected": 0, "reason": "not known"}),
     "cleanup": ("""
 stop_all, Run.run_all = Run.stop_all, Run.set_up
 def broken(self):
@@ -145,7 +145,7 @@ def broken(self):
                         "print({DIAGNOSTIC!r}, file=sys.stderr); sys.exit(7)"]
     self.buyer_orders()
 Run.run_all = broken""", {"scenario": None, "category": "wrong exit code", "step": "buyer orders",
-                          "exit_code": 7, "expected": 0}),
+                          "exit_code": 7, "expected": 0, "reason": "not known"}),
 ], ids=["OSError in run_all", "buyer orders fails"])
 def test_diagnostic_text_is_not_repeated(tmp_path, capfd, change, expected):
     report = changed(tmp_path, change)  # also checks the exit code, an empty stderr and the cleanup
@@ -195,3 +195,16 @@ def test_a_seller_is_ready_once_its_owner_reaches_it(tmp_path, monkeypatch):
         finally:
             later.join()
             run.model.close()
+
+
+@pytest.mark.parametrize(("said", "told"), [
+    ("error: provider unreachable: ReadTimeout", "provider unreachable: ReadTimeout"),
+    ("error: provider is busy; no order was funded", "provider is"),
+    ("error: the listing changed before payment; look again with market quote", "the listing changed before payment; look again with market quote"),
+    (f"error: {DIAGNOSTIC}", "not known"),
+    (f"error: provider unreachable: {DIAGNOSTIC}", "provider unreachable:"),
+    (DIAGNOSTIC, "not known"),
+    ("", "not known"),
+])
+def test_a_refusal_is_told_only_in_words_of_the_program(said, told):
+    assert two_nodes.reason(SimpleNamespace(stderr=f"something before\n{said}\n")) == told
