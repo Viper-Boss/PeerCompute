@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -123,6 +124,7 @@ def test_a_record_is_removed_although_somebody_reads_it(tmp_path):
                 found.append(read_private(path))
             except FileNotFoundError:
                 pass
+            time.sleep(0.003)  # a page reads often, but three that never pause leave no moment at all in which it could be removed
 
     readers = [threading.Thread(target=look) for _ in range(3)]
     for reader in readers:

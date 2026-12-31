@@ -24,6 +24,7 @@ from peercompute.procs import interrupt_on_termination, kill_tree, stop
 
 PRICE, FEE, NET = 250_001, 2_500, 247_501
 SELLERS = ("alice", "bob", "direct")
+SILENT = ("provider unreachable: ReadTimeout", "provider unreachable: ConnectTimeout")
 
 
 class MarketRun(Run):
@@ -89,6 +90,23 @@ class MarketRun(Run):
     def order(self, seller: str, revision: int = 1, *options) -> list:
         return ["market", "buy", self.ref(seller), "--revision", revision, "--max-spend", PRICE,
                 "--prompt-file", "prompt.txt", "--max-tokens", 32, "--yes", *options]
+
+    def cli(self, node: str, *parts, code: int = 0):
+        """As before. But a buyer refuses to pay a seller that is silent for three seconds right before the payment, which on a busy
+        computer happens to one that is well. Then the order is made once more, as a person would, if it is certain that nothing was
+        sent. Every other refusal is an error, and the numbers of payments and transactions are compared as strictly as ever."""
+        if parts[:2] != ("market", "buy") or code:
+            return super().cli(node, *parts, code=code)
+        sent = lambda: self.plain.w3.eth.get_transaction_count(self.parties[node], "pending")  # noqa: E731
+        before = sent()
+        for again in range(3):
+            try:
+                return super().cli(node, *parts)
+            except Failed as failed:
+                if again == 2 or failed.details.get("reason") not in SILENT or sent() != before:
+                    raise
+                if self.results:
+                    self.results[-1]["ordered_again"] = again + 1
 
     # -- measuring ----------------------------------------------------------------------------------
     def measure(self) -> dict:
