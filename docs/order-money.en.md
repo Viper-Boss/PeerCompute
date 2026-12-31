@@ -92,5 +92,6 @@ At widths of 1280 and 390 pixels it opens the statements one by one and compares
 
 - It shows what happened on the test chain this computer is connected to. It proves nothing about the model the seller used or its quality.
 - A node that lies consistently is not noticed. Only a contradiction between the contract and the coin is.
+- The balance of the contract is compared only with what is left of **this** order. If coins vanish from a contract with several open orders, one order alone may not show it: `buyer reconcile` compares the whole contract.
 - The allowance shown is the last one before the payment. It may have covered several orders with the same contract.
 - Transaction fees (test ETH) are not part of the statement.
