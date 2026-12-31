@@ -220,7 +220,7 @@ async function main() {
   again().focus();
   const press = again().handlers.click(); await settle();
   assert.equal(pill(box), "正在核对 · |Checking", "what is read anew does not look checked");
-  assert.equal(figure(box, "locked"), "0.250199|250199", "and does not flicker");
+  assert.deepEqual([figure(box, "locked"), box.find(n => n.className === "money-body")[0].attributes["aria-busy"]], ["0.250199|250199", "true"], "and does not flicker");
   waiting.pop()(said("agrees", {block: 4400})); await press;
   assert.deepEqual([w.money(), pill(box), folds().map(d => d.open), w.page.document.activeElement === again()], [2, "已核对 · |Checked", [true, true], true]);
   assert.match(text(box, "money-as-of"), /4400/);
@@ -285,10 +285,18 @@ async function main() {
   w.answers[id(1)] = said("agrees");
   await check();
   assert.equal(pill(old), "待核实 · |To be verified");
+  // One question is still on its way during the check. Its answer is from before, wherever it comes in.
+  let arrive; w.answers[id(3)] = () => new Promise(done => { arrive = done; });
+  const slow = w.box(3, "streams").find(n => n.tag === "button" && n.textContent.startsWith("再核对"))[0].handlers.click(); await settle();
   const read1 = w.money();
   w.orders[0] = card({state: "Settled", outcomes: {confirm: {back: "0", seller: "247698", fee: "2501"}, reject: {}, refund: {}}});
   await w.page.checkLink(); await settle();
-  assert.deepEqual([w.shown, w.money(), pill(old)], [["orders"], read1 + 2, "已核对 · |Checked"], "read anew once each, after the check");
+  assert.deepEqual([w.shown, w.money(), pill(old)], [["orders"], read1 + 2, "已核对 · |Checked"], "both of this list, once each, after the check");
+  arrive(said("agrees")); await slow;
+  assert.equal(pill(w.box(3, "streams")), "待核实 · |To be verified");
+  w.answers[id(3)] = said("agrees");
+  w.page.showStreamList({offered: true, orders: [silent], total: 1, used: null, allowances: null}); await settle();
+  assert.deepEqual([w.money(), pill(w.box(3, "streams"))], [read1 + 3, "已核对 · |Checked"], "and this one when its list is drawn");
   assert.doesNotMatch(old.textContent, /待核实/);
   assert.deepEqual(w.asked.filter(a => a.startsWith("POST")), ["POST link/check"]);
 

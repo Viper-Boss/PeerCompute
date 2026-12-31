@@ -5,7 +5,7 @@
 const MONEY_BUTTON = "对账 Reconcile", MONEY_AGAIN = "再核对一次（只读） Check again (read only)", MONEY_TITLE = ["这一单的钱在哪里", "Where the money of this order is"];
 const MONEY_UNSURE = ["待核实", "to be verified"];  // in place of an amount
 const MONEY_VERDICTS = {  // the pill, and what it means
-  agrees: ["已核对", "Checked", "green", "合约的记录和" + COIN + "的实际转账逐笔一致。", "The records of the contract and the transfers of the coin itself agree, one by one."],
+  agrees: ["已核对", "Checked", "green", "合约的记录和" + COIN + " 的实际转账逐笔一致。", "The records of the contract and the transfers of the coin itself agree, one by one."],
   open: ["未结", "Open", "amber", "钱还锁在合约里，还没有分给任何一方。", "The money is still locked in the contract. Nothing has been divided yet."],
   unpaid: ["没有付款", "Not paid", "", "确定没有为这一单锁款。", "Nothing was locked for this order, that is certain."],
   unknown: ["待核实", "To be verified", "amber"], unverified: ["待核实", "To be verified", "amber"],
