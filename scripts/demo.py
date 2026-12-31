@@ -29,22 +29,31 @@ from peercompute.procs import interrupt_on_termination, spawn, stop
 CLI = [sys.executable, "-c", "from peercompute.cli import main; main()"]
 
 
-_given = set()
+_given: dict[int, socket.socket] = {}
 
 
 def free_port() -> int:
     """For a program that is started later. So it is none of those that the system gives to outgoing connections, which may
-    take it meanwhile, and none that was given out here before."""
+    take it meanwhile, and none that was given out here before.
+
+    Several runs may go on side by side and each draws from the same numbers. So this one holds the UDP port of the same number, which
+    nobody needs, as long as it lives: another run then takes a different one, also after the program here has ended. Else it looks to
+    this run as if its own program were still there."""
     while True:
         port = random.randrange(20000, 32000)
         if port in _given:
             continue
-        with socket.socket() as probe:
-            try:
+        mark = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            if os.name == "nt":  # else two programs may have the same one there
+                mark.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            mark.bind(("127.0.0.1", port))
+            with socket.socket() as probe:
                 probe.bind(("127.0.0.1", port))
-            except OSError:
-                continue
-        _given.add(port)
+        except OSError:
+            mark.close()
+            continue
+        _given[port] = mark
         return port
 
 
