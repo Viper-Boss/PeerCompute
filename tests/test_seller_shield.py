@@ -266,6 +266,31 @@ def test_buyer_who_is_as_slow_as_it_may_be(staged, monkeypatch, slow, ends):
 def test_buyer_who_is_gone_after_reading(staged, after):
     """No message and no transaction of the buyer is needed once it has paid and confirmed."""
     w = staged(metered={**STEP, "confirm_wait": 1})
+    accepted_events = {step * SIZE: threading.Event() for step in range(1, after + 1)}
+    confirm_results = []
+    orig_confirm, orig_wait = w.streams.confirm, w.streams._wait
+
+    def confirm(sent):
+        res = orig_confirm(sent)
+        confirm_results.append((sent.progress.outputUnits, res["confirmed"], res["over"]))
+        for target, event in accepted_events.items():
+            if res["confirmed"] >= target:
+                event.set()
+        return res
+
+    def wait(order_id, live, offer, written_by):
+        target = units(live.text)
+        if target in accepted_events:
+            sync_began = time.monotonic()
+            with live.news:
+                live.wanted = target
+                live.news.notify_all()
+            assert accepted_events[target].wait(20), f"confirmation for {target} did not arrive in time"
+            live.waited += time.monotonic() - sync_began
+        return orig_wait(order_id, live, offer, written_by)
+
+    w.streams.confirm = confirm
+    w.streams._wait = wait
     buyer = silent(w.buyer(), after)
     stream = buyer.run(w.buy(buyer))
     own = buyer.chain.w3.eth.get_transaction_count(buyer.address)
@@ -274,7 +299,62 @@ def test_buyer_who_is_gone_after_reading(staged, after):
     w.advance(65)
     for _ in range(2):
         w.streams.sweep(buyer.chain.block_time())
+    order = buyer.chain.order(stream.order_id)
+    assert (order.state, order.confirmed_output, order.output_units) == ("Settled", after * SIZE, after * SIZE + SIZE)
+    assert stream.confirmed == after * SIZE and stream.end.receipt.finish == 3 and w.backend.calls == 1
+    assert confirm_results == [(step * SIZE, step * SIZE, False) for step in range(1, after + 1)]
     cost = price(stream, after * SIZE + SIZE)
+    assert books(w, buyer) == [START - cost, cost - cost // 100, cost // 100, 0]
+    assert buyer.chain.w3.eth.get_transaction_count(buyer.address) == own
+
+
+def test_late_first_confirmation_after_timeout_bills_only_first_step(staged):
+    """If the first confirmation arrives only after confirm_wait expires, it is marked over and only step 1 is billed."""
+    w = staged(metered={**STEP, "confirm_wait": 1})
+    confirm_arrived, seller_done = threading.Event(), threading.Event()
+    confirm_results, wait_finishes = [], []
+    orig_confirm, orig_wait, orig_last_word = w.streams.confirm, w.streams._wait, w.streams._last_word
+
+    def wait(order_id, live, offer, written_by):
+        finish = orig_wait(order_id, live, offer, written_by)
+        wait_finishes.append(finish)
+        return finish
+
+    def last_word(order_id, offer, live):
+        try:
+            return orig_last_word(order_id, offer, live)
+        finally:
+            seller_done.set()
+
+    def confirm(sent):
+        if not confirm_arrived.is_set():
+            confirm_arrived.set()
+            assert seller_done.wait(20), "seller did not time out before late confirmation"
+        res = orig_confirm(sent)
+        confirm_results.append((sent.progress.outputUnits, res["confirmed"], res["over"]))
+        return res
+
+    w.streams._wait = wait
+    w.streams._last_word = last_word
+    w.streams.confirm = confirm
+    buyer = silent(w.buyer(), 2)
+    try:
+        stream = buyer.run(w.buy(buyer))
+    finally:
+        seller_done.set()
+    own = buyer.chain.w3.eth.get_transaction_count(buyer.address)
+    w.streams.sweep(buyer.chain.block_time())
+    assert state(w, stream.order_id) == "done"
+    w.advance(65)
+    for _ in range(2):
+        w.streams.sweep(buyer.chain.block_time())
+    assert confirm_arrived.is_set()
+    assert wait_finishes == [3]
+    assert confirm_results == [(SIZE, 0, True)]
+    order = buyer.chain.order(stream.order_id)
+    assert (order.state, order.confirmed_output, order.output_units) == ("Settled", 0, SIZE)
+    assert stream.confirmed == 0 and stream.end.receipt.finish == 3 and w.backend.calls == 1
+    cost = price(stream, SIZE)
     assert books(w, buyer) == [START - cost, cost - cost // 100, cost // 100, 0]
     assert buyer.chain.w3.eth.get_transaction_count(buyer.address) == own
 
