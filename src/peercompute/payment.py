@@ -260,13 +260,25 @@ def damaged_for(path: Path) -> int:
     return min(LONGEST_QUOTE, int(min(found.st_mtime, found.st_ctime) + LONGEST_QUOTE - time.time()))
 
 
-def unclear(chain: Chain, home: Path, folders=tuple(FOLDERS)) -> tuple[str, str, int, str] | None:
-    """The first order of which nobody knows whether it was paid: why, its number, how long that can last, and its folder."""
+def records(home: Path, folder: str) -> list[Path] | None:
+    """The records of the orders in one folder, by number. None: it cannot be read to its end, so nobody knows which ones there are.
+    `glob` would hide that, and a folder that is not there yet is something else."""
+    try:
+        return sorted(path for path in (home / folder).iterdir() if re.fullmatch(r"0x[0-9a-f]{64}\.json", path.name))
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return None
+
+
+def unclear(chain: Chain, home: Path, folders=tuple(FOLDERS)) -> tuple[str, str | None, int | None, str] | None:
+    """The first order of which nobody knows whether it was paid: why, its number, how long that can last, and its folder. Without a
+    number if a whole folder cannot be read."""
     now, contracts, known = None, {}, {}
     for folder in folders:
-        for path in sorted((home / folder).glob("0x*.json")):
-            if not re.fullmatch(r"0x[0-9a-f]{64}", path.stem):
-                continue
+        if (found := records(home, folder)) is None:
+            return "records_unread", None, None, folder
+        for path in found:
             if now is None:
                 now, contracts = chain.block_time(), {c.deployment.escrow: c for c in chain.settlement_contracts()}
             try:
@@ -286,19 +298,22 @@ def unclear(chain: Chain, home: Path, folders=tuple(FOLDERS)) -> tuple[str, str,
     return None
 
 
-def still_open(chain: Chain, home: Path, question: str) -> tuple[str, int] | None:
+def still_open(chain: Chain, home: Path, question: str, refuse) -> tuple[str, int] | None:
     """An order with this question, whichever way it is paid, that is locked and not delivered; and when it can be refunded."""
-    for contract, order_id, _ in _with(chain, home, question):
+    for contract, order_id, _ in _with(chain, home, question, refuse):
         if (order := contract.order(order_id)).state == "Funded":
             return order_id, max(0, order.deliver_by + 1 - chain.block_time())
     return None
 
 
-def _with(chain: Chain, home: Path, question: str):
-    """Every record with this question: its contract, its order and until when its quote can be paid."""
+def _with(chain: Chain, home: Path, question: str, refuse):
+    """Every record with this question: its contract, its order and until when its quote can be paid. Raises refuse(code, order, seconds)
+    if a folder cannot be read: the question may be in it."""
     said, contracts = " ".join(question.split()), {c.deployment.escrow: c for c in chain.settlement_contracts()}
     for folder in FOLDERS:
-        for path in sorted((home / folder).glob("0x*.json")):
+        if (found := records(home, folder)) is None:
+            raise refuse("records_unread", None, None)
+        for path in found:
             try:
                 kept = json.loads(read_private(path))
                 same, contract = " ".join(kept["sent"]["prompt"].split()) == said, contracts.get(kept["offer"]["escrow"])
@@ -309,9 +324,9 @@ def _with(chain: Chain, home: Path, question: str):
                 yield contract, path.stem, until
 
 
-def answered(chain: Chain, home: Path, question: str) -> set[str]:
+def answered(chain: Chain, home: Path, question: str, refuse) -> set[str]:
     """The orders with this question that nobody waits for any more. Asked when the button is pressed, for `only_once`."""
-    return {order_id for contract, order_id, _ in _with(chain, home, question) if contract.order(order_id).state not in ("None", "Funded")}
+    return {order_id for contract, order_id, _ in _with(chain, home, question, refuse) if contract.order(order_id).state not in ("None", "Funded")}
 
 
 @contextmanager
@@ -330,10 +345,10 @@ def only_once(chain: Chain, home: Path, question: str, refuse, new_order: str, b
         handle = hold_lock(home / "asking" / f"{name}.lock", wait)
     except LockedError:  # that one may wait for a wallet for minutes
         now = chain.block_time()
-        paying = next((i for c, i, until in _with(chain, home, question) if not passed(until, now) and c.order(i).state in ("None", "Funded")), None)
+        paying = next((i for c, i, until in _with(chain, home, question, refuse) if not passed(until, now) and c.order(i).state in ("None", "Funded")), None)
         raise (refuse("same_question", paying, None) if paying else refuse("in_progress", new_order, None)) from None
     try:
-        for contract, order_id, _ in _with(chain, home, question) if before is not None else ():
+        for contract, order_id, _ in _with(chain, home, question, refuse) if before is not None else ():
             if order_id not in before and contract.order(order_id).state != "None":
                 raise refuse("same_question", order_id, None)
         yield
@@ -349,7 +364,7 @@ def require_certain(chain: Chain, home: Path, refuse, holding: str | None = None
     has sent nothing itself, so nobody ever waits for it in turn."""
     while found := unclear(chain, home, folders):
         code, order_id, left, folder = found
-        if folder != holding:
+        if order_id and folder != holding:
             try:
                 with file_lock(home / folder / ".lock", wait=wait):
                     if unclear(chain, home, (folder,)) is None:

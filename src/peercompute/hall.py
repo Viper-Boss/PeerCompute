@@ -24,7 +24,7 @@ from . import review as reviewing
 from . import market as trading
 from .advice import advise
 from .api import Requests, Wish
-from .buyer import BuyerError, BuyerService, LossUnknown, OverLossLimit, Purchase, SavedAnswer, UnusableRecord, recorded_orders, require_all_known, stored_purchase
+from .buyer import BuyerError, BuyerService, LossUnknown, OverLossLimit, Purchase, SavedAnswer, UnusableRecord, require_all_known, stored_purchase
 from .chain import UNREACHABLE, ChainError, MarketChain, NotSigned
 from .exposure import BuyerLimit
 from .history import SIZES, History
@@ -532,7 +532,7 @@ class Hall:
                 self._guard(draft, wanted.prompt, draft.order_id)
             with self._asking:
                 if not draft.instead_of:
-                    draft.answered = payment.answered(self.chain, self.home, wanted.prompt)
+                    draft.answered = payment.answered(self.chain, self.home, wanted.prompt, failover.Blocked)
                     self.streams.require_other_question(wanted.prompt)
                 draft.state, draft.question = "paying", wanted.prompt
             self.jobs[draft.order_id] = Job("paying", about={
@@ -612,16 +612,14 @@ class Hall:
 
     def _newest(self) -> list[str]:
         """The orders on record, the one that was changed last first. A folder that cannot be read is not one without orders."""
-        try:
-            on_record = recorded_orders(self.home)
-        except OSError:
-            raise Problem("records_unread", "本机的订单文件夹现在读不了，不能列出订单。这不表示没有订单，也不表示没有付款。", 503) from None
+        if (on_record := payment.records(self.home, "orders")) is None:
+            raise Problem("records_unread", "本机的订单文件夹现在读不了，不能列出订单。这不表示没有订单，也不表示没有付款。", 503)
         dated = []
-        for order_id in on_record[0] if on_record else ():
+        for path in on_record:
             try:
-                dated.append(((self.home / "orders" / f"{order_id}.json").stat().st_mtime, order_id))
+                dated.append((path.stat().st_mtime, path.stem))
             except OSError:  # gone or not readable, which `order` finds out. If it is there, it must not get lost below the limit
-                dated.append((float("inf"), order_id))
+                dated.append((float("inf"), path.stem))
         return [order_id for _, order_id in sorted(dated, reverse=True)]
 
     def _record(self, order_id: str) -> tuple[Purchase, BuyerService]:
@@ -643,6 +641,8 @@ class Hall:
     def _standing(self, order_id: str) -> failover.Standing:
         if (self.home / "orders" / f"{order_id}.json").exists():
             return failover.standing(self.chain, self.home, order_id)
+        if payment.records(self.home, "orders") is None:  # it may have been paid all the same
+            raise failover.Blocked("records_unread")
         job = self.jobs.get(order_id)
         if not job or not job.about or job.phase != "failed":
             raise failover.Blocked("no_record" if not job else "in_progress", order_id)

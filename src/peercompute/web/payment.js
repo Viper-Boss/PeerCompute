@@ -17,7 +17,8 @@ const STOPPED = {over_loss_limit: ["超过你自己的损失限额。", "It was 
   unreachable: ["连不上卖家或测试链。", "The seller or the test chain could not be reached."], busy: ["卖家没有空位。", "The seller had no free place."], paused: ["卖家暂停了接单。", "The seller stopped taking orders."],
   interrupted: ["这一步是断开前开始的，已经停止，重连后不会自动继续。", "This step was begun before the connection was lost. It has stopped and does not go on by itself."],
   read_only: ["当时没有连上并核对过测试链。", "The test chain was not connected and checked at that moment."],
-  listing_changed: ["卖家刚刚改了挂牌。", "The seller had just changed the listing."], price_changed: ["价格刚刚变了。", "The price had just changed."], bad_record: ["本机的订单记录已损坏。", "The record of this order on this computer is damaged."], seller_changed: ["卖家的状态变了。", "The seller's state had changed."]};
+  listing_changed: ["卖家刚刚改了挂牌。", "The seller had just changed the listing."], price_changed: ["价格刚刚变了。", "The price had just changed."], bad_record: ["本机的订单记录已损坏。", "The record of this order on this computer is damaged."],
+  records_unread: ["本机的订单文件夹读不了。", "A folder with the records of your orders cannot be read."], seller_changed: ["卖家的状态变了。", "The seller's state had changed."]};
 // Two programs shared one wallet, see ui.js. The payment certainly did not happen, and the price had nothing to do with it.
 const NOT_THE_PRICE = ["不是价格问题。", "The price was not the reason."];
 for (const code in SHARED) STOPPED[code] = SHARED[code].map((words, i) => words + (i ? " " : "") + NOT_THE_PRICE[i]);

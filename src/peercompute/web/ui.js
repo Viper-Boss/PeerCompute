@@ -26,7 +26,8 @@ const SHARED = {number_taken: ["另一个程序同时用了这个模拟钱包，
 const inEnglish = code => SHARED[code] ? " " + SHARED[code][1] + " This had no effect, and the price was not the reason." : ALSO[code] ? " " + ALSO[code] : code === "interrupted" ? BEFORE_THE_CUT : "";
 const BEFORE_THE_CUT = " It was begun before the connection was lost and has stopped. Nothing was signed, sent or paid by it. Look at the order or the bill first, and press again if you still want it.";
 const ALSO = {older_records: "This wallet has paid orders that are not recorded in this folder: an old backup, or another folder or program with the same wallet. No new order, nothing was paid now. Run buyer reconcile to see which. Then close the programs of this folder and run buyer reconcile --accept to order again.",
-  folder_taken: "Another program already works on the orders by use of this folder, one program at a time. Nothing was done here. Use that program, or close it first. Fixed prices are not affected."};
+  folder_taken: "Another program already works on the orders by use of this folder, one program at a time. Nothing was done here. Use that program, or close it first. Fixed prices are not affected.",
+  records_unread: "A folder with the records of your orders cannot be read. That does not mean that there are none or that nothing was paid for them. No new order until it can be read again. Nothing was paid now, and your question was not sent."};
 let pressed = null;  // a button at work is disabled, which takes the keyboard away from it
 function button(parent, text, cls, act) {
   const node = el("button", cls, text, parent);

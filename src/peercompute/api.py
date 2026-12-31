@@ -235,7 +235,7 @@ class Requests:
             if row and (again := self._again(named, *row[1:])):
                 return again
             self.require_certain()  # that one first, whatever its key and its question were
-            before = payment.answered(self.chain, self.home, wish.prompt) if once else None
+            before = payment.answered(self.chain, self.home, wish.prompt, Blocked) if once else None
             if once:
                 self.require_other_question(wish.prompt)
                 if order_id := once():
@@ -260,7 +260,7 @@ class Requests:
         for job in list(self.jobs.values()):  # those that may be about to pay
             if not job.over and job.stream is None and failover.same_question(job.prompt, prompt):
                 raise Problem("same_question", BLOCKED["same_question"], 409, order=job.order)
-        if found := payment.still_open(self.chain, self.home, prompt):
+        if found := payment.still_open(self.chain, self.home, prompt, Blocked):
             raise Blocked("same_question", *found)
 
     def _again(self, named: str, kind: str | None, order_id: str | None, cap: int) -> Job | None:
@@ -313,8 +313,9 @@ class Requests:
             job.done.set()
 
     def _forget_unpaid(self, job: Job) -> None:
-        folder = self.home / (self.buyers[job.kind].folder if job.kind in self.buyers else "orders")
-        if job.order is None or not (folder / f"{job.order}.json").exists():
+        folder = self.buyers[job.kind].folder if job.kind in self.buyers else "orders"
+        there = [] if job.order is None else payment.records(self.home, folder)
+        if there is not None and job.order not in {path.stem for path in there}:  # else this key could buy the same once more
             self._sql("DELETE FROM requests WHERE key=?", job.key)
             job.order = None
 

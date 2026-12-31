@@ -13,10 +13,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .advice import passed
-from .buyer import Blocked, Purchase, UnusableRecord, recorded_orders, stored_purchase
+from .buyer import Blocked, Purchase, UnusableRecord, stored_purchase
 from .chain import UNREACHABLE, Chain, ChainError
 from .local import LockedError, file_lock
-from .payment import damaged_for, unsettled
+from .payment import damaged_for, records, unsettled
 
 ENDED = {"never_paid", "refunded", "rejected", "settled"}
 UNCLEAR = {"unreachable", "maybe_paid", "unreadable", "in_progress"}
@@ -125,8 +125,9 @@ def guard(chain: Chain, home: Path, question: str, seller: str, new_order: str, 
     """Raises `Blocked` unless this question may go to this seller now. The caller holds the lock of the folder.
 
     removed: the order to be replaced has no record any more, because it was certain that it had not been paid."""
-    found = recorded_orders(home)
-    ids = found[0] if found else []
+    if (found := records(home, "orders")) is None:
+        raise Blocked("records_unread")
+    ids = [path.stem for path in found]
     if instead_of is not None and instead_of not in ids and not removed:
         raise Blocked("no_record", instead_of)
     try:
