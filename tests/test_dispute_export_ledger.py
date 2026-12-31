@@ -15,6 +15,8 @@ from test_income_export_ledger import (
     WALLET_TIMEOUT,
     _advance,
     _assert_export_matches_and_private,
+    _block_as_of,
+    _capture_snapshot,
     _export_via_console_js,
     _floor_fee,
     _forbidden_list,
@@ -171,23 +173,26 @@ def test_staged_market_reject_protects_confirmed_progress_and_exports_cleanly(rp
             deployment.metered_market,
         ]
         sensitive = [seller.address, buyer.address, order_id]
-        expected = {
-            "block": buyer_contract.w3.eth.block_number,
-            "earned": {
-                "net": str(seller_net),
-                "last_day": str(seller_net),
-                "fee": str(fee),
-                "kept": "0",
-                "orders": 0,
-                "rejected": 1,
-                "refunded": 0,
-            },
-            "waiting": {"orders": 0, "net": "0", "claim_from": None},
-            "working": {"orders": 0, "at_most": "0"},
-        }
-        for view in (index.view(), index.view(), Income(seller_contract, seller.address).view()):
+        for reader in (index, index, Income(seller_contract, seller.address)):
+            view, low, high = _capture_snapshot(seller_contract, reader)
+            at_block = view["block"]
+            expected = {
+                "block": at_block,
+                "as_of": _block_as_of(seller_contract, at_block),
+                "earned": {
+                    "net": str(seller_net),
+                    "last_day": str(seller_net),
+                    "fee": str(fee),
+                    "kept": "0",
+                    "orders": 0,
+                    "rejected": 1,
+                    "refunded": 0,
+                },
+                "waiting": {"orders": 0, "net": "0", "claim_from": None},
+                "working": {"orders": 0, "at_most": "0"},
+            }
             exported = _export_via_console_js(view, sensitive_values=sensitive)
-            _assert_export_matches_and_private(exported, view, expected, forbidden)
+            _assert_export_matches_and_private(exported, view, expected, forbidden, block_range=(low, high))
     finally:
         buyer.close()
 
@@ -215,8 +220,11 @@ def test_metered_market_dispute_and_refund_classification_reconcile_across_expor
             deployment.staged_market,
             deployment.metered_market,
         ]
+        view_a, low_a, high_a = _capture_snapshot(seller_contract, index)
+        at_a = view_a["block"]
         expected_a = {
-            "block": buyer_contract.w3.eth.block_number,
+            "block": at_a,
+            "as_of": _block_as_of(seller_contract, at_a),
             "earned": {
                 "net": str(seller_net),
                 "last_day": str(seller_net),
@@ -229,9 +237,8 @@ def test_metered_market_dispute_and_refund_classification_reconcile_across_expor
             "waiting": {"orders": 0, "net": "0", "claim_from": None},
             "working": {"orders": 0, "at_most": "0"},
         }
-        view_a = index.view()
         export_a = _export_via_console_js(view_a, sensitive_values=[seller.address, buyer.address, oid_dispute])
-        _assert_export_matches_and_private(export_a, view_a, expected_a, forbidden)
+        _assert_export_matches_and_private(export_a, view_a, expected_a, forbidden, block_range=(low_a, high_a))
 
         # Order B: funded, never delivered, full refund after delivery window.
         offer_b = _make_by_use_offer(buyer_contract, buyer.address, seller, staged=False)
@@ -257,13 +264,16 @@ def test_metered_market_dispute_and_refund_classification_reconcile_across_expor
 
         forbidden_all = [*forbidden, oid_refund]
         sensitive_all = [seller.address, buyer.address, oid_dispute, oid_refund]
-        expected_b = {
-            **expected_a,
-            "block": buyer_contract.w3.eth.block_number,
-            "earned": {**expected_a["earned"], "refunded": 1},
-        }
-        for view_b in (index.view(), index.view(), Income(seller_contract, seller.address).view()):
+        for reader in (index, index, Income(seller_contract, seller.address)):
+            view_b, low_b, high_b = _capture_snapshot(seller_contract, reader)
+            at_b = view_b["block"]
+            expected_b = {
+                **expected_a,
+                "block": at_b,
+                "as_of": _block_as_of(seller_contract, at_b),
+                "earned": {**expected_a["earned"], "refunded": 1},
+            }
             export_b = _export_via_console_js(view_b, sensitive_values=sensitive_all)
-            _assert_export_matches_and_private(export_b, view_b, expected_b, forbidden_all)
+            _assert_export_matches_and_private(export_b, view_b, expected_b, forbidden_all, block_range=(low_b, high_b))
     finally:
         buyer.close()

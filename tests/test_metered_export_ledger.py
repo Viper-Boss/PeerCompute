@@ -12,6 +12,8 @@ from test_income_export_ledger import (
     DELIVERY_HASH,
     TERMS,
     _assert_export_matches_and_private,
+    _block_as_of,
+    _capture_snapshot,
     _export_via_console_js,
     _floor_fee,
     _forbidden_list,
@@ -44,9 +46,10 @@ CONFIRMED_OUTPUT, STEP, PATIENCE = 4_000, 2_000, 30
 NODE_ZERO = "0x" + "00" * 32
 
 
-def _zero_stage(block: int, *, working_at_most: int = 0, waiting_net: int = 0, claim_from=None) -> dict:
+def _zero_stage(block: int, as_of: int, *, working_at_most: int = 0, waiting_net: int = 0, claim_from=None) -> dict:
     return {
         "block": block,
+        "as_of": as_of,
         "earned": {
             "net": "0", "last_day": "0", "fee": "0", "kept": "0",
             "orders": 0, "rejected": 0, "refunded": 0,
@@ -82,8 +85,8 @@ def _make_by_use_offer(contract: Chain, buyer_addr: str, seller_key, staged: boo
     return offer_cls(chain_id=CHAIN_ID, escrow=contract.deployment.escrow, quote=quote, terms=TERMS, signature=sig)
 
 
-def _events(contract: Chain, name: str, order_id: str) -> list:
-    return list(contract.escrow.events[name].get_logs(argument_filters={"orderId": order_id}, from_block=0))
+def _events(contract: Chain, name: str, order_id: str, *, to_block: int | str = "latest") -> list:
+    return list(contract.escrow.events[name].get_logs(argument_filters={"orderId": order_id}, from_block=0, to_block=to_block))
 
 
 @pytest.mark.parametrize("staged", [True, False], ids=["staged_market", "metered_market"])
@@ -130,21 +133,22 @@ def test_by_use_market_order_reconciles_across_three_stages_and_export(rpc, tmp_
         sensitive = [seller.address, buyer.address, order_id]
 
         # Stage 1: Working (funded at cap, before delivery).
-        funded_logs = _events(buyer_contract, "Funded", order_id)
+        view1, low1, high1 = _capture_snapshot(seller_contract, index)
+        at1 = view1["block"]
+        funded_logs = _events(buyer_contract, "Funded", order_id, to_block=at1)
         assert len(funded_logs) == 1 and int(funded_logs[0]["args"]["amount"]) == cap
-        assert not _events(buyer_contract, "Delivered", order_id)
-        assert not _events(buyer_contract, "Used", order_id)
-        assert not _events(buyer_contract, "Closed", order_id)
-        assert not _events(buyer_contract, "FeePaid", order_id)
+        assert not _events(buyer_contract, "Delivered", order_id, to_block=at1)
+        assert not _events(buyer_contract, "Used", order_id, to_block=at1)
+        assert not _events(buyer_contract, "Closed", order_id, to_block=at1)
+        assert not _events(buyer_contract, "FeePaid", order_id, to_block=at1)
         assert buyer_contract.balance(buyer.address) == START - cap
         assert buyer_contract.balance(seller.address) == 0
         assert buyer_contract.balance(deployment.maintenance) == 0
         assert buyer_contract.balance(escrow_addr) == cap
 
-        view1 = index.view()
-        expected1 = _zero_stage(buyer_contract.w3.eth.block_number, working_at_most=working_at_most)
+        expected1 = _zero_stage(at1, _block_as_of(seller_contract, at1), working_at_most=working_at_most)
         export1 = _export_via_console_js(view1, sensitive_values=sensitive)
-        _assert_export_matches_and_private(export1, view1, expected1, forbidden)
+        _assert_export_matches_and_private(export1, view1, expected1, forbidden, block_range=(low1, high1))
 
         # Stage 2: Waiting (delivered with actual usage charge << cap, before buyer confirms).
         if staged:
@@ -154,23 +158,24 @@ def test_by_use_market_order_reconciles_across_three_stages_and_export(rpc, tmp_
         else:
             seller_contract.deliver_use(order_id, DELIVERY_HASH, ACTUAL_INPUT, ACTUAL_OUTPUT)
 
-        delivered_logs = _events(buyer_contract, "Delivered", order_id)
-        used_logs = _events(buyer_contract, "Used", order_id)
+        view2, low2, high2 = _capture_snapshot(seller_contract, index)
+        at2 = view2["block"]
+        delivered_logs = _events(buyer_contract, "Delivered", order_id, to_block=at2)
+        used_logs = _events(buyer_contract, "Used", order_id, to_block=at2)
         assert len(delivered_logs) == 1 and len(used_logs) == 1
         review_by = int(delivered_logs[0]["args"]["reviewBy"])
         assert (int(used_logs[0]["args"]["inputUnits"]), int(used_logs[0]["args"]["outputUnits"])) == (ACTUAL_INPUT, ACTUAL_OUTPUT)
         assert int(used_logs[0]["args"]["charge"]) == actual_charge
-        assert not _events(buyer_contract, "Closed", order_id)
-        assert not _events(buyer_contract, "FeePaid", order_id)
+        assert not _events(buyer_contract, "Closed", order_id, to_block=at2)
+        assert not _events(buyer_contract, "FeePaid", order_id, to_block=at2)
         assert buyer_contract.balance(buyer.address) == START - cap
         assert buyer_contract.balance(seller.address) == 0
         assert buyer_contract.balance(deployment.maintenance) == 0
         assert buyer_contract.balance(escrow_addr) == cap
 
-        view2 = index.view()
-        expected2 = _zero_stage(buyer_contract.w3.eth.block_number, waiting_net=seller_net, claim_from=review_by)
+        expected2 = _zero_stage(at2, _block_as_of(seller_contract, at2), waiting_net=seller_net, claim_from=review_by)
         export2 = _export_via_console_js(view2, sensitive_values=sensitive)
-        _assert_export_matches_and_private(export2, view2, expected2, forbidden)
+        _assert_export_matches_and_private(export2, view2, expected2, forbidden, block_range=(low2, high2))
 
         # Stage 3: Settled (buyer confirms; unused difference refunded to buyer, never counted as seller income).
         buyer.close_order(buyer_contract, "confirm", order_id)
@@ -189,23 +194,26 @@ def test_by_use_market_order_reconciles_across_three_stages_and_export(rpc, tmp_
         assert buyer_contract.balance(escrow_addr) == 0
         assert buyer_contract.w3.eth.get_transaction_count(buyer.address) == 3  # approve, fund, confirm
 
-        expected3 = {
-            "block": buyer_contract.w3.eth.block_number,
-            "earned": {
-                "net": str(seller_net),
-                "last_day": str(seller_net),
-                "fee": str(fee),
-                "kept": "0",
-                "orders": 1,
-                "rejected": 0,
-                "refunded": 0,
-            },
-            "waiting": {"orders": 0, "net": "0", "claim_from": None},
-            "working": {"orders": 0, "at_most": "0"},
-        }
         # Incremental index, repeated read, and fresh index must all agree without double-counting.
-        for view3 in (index.view(), index.view(), Income(seller_contract, seller.address).view()):
+        for reader in (index, index, Income(seller_contract, seller.address)):
+            view3, low3, high3 = _capture_snapshot(seller_contract, reader)
+            at3 = view3["block"]
+            expected3 = {
+                "block": at3,
+                "as_of": _block_as_of(seller_contract, at3),
+                "earned": {
+                    "net": str(seller_net),
+                    "last_day": str(seller_net),
+                    "fee": str(fee),
+                    "kept": "0",
+                    "orders": 1,
+                    "rejected": 0,
+                    "refunded": 0,
+                },
+                "waiting": {"orders": 0, "net": "0", "claim_from": None},
+                "working": {"orders": 0, "at_most": "0"},
+            }
             export3 = _export_via_console_js(view3, sensitive_values=sensitive)
-            _assert_export_matches_and_private(export3, view3, expected3, forbidden)
+            _assert_export_matches_and_private(export3, view3, expected3, forbidden, block_range=(low3, high3))
     finally:
         buyer.close()
