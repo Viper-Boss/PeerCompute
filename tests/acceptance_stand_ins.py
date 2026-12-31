@@ -48,7 +48,8 @@ def demo(how: str, words: list[str]) -> int:
                 signal.signal(signal.SIGINT, signal.SIG_IGN)
             told = {"hall": f"http://127.0.0.1:{page.getsockname()[1]}/#key=secret-of-the-page", "home": str(home), "chain": rpc, "line": None}
             Path(words[words.index("--json") + 1]).write_text(json.dumps(told), encoding="utf-8")
-            time.sleep(300)
+            for _ in range(600):
+                time.sleep(0.5)  # as the demo does it: on Windows only Ctrl+C ends a long sleep, and not Ctrl+Break, which `stop` sends
         except KeyboardInterrupt:
             return 0
         finally:
