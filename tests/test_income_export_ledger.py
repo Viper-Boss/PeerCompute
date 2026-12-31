@@ -13,8 +13,10 @@ import subprocess
 import threading
 import time
 from contextlib import suppress
+from datetime import datetime, timezone
 from importlib.resources import files
 
+import pytest
 from conftest import START
 from test_settlement import issuer
 
@@ -346,11 +348,26 @@ class _WalletBuyer:
         assert not errors, f"wallet close({action}) failed: {errors!r}"
 
 
-def _reconcile_chain_events(chain: Chain, seller_addr: str) -> dict:
-    """Independently compute seller income figures directly from Anvil event logs."""
+def _block_as_of(chain: Chain, block_num: int) -> int:
+    return int(chain.w3.eth.get_block(block_num)["timestamp"])
+
+
+def _capture_snapshot(chain: Chain, index: Income) -> tuple[dict, int, int]:
+    """Bracket `Income.view()` with chain block heights before and after the read."""
+    low = chain.w3.eth.block_number
+    view = index.view()
+    high = chain.w3.eth.block_number
+    block = view["block"]
+    assert isinstance(block, int) and not isinstance(block, bool)
+    assert low <= block <= high, f"snapshot block {block} outside bracket [{low}, {high}]"
+    return view, low, high
+
+
+def _reconcile_chain_events(chain: Chain, seller_addr: str, *, at_block: int) -> dict:
+    """Independently compute seller income figures directly from Anvil event logs at `at_block`."""
     contracts = [chain.market(), chain.direct()]
-    head = chain.w3.eth.block_number
-    now = chain.w3.eth.get_block(head)["timestamp"]
+    head = at_block
+    now = _block_as_of(chain, head)
 
     orders: dict[tuple[str, bytes], dict] = {}
     kept_by_contract: dict[str, int] = {}
@@ -442,6 +459,7 @@ def _reconcile_chain_events(chain: Chain, seller_addr: str) -> dict:
 
     return {
         "block": head,
+        "as_of": now,
         "earned": {
             "net": str(sum(amount for _, amount in arrived)),
             "last_day": str(last_day),
@@ -457,10 +475,21 @@ def _reconcile_chain_events(chain: Chain, seller_addr: str) -> dict:
     }
 
 
-def _assert_export_matches_and_private(exported: dict, income_view: dict, expected: dict, forbidden: list[str]) -> None:
+def _assert_export_matches_and_private(
+    exported: dict,
+    income_view: dict,
+    expected: dict,
+    forbidden: list[str],
+    *,
+    block_range: tuple[int, int],
+) -> None:
     doc = exported["downloaded"]
     raw_text = exported["raw_text"]
     filename = exported["filename"]
+    low, high = block_range
+    assert low <= income_view["block"] <= high, (
+        f"snapshot block {income_view['block']} outside bracket [{low}, {high}]"
+    )
 
     # Exact recursive allowlist check — no unexpected keys anywhere.
     assert set(doc.keys()) == _EXPECTED_SCHEMA_KEYS["root"]
@@ -495,8 +524,10 @@ def _assert_export_matches_and_private(exported: dict, income_view: dict, expect
     assert income_view["waiting"] == expected["waiting"], "Income waiting mismatch"
     assert income_view["working"] == expected["working"], "Income working mismatch"
 
+    expected_iso = datetime.fromtimestamp(expected["as_of"], timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     assert doc["snapshot"]["block"] == income_view["block"] == expected["block"]
-    assert doc["snapshot"]["as_of_unix"] == income_view["as_of"]
+    assert doc["snapshot"]["as_of_unix"] == income_view["as_of"] == expected["as_of"]
+    assert doc["snapshot"]["as_of_iso"] == expected_iso
     assert doc["earned"] == {
         "net_micro": expected["earned"]["net"],
         "last_day_micro": expected["earned"]["last_day"],
@@ -597,12 +628,12 @@ def test_market_micro_rounding_and_direct_zero_fee_reconcile_across_export(rpc, 
         assert per_order_fees == 2 and combined_fee == 4 and per_order_fees != combined_fee
 
         seller_chain = Chain(rpc, deployment, seller).market()
-        income_view = Income(seller_chain, seller.address).view()
-        expected = _reconcile_chain_events(seller_chain, seller.address)
+        income_view, low, high = _capture_snapshot(seller_chain, Income(seller_chain, seller.address))
+        expected = _reconcile_chain_events(seller_chain, seller.address, at_block=income_view["block"])
         forbidden = _forbidden_list(deployment, [seller.address, other_seller.address, buyer.address], order_ids)
         exported = _export_via_console_js(income_view, sensitive_values=[seller.address, buyer.address, *order_ids])
 
-        _assert_export_matches_and_private(exported, income_view, expected, forbidden)
+        _assert_export_matches_and_private(exported, income_view, expected, forbidden, block_range=(low, high))
         assert expected["earned"] == {
             "net": "124402",
             "last_day": "124402",
@@ -648,10 +679,12 @@ def test_owed_pending_claim_and_withdraw_no_double_count_across_export(rpc, tmp_
         index = Income(seller_market, seller.address)
         forbidden = _forbidden_list(deployment, [seller.address, buyer.address], order_ids)
 
-        before_view = index.view()
-        before_expected = _reconcile_chain_events(seller_market, seller.address)
+        before_view, before_low, before_high = _capture_snapshot(seller_market, index)
+        before_expected = _reconcile_chain_events(seller_market, seller.address, at_block=before_view["block"])
         before_export = _export_via_console_js(before_view, sensitive_values=[seller.address, buyer.address, *order_ids])
-        _assert_export_matches_and_private(before_export, before_view, before_expected, forbidden)
+        _assert_export_matches_and_private(
+            before_export, before_view, before_expected, forbidden, block_range=(before_low, before_high),
+        )
         assert before_expected["earned"] == {
             "net": "9900",
             "last_day": "9900",
@@ -669,20 +702,21 @@ def test_owed_pending_claim_and_withdraw_no_double_count_across_export(rpc, tmp_
         _advance(seller_market, DAY + 60)
         settlement.collect(seller_market, seller.address)
 
-        after_expected = _reconcile_chain_events(seller_market, seller.address)
         # Incremental index, repeated read, and fresh index must all agree without double-counting.
-        for view in (index.view(), index.view(), Income(seller_market, seller.address).view()):
+        for reader in (index, index, Income(seller_market, seller.address)):
+            view, low, high = _capture_snapshot(seller_market, reader)
+            after_expected = _reconcile_chain_events(seller_market, seller.address, at_block=view["block"])
             exported = _export_via_console_js(view, sensitive_values=[seller.address, buyer.address, *order_ids])
-            _assert_export_matches_and_private(exported, view, after_expected, forbidden)
-        assert after_expected["earned"] == {
-            "net": "19800",
-            "last_day": "9900",
-            "fee": "200",
-            "kept": "0",
-            "orders": 1,
-            "rejected": 1,
-            "refunded": 0,
-        }
+            _assert_export_matches_and_private(exported, view, after_expected, forbidden, block_range=(low, high))
+            assert after_expected["earned"] == {
+                "net": "19800",
+                "last_day": "9900",
+                "fee": "200",
+                "kept": "0",
+                "orders": 1,
+                "rejected": 1,
+                "refunded": 0,
+            }
         assert seller_market.balance(seller.address) == 19_800
         assert seller_market.owed(seller.address) == 0
     finally:
@@ -728,10 +762,12 @@ def test_refunds_and_dual_role_buyer_refund_excluded_from_exported_income(rpc, t
 
         # Before withdraw: combined contract owed is 11_980, yet seller kept is strictly 1_980.
         assert dual_market.owed(dual.address) == 10_000 + 1_980
-        before_view = index.view()
-        before_expected = _reconcile_chain_events(dual_market, dual.address)
+        before_view, before_low, before_high = _capture_snapshot(dual_market, index)
+        before_expected = _reconcile_chain_events(dual_market, dual.address, at_block=before_view["block"])
         before_export = _export_via_console_js(before_view, sensitive_values=[dual.address, peer.address, *order_ids])
-        _assert_export_matches_and_private(before_export, before_view, before_expected, forbidden)
+        _assert_export_matches_and_private(
+            before_export, before_view, before_expected, forbidden, block_range=(before_low, before_high),
+        )
         assert before_expected["earned"] == {
             "net": "0",
             "last_day": "0",
@@ -747,20 +783,86 @@ def test_refunds_and_dual_role_buyer_refund_excluded_from_exported_income(rpc, t
         issuer(dual_market, "unpause")
         settlement.collect(dual_market, dual.address)
 
-        after_expected = _reconcile_chain_events(dual_market, dual.address)
-        for view in (index.view(), Income(dual_market, dual.address).view()):
+        for reader in (index, Income(dual_market, dual.address)):
+            view, low, high = _capture_snapshot(dual_market, reader)
+            after_expected = _reconcile_chain_events(dual_market, dual.address, at_block=view["block"])
             exported = _export_via_console_js(view, sensitive_values=[dual.address, peer.address, *order_ids])
-            _assert_export_matches_and_private(exported, view, after_expected, forbidden)
-        assert after_expected["earned"] == {
-            "net": "1980",
-            "last_day": "1980",
-            "fee": "20",
-            "kept": "0",
-            "orders": 1,
-            "rejected": 0,
-            "refunded": 1,
-        }
+            _assert_export_matches_and_private(exported, view, after_expected, forbidden, block_range=(low, high))
+            assert after_expected["earned"] == {
+                "net": "1980",
+                "last_day": "1980",
+                "fee": "20",
+                "kept": "0",
+                "orders": 1,
+                "rejected": 0,
+                "refunded": 1,
+            }
         assert dual_market.owed(dual.address) == 0
     finally:
         buyer_peer.close()
         buyer_dual.close()
+
+
+def test_snapshot_reconciliation_handles_empty_blocks_and_rejects_wrong_block(rpc, tmp_path):
+    """Bracketed reconciliation tracks advancing empty blocks and strictly rejects wrong block/timestamp."""
+    deployment = devchain.deploy(rpc)
+    seller = load_or_create_key(tmp_path / "seller")
+    devchain.faucet(rpc, deployment, seller.address, 0)
+    buyer = _WalletBuyer(rpc, deployment, tmp_path / "buyer")
+    try:
+        oid, _ = buyer.pay_order(buyer.market, seller, 10_000)
+        buyer.deliver_order(buyer.market, seller, oid)
+        buyer.close_order(buyer.market, "confirm", oid)
+
+        seller_market = Chain(rpc, deployment, seller).market()
+        index = Income(seller_market, seller.address)
+        forbidden = _forbidden_list(deployment, [seller.address, buyer.address], [oid])
+        sensitive = [seller.address, buyer.address, oid]
+
+        # Capture three snapshots separated by explicit empty blocks.
+        seen_blocks = []
+        exports = []
+        expecteds = []
+        for idx, reader in enumerate((index, index, Income(seller_market, seller.address))):
+            if idx:
+                seller_market.w3.provider.make_request("evm_mine", [])
+            view, low, high = _capture_snapshot(seller_market, reader)
+            expected = _reconcile_chain_events(seller_market, seller.address, at_block=view["block"])
+            exported = _export_via_console_js(view, sensitive_values=sensitive)
+            _assert_export_matches_and_private(exported, view, expected, forbidden, block_range=(low, high))
+            assert expected["earned"] == {
+                "net": "9900",
+                "last_day": "9900",
+                "fee": "100",
+                "kept": "0",
+                "orders": 1,
+                "rejected": 0,
+                "refunded": 0,
+            }
+            seen_blocks.append((view, low, high))
+            exports.append(exported)
+            expecteds.append(expected)
+
+        assert seen_blocks[0][0]["block"] < seen_blocks[1][0]["block"] < seen_blocks[2][0]["block"]
+
+        # Negative controls: stale block, out-of-bracket range, and wrong timestamp must all fail.
+        view2, low2, high2 = seen_blocks[1]
+        with pytest.raises(AssertionError):
+            _assert_export_matches_and_private(
+                exports[1], view2, expecteds[0], forbidden, block_range=(low2, high2),
+            )
+        with pytest.raises(AssertionError):
+            _assert_export_matches_and_private(
+                exports[1], view2, expecteds[1], forbidden, block_range=(view2["block"] + 1, view2["block"] + 2),
+            )
+        with pytest.raises(AssertionError):
+            _assert_export_matches_and_private(
+                exports[1], view2, expecteds[1], forbidden, block_range=(view2["block"] - 2, view2["block"] - 1),
+            )
+        bad_time = {**expecteds[1], "as_of": expecteds[1]["as_of"] - 1}
+        with pytest.raises(AssertionError):
+            _assert_export_matches_and_private(
+                exports[1], view2, bad_time, forbidden, block_range=(low2, high2),
+            )
+    finally:
+        buyer.close()
