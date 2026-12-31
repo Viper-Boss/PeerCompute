@@ -44,7 +44,7 @@ While it is connected, the program keeps a copy on this computer each time it ha
 
 The check only reads. It pays and signs nothing. When it has passed, the page says how many orders there are, how many are open and how many have an unknown payment. Without a kept bill there is nothing to compare them with, and the page says that, too.
 
-**What was begun before the connection was lost does not go on afterwards.** A step that was not finished has stopped. It signed nothing and paid nothing. An answer by use that was being confirmed in steps stops as well. Look at the order or the bill first, and do it again if you still want it.
+**What was begun before the connection was lost does not go on afterwards.** A step that was not finished has stopped. It signed nothing and paid nothing. An answer by use that was being confirmed in steps stops as well. Look at the order or the bill first, and do it again if you still want it. A new order that stopped keeps its place at the seller until the reservation ends, 60 seconds by default. Until then the same seller may say that there are too many reservations. Wait a moment and try again.
 
 **An unknown payment stays unknown.** Look up each of these orders by its number, and do not order again before that is clear, see [was it paid or not](payment-states.en.md).
 
