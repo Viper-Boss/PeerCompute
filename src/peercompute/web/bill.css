@@ -1,6 +1,6 @@
-/* The page 账单 Bill (web/bill.js). Colours and type are those of ui.css. */
-.sum,.sum>* {display:block} .sum small {font-size:12px; line-height:1.4} .sum.unsure>.two {color:var(--warn)} .sum.unsure small,.warn small {color:inherit}
-.warn {color:var(--warn)}
+/* The page 账单 Bill (web/bill.js). Colours and type are those of ui.css. Nothing here may touch another page. */
+:where(#bill) :is(.sum,.sum>*) {display:block} :where(#bill) .sum small {font-size:12px; line-height:1.4} :where(#bill) .sum.unsure>.two {color:var(--warn)} :where(#bill) :is(.sum.unsure,.warn) small {color:inherit}
+:where(#bill) .warn {color:var(--warn)}
 #b-title:focus {outline:0} #b-title .two>* {display:inline} #b-title small {font-size:15px; font-weight:400; margin-left:8px}
 #b-head {margin-block:8px 16px; align-items:flex-start} #b-head>div {flex:1 1 300px} #b-head .small {margin-top:4px}
 
@@ -11,7 +11,7 @@
 .sums thead th {color:var(--ink); font-size:15px; font-weight:600; border-bottom:2px solid var(--edge)} .sums thead th small {font-weight:400}
 .sums .range {margin-top:4px; font-size:13px; font-weight:400} .sums [data-of=all] {background:#1a2838} .sums thead [data-of=all] {border-radius:8px 8px 0 0}
 .sums tbody th .name {color:var(--ink); font-size:14.5px; font-weight:600} .sums .name>* {display:inline} .sums .name small {font-weight:400; margin-left:7px}
-.sums .says,.sums .says small {font-weight:400} .sums .says {font-size:12.5px; margin-top:2px; line-height:1.45} .sums td>small,.count {display:block; font-size:12.5px; line-height:1.4}
+.sums .says,.sums .says small {font-weight:400} .sums .says {font-size:12.5px; margin-top:2px; line-height:1.45} .sums :is(td>small,.count) {display:block; font-size:12.5px; line-height:1.4}
 .sums .sum:not(.unsure) {display:flex; flex-flow:row-reverse wrap; align-items:baseline; justify-content:flex-start; gap:0 8px}
 .sums .main .sum>span {font-size:21px; font-weight:600; line-height:1.25} .sums .parts :is(th,td) {padding-block:5px} .sums .parts .name {font-weight:400; font-size:14px} .sums .total :is(.name,.sum) {font-weight:600}
 #b-more {margin-top:10px; font-size:14px; min-height:36px}
