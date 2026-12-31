@@ -7,7 +7,7 @@ const unclear = o => Boolean(o.payment) && o.payment.state === "unknown";  // no
 const ended = o => (ENDED.includes(o.state) || Boolean(o.payment) && o.payment.final) && !unclear(o);
 const GROUPS = {all: ["全部", () => true], decide: ["等你决定", o => o.state === "Delivered"],
   running: ["进行中", o => !ended(o) && o.state !== "Delivered"], ended: ["已结束", ended]};
-let orderTimer = null, lastOrders = "", group = "all", unfolded = new Set(), folded = new Set();
+let orderTimer = null, underWay = false, lastOrders = "", group = "all", unfolded = new Set(), folded = new Set();
 async function loadOrders(force) {
   clearTimeout(orderTimer);
   const root = $("orders");
@@ -20,7 +20,8 @@ async function loadOrders(force) {
     if (force || text !== lastOrders) redraw(root, () => showOrders(said, streams));
     lastOrders = text;
     if (!linkClosed() && said.orders.some(o => o.state === UNREAD)) await readLink().catch(() => {});  // was it the connection?
-    if (said.orders.some(o => PHASES[o.phase] || unclear(o))) pace = 1500;
+    underWay = said.orders.some(o => PHASES[o.phase]);
+    if (underWay || said.orders.some(unclear)) pace = 1500;
   } catch (error) {
     failed(root, error, () => loadOrders(true));
   } finally {
@@ -140,6 +141,7 @@ function showOrders({orders, total, allowances}, streams) {
   if (total > orders.length) moreInBill(root, orders.length, total);
 }
 function showOrder(root, o, first) {
+  if (linkClosed() && PHASES[o.phase]) o = {...o, phase: null, payment: unclear(o) ? {...o.payment, next: "look"} : o.payment};  // the page asks no more by itself, so it must not say "wait"
   const card = el("article", "panel stack", null, root), top = el("div", "row spread", null, card), name = o.model || "订单 " + brief(o.order);
   card.id = "order-" + o.order;
   el("h3", "said", name, top);

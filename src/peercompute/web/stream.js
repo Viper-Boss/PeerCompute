@@ -184,6 +184,7 @@ function meters(parent, v) {
     el("small", "dim", name, t); el("div", "big num", value, t); el("small", "dim", hint, t);
   }
 }
+const notKnown = said => ({...said, over: false, payment: {...said.payment, state: "unknown", about: null, allowance: null, charged: null, final: false, next: "look", until: null}});
 async function watch(key) {
   clearTimeout(streamTimer);
   if (watching !== key || $("streams").hidden) return;
@@ -194,8 +195,9 @@ async function watch(key) {
     if (error.code === "no_record") watching = null; else again(3000);
     if (error.code === "no_record" || !root.childElementCount || unsettled !== key) throw error;
     lost = error;  // what was heard last may be wrong by now
-    said = {...root.said, over: false, payment: {...root.said.payment, state: "unknown", about: null, allowance: null, charged: null, final: false, next: "look", until: null}};
+    said = notKnown(root.said);
   }
+  if (linkClosed() && unsettled === key && !said.over && said.payment) said = notKnown(said);  // the page asks no more by itself, so it must not say "wait"
   const fresh = !root.childElementCount, paid = paidFor(said);
   if (unsettled === key && paid !== null) {
     remember(null);
@@ -249,7 +251,7 @@ async function watch(key) {
   } else if (ALSO[said.code]) stopped(box, {code: said.code, message: said.trouble});
   else if (said.trouble && !(said.payment && SHARED[said.payment.code])) note(box, said.trouble, "amber");
   if (unread) note(box, "付款已经确认，没有重复付款。回答还没有读完：请在下面的订单点“接着读取”，不再付款。", "amber");
-  if ((said.over || lost) && unsettled) doubtful();
+  if ((said.over || lost || linkClosed()) && unsettled) doubtful();
   if (lost) throw lost;
   if (said.over) { watching = null; await Promise.all([loadStreamList(), loadState()]); return; }
   again(400);

@@ -162,7 +162,11 @@ async function checkLink() {
   } finally { linkBusy = false; if (!said) showLink(); }
   await takeLink(said);
 }
-const linkStops = () => { for (const timer of [orderTimer, streamTimer]) clearTimeout(timer); };  // what the page asks by itself. Begun again by the check
+/** What the page asks by itself ends, and begins again with the check. An order that is under way is looked at once more, as one that nobody knows about. */
+function linkStops() {
+  for (const timer of [orderTimer, streamTimer]) clearTimeout(timer);
+  setTimeout(() => { if (linkClosed()) Promise.all([underWay && !$("orders").hidden && loadOrders(true), watching && watch(watching)]).catch(() => {}); });
+}
 linkHeard = state => {
   if (state === link) return;
   if (state !== "online") { linkStops(); link = state; linkOpened = false; showLink(); }

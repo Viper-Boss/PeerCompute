@@ -45,7 +45,7 @@ async function open(program, session = {}) {
     querySelectorAll: what => what.startsWith("nav") ? tabs : /^(\[data-|\.)/.test(what) ? body.querySelectorAll(what) : []};
   page.select = name => tabs.forEach(t => t.setAttribute("aria-selected", String(t.id === "tab-" + name)));
   page.show = async name => { page.select(name); w.shown.push(name); };
-  vm.runInNewContext("let orderTimer = 11, streamTimer = 12, rows = [];\n" + ["ui.js", "payment.js", "offline.js", "bill.js"].map(read).join("\n")
+  vm.runInNewContext("let orderTimer = 11, streamTimer = 12, rows = [], underWay = false, watching = null;\n" + ["ui.js", "payment.js", "offline.js", "bill.js"].map(read).join("\n")
     + "\nObject.assign(this, {api, change, ask, loadBill, linkFirst, known: linkKnown, state: () => link});", page, {timeout: 3000});
   await page.known;
   page.select("orders");
