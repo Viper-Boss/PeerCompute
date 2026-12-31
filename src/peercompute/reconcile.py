@@ -17,12 +17,12 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .buyer import UnusableRecord, stored_purchase
+from .buyer import BuyerError, UnusableRecord, stored_purchase
 from .chain import ENDED, UNREACHABLE, Chain, ChainError
 from .local import file_lock, write_private
 from .metered import OtherMarket, StagedBuyer, StagedStream, Stream
 from .protocol import CHAIN_ID
-from .recovery import ACCEPTED, FOLDERS, FRESH, _ids, accepted, lost, on_record, paid, places
+from .recovery import ACCEPTED, FOLDERS, FRESH, _ids, accepted, on_record, paid, places
 from .store import ANSWERS, FINISHED
 from .upgrade import DATABASE, _reading, _tables
 
@@ -109,9 +109,20 @@ def _judge_buyer(entry: Found, order, record, now: int, sending: bool, looked_at
     return entry
 
 
+def _recorded(home: Path) -> dict[str, set[str]]:
+    """What every order is compared with. Without all of it, orders that are there would be called missing, and `--accept` would then be
+    the wrong advice. The words of the system name the folder, so they are not passed on."""
+    try:
+        return on_record(home)
+    except OSError:
+        raise BuyerError("one of the folders with your orders (orders, streams or staged, in the folder of this buyer) cannot be read."
+                         " This does not mean that there are no orders, or that nothing was paid. Nothing was changed, accepted, signed"
+                         " or paid now. Put the folder back in order, then run `buyer reconcile` again. --accept is no way around this") from None
+
+
 def buyer(home: Path, chain: Chain | None, address: str | None) -> dict:
     """chain: None if it cannot be asked."""
-    here = {i: kind for kind, ids in on_record(home).items() for i in ids}
+    here = {i: kind for kind, ids in _recorded(home).items() for i in ids}
     orders, known, looked_at, now, sending = [], {}, accepted(home), None, False
     if chain is not None:
         known = paid(chain, buyer=address) if address else {}
@@ -174,9 +185,11 @@ def accept_buyer(home: Path, chain: Chain) -> dict:
     Paid orders without a record count against the budget of the local address from now on, with what they really cost.
     And no open order that is confirmed in steps believes any more that its record names the last confirmation."""
     address, doubted = chain.account.address, []
+    _recorded(home)  # before the locks, which are files in these folders
     with file_lock(home / "requests.lock", 0), file_lock(home / "orders" / ".lock", 0), file_lock(home / "streams" / ".lock", 0), \
             file_lock(home / "staged" / ".lock", 0):  # a program that is running would write its older copy again
-        missing = lost(chain, home, address)
+        funded, here = paid(chain, buyer=address), _recorded(home)  # read once, before anything is written. The order as in `lost`
+        missing = {i: at for i, at in funded.items() if i not in set().union(accepted(home), *here.values())}
         if (home / "requests.sqlite").exists():
             db = sqlite3.connect(home / "requests.sqlite", isolation_level=None)
             try:
@@ -189,7 +202,7 @@ def accept_buyer(home: Path, chain: Chain) -> dict:
                 db.close()
         for contract in chain.staged_contracts():
             mine = StagedBuyer(contract, home)
-            for order_id in on_record(home)["staged"]:
+            for order_id in here["staged"]:
                 try:
                     stream = mine.record(order_id)
                 except (UnusableRecord, OtherMarket):
