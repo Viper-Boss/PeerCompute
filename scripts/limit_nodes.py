@@ -17,6 +17,7 @@ should be and everything started here is gone again. About one minute.
 import argparse
 import http.server
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -50,6 +51,116 @@ HOME = ".peercompute/buyer"
 
 
 # -- what an order can cost, from the contracts ---------------------------------------------------------------
+def _same_json_typed(left: object, right: object) -> bool:
+    """Exact recursive JSON equality that distinguishes booleans from integers."""
+    if type(left) is not type(right):
+        return False
+    if left is None or isinstance(left, (bool, int, str)):
+        return left == right
+    if isinstance(left, float):
+        return math.isfinite(left) and math.isfinite(right) and left == right
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json_typed(a, b) for a, b in zip(left, right))
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(
+            isinstance(k, str) and _same_json_typed(left[k], right[k]) for k in left
+        )
+    return False
+
+
+def public_info_hides_limit(
+    before: object,
+    after: object,
+    limit: int,
+    expected_addresses: dict[tuple[str, ...], str],
+) -> bool:
+    """Verify `/v0/info` stayed identical across a private limit change and exposes no limit text/digits.
+
+    Numeric substring collisions are exempted only at an exact known public address path whose value
+    matches the independent deployment/party data verbatim. Always returns a bool without echoing values.
+    """
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+        return False
+    if not isinstance(before, dict) or not isinstance(after, dict) or not before or not after:
+        return False
+    if not isinstance(expected_addresses, dict):
+        return False
+    for addr_path, addr_value in expected_addresses.items():
+        if not isinstance(addr_path, tuple) or not addr_path or not all(isinstance(p, str) for p in addr_path):
+            return False
+        if not isinstance(addr_value, str):
+            return False
+    if not _same_json_typed(before, after):
+        return False
+    needle = str(limit)
+
+    def clean(node: object, path: tuple[str, ...]) -> bool:
+        if node is None or isinstance(node, bool):
+            return True
+        if isinstance(node, int):
+            return needle not in str(node)
+        if isinstance(node, float):
+            return math.isfinite(node) and needle not in str(node)
+        if isinstance(node, str):
+            if "loss" in node.lower():
+                return False
+            if path in expected_addresses and node == expected_addresses[path]:
+                return True
+            return needle not in node
+        if isinstance(node, list):
+            return all(clean(item, (*path, "[]")) for item in node)
+        if isinstance(node, dict):
+            return all(
+                isinstance(key, str) and "loss" not in key.lower() and needle not in key and clean(val, (*path, key))
+                for key, val in node.items()
+            )
+        return False
+
+    return clean(after, ())
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    out: dict[str, object] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("duplicate key")
+        out[key] = value
+    return out
+
+
+def _reject_json_constant(_value: str) -> None:
+    raise ValueError("non-finite constant")
+
+
+def _parse_json_response(resp) -> tuple[bool, object]:
+    try:
+        raw = resp.text
+    except (AttributeError, UnicodeDecodeError, ValueError):
+        return False, None
+    if not isinstance(raw, str):
+        return False, None
+    try:
+        return True, json.loads(raw, object_pairs_hook=_no_duplicate_keys, parse_constant=_reject_json_constant)
+    except (ValueError, TypeError):
+        return False, None
+
+
+def public_info_responses_hide_limit(
+    before_resp,
+    after_resp,
+    limit: int,
+    expected_addresses: dict[tuple[str, ...], str],
+) -> bool:
+    """Validate HTTP 200 JSON `/v0/info` responses and check that neither exposes the private limit."""
+    if getattr(before_resp, "status_code", None) != 200 or getattr(after_resp, "status_code", None) != 200:
+        return False
+    ok_before, before_data = _parse_json_response(before_resp)
+    ok_after, after_data = _parse_json_response(after_resp)
+    if not ok_before or not ok_after:
+        return False
+    return public_info_hides_limit(before_data, after_data, limit, expected_addresses)
+
+
 def charge(asked: int, answered: int, prices: tuple[int, int] = (INPUT, OUTPUT)) -> int:
     """chargeFor: rounded down once, for the sum of both parts."""
     return (prices[0] * asked + prices[1] * answered) // 1000
@@ -652,6 +763,7 @@ quote_ttl = 20
         def sellers_limit(check, result):
             self.max_loss("bob", cost["seller"])
             self.goes_through(check, result, "limit of the seller equal", "ben", "bob", buys("confirm"), whole, "Settled")
+            before_info = httpx.get(f"{self.lines['bob'].url}/v0/info", trust_env=False)
             self.max_loss("bob", cost["seller"] - 1)
             said = self.refused(check, "one unit lower", "ben", "bob", lambda: self.ask_api(f"limit-{next(numbers)}"), "seller_loss_limit")
             check("status 409", said["status"] == 409)
@@ -659,8 +771,16 @@ quote_ttl = 20
             check("the answer does not tell the limit", said["status"] == 409 and str(cost["seller"] - 1) not in said["words"])
             said = httpx.post(f"{self.lines['bob'].url}/v0/quotes/{self.parties['ben']}", trust_env=False)
             check("the same for a fixed price", (said.status_code, said.json()["error"]) == (409, "seller_loss_limit"))
-            public = httpx.get(f"{self.lines['bob'].url}/v0/info", trust_env=False).text
-            check("nothing public tells of the limit", "loss" not in public and str(cost["seller"] - 1) not in public)
+            after_info = httpx.get(f"{self.lines['bob'].url}/v0/info", trust_env=False)
+            expected_addresses = {
+                ("escrow",): self.market.deployment.escrow,
+                ("token",): self.market.deployment.token,
+                ("seller",): self.parties["bob"],
+                ("metered", "escrow"): self.market.metered().deployment.escrow,
+                ("staged", "escrow"): self.market.staged().deployment.escrow,
+            }
+            check("nothing public tells of the limit",
+                  public_info_responses_hide_limit(before_info, after_info, cost["seller"] - 1, expected_addresses))
             seen, largest = self.owner("bob", "GET", "/owner").json(), LONGEST
             check("the owner sees what the largest order can cost", seen["limits"] == {"max_loss": str(cost["seller"] - 1), "now": {
                 "fixed": {"seller": str(worst("fixed")["seller"]), "fits": False},
