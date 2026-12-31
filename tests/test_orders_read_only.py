@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-CASES = 12
+CASES = 15
 # What is taken out of the page, and one case at least that has to notice it.
 FAULTS = {
     "the money after the orders, always": ("once = shut() ? money() : null", "once = null", "asked for while read only, answered when the chain is back"),
@@ -21,6 +21,9 @@ FAULTS = {
     "the older one is not noticed": (" || once && over(o) && open.includes(o.order)", "", "an order ends between the two while read only"),
     "one from before the check counts": (" || turn !== linkTurn;\n  let pace", ";\n  let pace", "one from before the check comes first"),
     "an old one asks on": ("shut = () => linkClosed() || turn !== linkTurn", "shut = linkClosed", "one from before the check comes first"),
+    "a cancelled retry is still promised": ("  for (const hint of partHints) hint.textContent = partWords();\n", "", "a retry that is cancelled is not promised any more"),
+    "the words do not follow the connection": ("const partWords = () => linkClosed() ?", "const partWords = () => false ?", "a retry that is cancelled is not promised any more"),
+    "the words of a cut with the connection": ("const partWords = () => linkClosed() ?", "const partWords = () => true ?", "with the connection the retry is still announced"),
     "a timer while read only": ("if (!root.hidden && !linkClosed()) orderTimer", "if (!root.hidden) orderTimer", "lost while the orders are read"),
 }
 

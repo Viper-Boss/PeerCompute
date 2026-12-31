@@ -46,12 +46,16 @@ async function open() {
     async start() { page.loadOrders(true); await settle(); },
     async check() { page.checkLink(); await settle(); },
     async tick() { const [[n, {f}]] = timers; timers.delete(n); f(); await settle(); },
-    paces: () => [...timers.values()].map(t => t.ms), told: () => [of("已付出")[1], of("固定价锁定中")[1]], hint: () => of("已付出")[2],
+    paces: () => [...timers.values()].map(t => t.ms), told: () => [of("已付出")[1], of("固定价锁定中")[1]], hint: () => { const [one, two] = [of("已付出")[2], of("固定价锁定中")[2]]; assert.equal(one, two); return one; },
+    async torn() { for (let n = 0; n < 3; n++) { await this.say("orders", orders("Delivered")); await this.say("streams", money(true)); } },
+    async lose() { now = "lost"; page.api("fees"); await settle(); await this.say("fees", {}); assert.equal(page.state(), "lost"); asked.length = 0; },  // another question finds it out
+    press: name => root.find(n => n.id === name)[0].handlers.click(),
     alert: () => root.children.some(n => n.className.includes("failed")),
     // Read only, with nothing on its way and nothing that will ask by itself.
     async quiet(...so) { await settle(); assert.deepEqual([page.state(), waiting.map(a => a.about), [...timers.values()].map(t => t.ms), asked.filter(a => !a.endsWith(" link"))], ["lost", [], [], so]); }};
 }
 const OPEN = ["0", "0.250001"], OVER = ["0.250001", "0"], DARK = ["未知", "未知"], LATER = ["待更新", "待更新"], BOTH = ["GET orders", "GET streams"];
+const AGAIN = "有订单刚结束，正在重新读取，不是 0", SHUT = "现在只读，金额待核对，不是 0。重新连接并核对后更新";
 
 const cases = {
   async "lost while the orders are read"() {  // the money would have been asked for after the chain is back
@@ -76,7 +80,7 @@ const cases = {
       const w = await open();
       await w.start(); w.cut(); await w.say("orders", orders("unknown")); w.asked.length = 0;
       await w.start(); await w.say("streams", money(over), "lost"); await w.say("orders", orders(state), "lost");
-      assert.deepEqual([w.told(), w.hint()], [LATER, "有订单刚结束，重新连接并核对后再更新，不是 0"]); await w.quiet(...BOTH);
+      assert.deepEqual([w.told(), w.hint()], [LATER, SHUT]); await w.quiet(...BOTH);
     }
   },
   async "lost while both are read again"() {
@@ -95,6 +99,28 @@ const cases = {
     await w.start(); for (let n = 0; n < 3; n++) { await w.say("orders", orders("Delivered")); await w.say("streams", money(true)); }
     assert.deepEqual([w.told(), w.paces()], [LATER, [1500]]);
     w.asked.length = 0; w.cut(); await w.tick(); await w.say("orders", orders("unknown")); await w.quiet("GET orders");
+  },
+  async "a retry that is cancelled is not promised any more"() {  // the figures stay, the words change at once, and nothing is asked for
+    const w = await open();
+    await w.start(); await w.torn(); assert.deepEqual([w.told(), w.hint(), w.paces()], [LATER, AGAIN, [1500]]);
+    await w.lose(); assert.deepEqual([w.told(), w.hint()], [LATER, SHUT]); await w.quiet();
+    w.press("o-ended"); assert.deepEqual([w.told(), w.hint()], [LATER, SHUT], "drawn anew by a click"); await w.quiet();
+    w.mend(); await w.quiet(); assert.equal(w.hint(), SHUT, "until it is checked");
+    await w.check(); assert.deepEqual([w.told(), w.hint(), w.waits()], [LATER, AGAIN, ["orders"]], "now it is read again");
+    await w.say("orders", orders("Settled")); await w.say("streams", money(true));
+    assert.deepEqual([w.told(), w.paces()], [OVER, [6000]]); assert.ok(!/待更新|待核对|正在重新读取/.test(w.root.textContent));
+    assert.deepEqual(w.asked, ["POST link/check", ...BOTH]);
+  },
+  async "a check that does not pass leaves the words"() {
+    const w = await open();
+    await w.start(); await w.torn(); await w.lose(); await w.check();
+    assert.deepEqual([w.told(), w.hint(), w.waits(), w.paces(), w.asked], [LATER, SHUT, [], [], ["POST link/check"]]);
+  },
+  async "with the connection the retry is still announced"() {
+    const w = await open();
+    await w.start(); await w.torn(); await w.tick(); await w.torn(); assert.deepEqual([w.told(), w.hint(), w.paces()], [LATER, AGAIN, [1500]]);
+    await w.tick(); await w.say("orders", orders("Settled")); await w.say("streams", money(true)); assert.deepEqual([w.told(), w.paces()], [OVER, [6000]]);
+    const said = w.root.textContent; await w.lose(); assert.equal(w.root.textContent, said, "figures that are told stay as they are");
   },
   async "an order under way is looked at once more"() {
     const w = await open(), so = orders("Funded", {phase: "working"});
