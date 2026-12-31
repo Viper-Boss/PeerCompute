@@ -288,7 +288,7 @@ async function checkOrder(v) {
   if (now === null) throw new Trouble("unsure", "仍待核实：还不能确定这一单有没有付款。没有重新下单，也没有再付款。");
   toast("已核实：" + (now === true ? "这一单已经付款，没有重复付款。" : now), now !== true);
 }
-function showStreamList({offered, orders, used, allowances}) {
+function showStreamList({offered, orders, total, used, allowances}) {
   const root = $("s-list");
   root.replaceChildren();
   if (!offered) { note(root, "这条测试链没有按量计费合约。固定价订单不受影响。"); return; }
@@ -341,4 +341,5 @@ function showStreamList({offered, orders, used, allowances}) {
     const names = {fetch: ["接着读取（不再付款）", "do"], confirm: ["验收并付款", v.count_differs ? "plain" : "do"], dispute: ["按本机计数结算", "do"], reject: ["拒收", "danger"], stop: ["取消", "danger"], refund: ["全额退款", "do"]};
     for (const a of v.actions) if (names[a]) button(row, ...names[a], () => decide(v, a));
   }
+  if (total == null ? orders.length >= 50 : total > orders.length) moreInBill(root, orders.length, total);  // an earlier program does not say how many there are
 }
