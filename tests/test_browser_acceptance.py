@@ -79,7 +79,39 @@ def test_a_run_that_agrees_with_the_chain(tmp_path, stranger):
         assert part["chain"]["maintenance_got"] == sum(int(o["fee"]) for o in over) > 0
         assert part["chain"]["sellers_got"] == sum(int(o["seller_net"]) for o in over)
         assert part["sockets"] == {"looked_at": sys.platform.startswith("linux"), "looks": part["sockets"]["looks"], "to_other_computers": {}}
+        assert part["recovery_path"] == "manual_lookup"
         assert not any("id" in o for o in part["orders"])
+
+
+@pytest.mark.parametrize(("how", "expected"), [("recovery auto", "auto_confirmed"), ("recovery omitted", None)])
+def test_recovery_path_valid_and_legacy(tmp_path, how, expected):
+    report = end(begin(tmp_path, how, "--width", 390), tmp_path, 0)
+    assert report["parts"][0]["recovery_path"] == expected
+
+
+@pytest.mark.parametrize("how", ["recovery unknown", "recovery null", "recovery non-string"])
+def test_recovery_path_invalid_fails_without_echo(tmp_path, how):
+    process = begin(tmp_path, how, "--width", 390)
+    try:
+        out, err = process.communicate(timeout=100)
+    finally:
+        if process.poll() is None:
+            kill_tree(process)
+    assert process.returncode == 1, out + err
+    report = json.loads(out)
+    assert (report["passed"], report["result"]) == (False, "failed")
+    assert report["cleanup"].pop("programs_killed") == 0
+    assert report["cleanup"] == CLEAN
+    assert not list((tmp_path / "tmp").iterdir()), "something of it was left behind"
+    assert report["error"]["step"] == "the report of the browser"
+    assert report["error"]["expected"] == "a known recovery path"
+    assert report["error"]["came"] == "unknown recovery path"
+    assert report["error"]["at"] == "390"
+    for sentinel in ("SENTINEL_BAD_RECOVERY", "SENTINEL_PROMPT", "/fake/secret/path"):
+        assert sentinel not in out and sentinel not in err
+    assert not re.search(r"0x[0-9a-fA-F]{40}", out) and not re.search(r"0x[0-9a-fA-F]{40}", err)
+    assert "123" not in json.dumps({k: v for k, v in report["error"].items() if k != "last_lines"})
+    assert str(tmp_path) not in out and str(tmp_path) not in err
 
 
 WRONG = {"fails": "4. check: <hex> of <hex> in …/a.json", "crashes": "the report of the browser", "asks outside": "requests of the browser",

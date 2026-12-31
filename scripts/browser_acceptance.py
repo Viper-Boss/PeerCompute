@@ -45,6 +45,7 @@ WIDTHS = (1280, 390)
 FLOW = ["--wallet", "--line"]
 MORE = {"payment": ["--line"], "retry": ["--line"], "shared": ["--line", "--wallet"], "offline": ["--history", "--line"], "wallet": ["--wallet"]}
 LEAST_STEPS, LEAST_PAYMENTS = 6, 3  # a run that did less than this did not do what it is for
+RECOVERY_PATHS = frozenset({"manual_lookup", "auto_confirmed"})
 PREFIX, LOCK, MARK = "peercompute-acceptance-", "in-use.lock", "PEERCOMPUTE_ACCEPTANCE_RUN"
 LAST = 25  # lines of each program that are shown after a failure
 PATIENCE = 15  # seconds that a program has to end by itself
@@ -426,6 +427,12 @@ class Acceptance:
                 bad = any(row["id"][:2] != "0x" for row in said["orders"])
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
                 raise Wrong("the report of the browser", "complete", f"exit code {code}, {type(error).__name__}") from None
+            if "recovery_path" not in said:
+                part["recovery_path"] = None
+            elif type(said["recovery_path"]) is str and said["recovery_path"] in RECOVERY_PATHS:
+                part["recovery_path"] = said["recovery_path"]
+            else:
+                raise Wrong("the report of the browser", "a known recovery path", "unknown recovery path")
             part["requests"] = {"local": local, "outside": [self.clean(h) for h in outside]}
             if outside:
                 raise Wrong("requests of the browser", "only to the programs of this run", part["requests"]["outside"])

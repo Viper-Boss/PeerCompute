@@ -93,11 +93,24 @@ def browser(how: str, words: list[str]) -> int:
     failed = f"4. check: {orders[0]['id']} of {world.buyer.address} in {home / 'orders' / 'a.json'}" if how == "fails" else None
     if how == "fails":
         print("last words", home, json.loads(next((home / "orders").glob("0x*.json")).read_text(encoding="utf-8"))["sent"]["prompt"], (home / "test-key").read_text(encoding="utf-8"))
-    Path(words[words.index("--report") + 1]).write_text(json.dumps({
+    report_data = {
         "width": int(words[words.index("--width") + 1]), "passed": how != "fails", "failed": failed,
         "steps": [{"name": f"{n}. step", "sent": sent, "seconds": 0.1} for n in range(1, 7)], "orders": orders,
         "expected": {"transactions": sent + (how == "says another number"), "payments": len(notes)},
-        "requests": {"local": 12, "outside": ["example.invalid"] if how == "asks outside" else []}}), encoding="utf-8")
+        "requests": {"local": 12, "outside": ["example.invalid"] if how == "asks outside" else []}}
+    if how == "recovery auto":
+        report_data["recovery_path"] = "auto_confirmed"
+    elif how == "recovery omitted":
+        pass
+    elif how == "recovery unknown":
+        report_data["recovery_path"] = f"SENTINEL_BAD_RECOVERY {world.buyer.address} SENTINEL_PROMPT /fake/secret/path"
+    elif how == "recovery null":
+        report_data["recovery_path"] = None
+    elif how == "recovery non-string":
+        report_data["recovery_path"] = 123
+    else:
+        report_data["recovery_path"] = "manual_lookup"
+    Path(words[words.index("--report") + 1]).write_text(json.dumps(report_data), encoding="utf-8")
     return int(how == "fails")
 
 
