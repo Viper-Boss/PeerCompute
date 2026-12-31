@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import adaptive, casefile, comparison, disputes, failover, losslimit, negotiation, pace, payment, sampling, selection, settlement, wallet
@@ -26,6 +26,7 @@ from .api import Requests, Wish
 from .buyer import BuyerError, BuyerService, LossUnknown, OverLossLimit, Purchase, SavedAnswer, UnusableRecord, require_all_known, stored_purchase
 from .chain import UNREACHABLE, ChainError, MarketChain, NotSigned
 from .exposure import BuyerLimit
+from .history import SIZES, History
 from .market import Entry
 from .performance import summary
 from .protocol import NOT_PROOF, Offer, PricedOffer, digest, fee_on
@@ -203,6 +204,7 @@ class Hall:
         self.address = chain.account.address
         self.wallet = chain.account if isinstance(chain.account, wallet.WalletAccount) else None
         self.fees = Rebuild(chain)
+        self.history = History(chain, self.address, home)
         self.jobs: dict[str, Job] = {}
         self._drafts: dict[str, Draft] = {}
         self._lock, self._order_locks = threading.Lock(), {}
@@ -853,6 +855,12 @@ def hall_app(hall: Hall) -> FastAPI:
     @app.get("/api/fees")
     def fees():
         return hall.fees.view()
+
+    @app.get("/api/bill")
+    def bill(state: Literal["all", "settled", "open", "unpaid", "unknown", "gaps"] = "all", way: Literal["all", "market", "direct"] = "all",
+             by: Literal["all", "fixed", "by_use"] = "all", size: Annotated[int, Query(ge=SIZES[0], le=SIZES[1])] = 25,
+             page: Annotated[int, Query(ge=1, le=10**9)] = 1, snapshot: Annotated[str | None, Query(max_length=64)] = None):
+        return hall.history.open(state, way, by, size, page, snapshot)
 
     @app.post("/api/quotes")
     def quote(wanted: QuoteWanted):
