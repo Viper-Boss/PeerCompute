@@ -19,6 +19,46 @@ from peercompute.protocol import digest
 from peercompute.provider import public_app
 
 
+class _Worker:
+    """Run a target in a daemon thread and propagate any unhandled error or hang to the caller."""
+
+    def __init__(self, target):
+        self._target = target
+        self.error: BaseException | None = None
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self) -> None:
+        try:
+            self._target()
+        except BaseException as exc:
+            self.error = exc
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def join(self, timeout: float = 5.0) -> None:
+        if self._thread.ident is not None:
+            self._thread.join(timeout=timeout)
+
+    def raise_if_failed(self) -> None:
+        if self._thread.is_alive():
+            raise TimeoutError("worker thread did not exit within timeout")
+        if self.error is not None:
+            raise self.error
+
+
+def _wait_event(event: threading.Event, message: str, timeout: float = 5.0) -> None:
+    if not event.wait(timeout):
+        raise TimeoutError(message)
+
+
+def _wait_barrier(event: threading.Event, worker: _Worker, message: str, timeout: float = 5.0) -> None:
+    if not event.wait(timeout):
+        if worker.error is not None:
+            raise worker.error
+        raise TimeoutError(message)
+
+
 def _assert_unpaid_refused_paused(env) -> None:
     chain = env["buyer_chain"]
     tx0 = chain.w3.eth.get_transaction_count(env["buyer_key"].address)
@@ -101,22 +141,23 @@ def test_owner_manual_pause_during_post_restart_pool_reconcile_never_reopens(rpc
             if self.folder == env["pool_dir"] and not hit_cancel:
                 hit_cancel.append(True)
                 in_cancel.set()
-                assert release_cancel.wait(5), "timed out waiting to release cancel barrier"
+                _wait_event(release_cancel, "timed out waiting to release cancel barrier")
             return real_cancel(self, *args, **kwargs)
 
         monkeypatch.setattr(Pool, "cancel", gated_cancel)
-        worker = threading.Thread(target=restarted_guard.tick, daemon=True)
+        worker = _Worker(restarted_guard.tick)
         worker.start()
         try:
-            assert in_cancel.wait(5), "guard tick never reached Pool.cancel"
+            _wait_barrier(in_cancel, worker, "guard tick never reached Pool.cancel")
             restarted_svc.pause()
             assert restarted_store.setting("paused") == 1
             assert restarted_store.setting("paused_by_guard") == 0
         finally:
             release_cancel.set()
             worker.join(timeout=5)
-        monkeypatch.setattr(Pool, "cancel", real_cancel)
-        assert not worker.is_alive()
+            monkeypatch.setattr(Pool, "cancel", real_cancel)
+        worker.raise_if_failed()
+        assert hit_cancel == [True]
 
         st = restarted_svc.status()
         assert st["paused"] is True and st["idle"]["open"] is False
@@ -147,25 +188,29 @@ def test_owner_manual_pause_during_post_restart_pool_reconcile_never_reopens(rpc
         hit_free = []
 
         def gated_pool_free():
+            result = real_pool_free()
             if not hit_free:
                 hit_free.append(True)
+                if result is not True:
+                    raise AssertionError(f"expected pool_free() to return True before Barrier C, got {result!r}")
                 in_pool_free.set()
-                assert release_pool_free.wait(5), "timed out waiting to release pool_free barrier"
-            return real_pool_free()
+                _wait_event(release_pool_free, "timed out waiting to release pool_free barrier")
+            return result
 
         monkeypatch.setattr(restarted_svc, "pool_free", gated_pool_free)
-        worker2 = threading.Thread(target=restarted_guard.tick, daemon=True)
+        worker2 = _Worker(restarted_guard.tick)
         worker2.start()
         try:
-            assert in_pool_free.wait(5), "guard tick never reached pool_free"
+            _wait_barrier(in_pool_free, worker2, "guard tick never reached pool_free")
             restarted_svc.pause()
             assert restarted_store.setting("paused") == 1
             assert restarted_store.setting("paused_by_guard") == 0
         finally:
             release_pool_free.set()
             worker2.join(timeout=5)
-        monkeypatch.setattr(restarted_svc, "pool_free", real_pool_free)
-        assert not worker2.is_alive()
+            monkeypatch.setattr(restarted_svc, "pool_free", real_pool_free)
+        worker2.raise_if_failed()
+        assert hit_free == [True]
 
         assert restarted_svc.paused is True
         assert restarted_svc.open_by_guard is False
@@ -241,7 +286,7 @@ def test_owner_manual_pause_during_resume_chain_check_refunds_once_and_never_reo
             if not hit_chain:
                 hit_chain.append(True)
                 in_chain_check.set()
-                assert release_chain.wait(5), "timed out waiting to release chain barrier"
+                _wait_event(release_chain, "timed out waiting to release chain barrier")
             return real_paid_until(block)
 
         monkeypatch.setattr(env["alice_chain"], "paid_until", gated_paid_until)
@@ -251,23 +296,26 @@ def test_owner_manual_pause_during_resume_chain_check_refunds_once_and_never_reo
             restarted_svc.pause()
             pause_done.set()
 
-        tick_thread = threading.Thread(target=restarted_guard.tick, daemon=True)
-        pause_thread = threading.Thread(target=run_owner_pause, daemon=True)
-        tick_thread.start()
+        tick_worker = _Worker(restarted_guard.tick)
+        pause_worker = _Worker(run_owner_pause)
+        tick_worker.start()
         try:
-            assert in_chain_check.wait(5), "resume never reached chain.paid_until"
-            pause_thread.start()
-            assert pause_started.wait(5)
-            # While resume holds _pausing, pause() must not falsely confirm completion early.
-            assert not pause_done.is_set()
+            _wait_barrier(in_chain_check, tick_worker, "resume never reached chain.paid_until")
+            pause_worker.start()
+            # `pause_started` only marks that pause_worker is about to call pause(); it does not
+            # strictly prove pause() has already blocked on `_pausing` before release_chain.set().
+            # `not pause_done.is_set()` only checks pause() did not return early while held.
+            _wait_barrier(pause_started, pause_worker, "pause worker never started")
+            if pause_done.is_set():
+                raise AssertionError("pause() returned before the chain barrier was released")
         finally:
             release_chain.set()
-            tick_thread.join(timeout=5)
-            if pause_thread.ident is not None:
-                pause_thread.join(timeout=5)
-        monkeypatch.setattr(env["alice_chain"], "paid_until", real_paid_until)
-        assert not tick_thread.is_alive()
-        assert not pause_thread.is_alive()
+            tick_worker.join(timeout=5)
+            pause_worker.join(timeout=5)
+            monkeypatch.setattr(env["alice_chain"], "paid_until", real_paid_until)
+        tick_worker.raise_if_failed()
+        pause_worker.raise_if_failed()
+        assert hit_chain == [True]
         assert pause_done.is_set()
 
         assert restarted_svc.paused is True
@@ -352,22 +400,23 @@ def test_owner_manual_pause_during_reconcile_preserves_other_node_reservation(rp
             if self.folder == env["pool_dir"] and not hit_holds:
                 hit_holds.append(True)
                 in_active_holds.set()
-                assert release_active_holds.wait(5), "timed out waiting to release active_holds barrier"
+                _wait_event(release_active_holds, "timed out waiting to release active_holds barrier")
             return real_active_holds(self, *args, **kwargs)
 
         monkeypatch.setattr(Pool, "active_holds", gated_active_holds)
-        worker = threading.Thread(target=restarted_guard.tick, daemon=True)
+        worker = _Worker(restarted_guard.tick)
         worker.start()
         try:
-            assert in_active_holds.wait(5), "guard tick never reached Pool.active_holds"
+            _wait_barrier(in_active_holds, worker, "guard tick never reached Pool.active_holds")
             restarted_svc.pause()
             assert restarted_store.setting("paused") == 1
             assert restarted_store.setting("paused_by_guard") == 0
         finally:
             release_active_holds.set()
             worker.join(timeout=5)
-        monkeypatch.setattr(Pool, "active_holds", real_active_holds)
-        assert not worker.is_alive()
+            monkeypatch.setattr(Pool, "active_holds", real_active_holds)
+        worker.raise_if_failed()
+        assert hit_holds == [True]
 
         st = restarted_svc.status()
         assert st["paused"] is True and st["idle"]["open"] is False
