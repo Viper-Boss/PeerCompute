@@ -524,7 +524,7 @@ class Requests:
         used = None
         with suppress(ChainError, *UNREACHABLE):  # the orders are named all the same
             used = self.used() if self.buyers else None
-        return {"offered": bool(self.buyers), "orders": found, "used": used,
+        return {"offered": bool(self.buyers), "orders": found, "total": len(newest), "used": used,
                 "gas": self._gas() if self.buyers else None, "allowances": look.allowances(self.chain)}
 
     def _gas(self) -> dict | None:
