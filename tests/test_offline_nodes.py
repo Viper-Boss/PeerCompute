@@ -47,8 +47,10 @@ WRONG = {
         "history", '"state": "unknown", "chain": None, **dict.fromkeys(AMOUNTS), "at_most"', '"state": "unknown", "chain": None, **dict.fromkeys(AMOUNTS, "0"), "at_most"',
         "offline: what may have been paid since is unknown"),
     "the check sends something again": (
-        "payments", OPENS, OPENS + '            if now.all["open"]["orders"]:\n                hall.chain.approve(int(now.all["open"]["locked"]))\n',
-        "started without the chain, and checked: nothing sent, paid, allowed, run or kept"),
+        "payments", OPENS, OPENS + '            if now.all["open"]["orders"]:\n                BEGUN.set(self._opening)\n                hall.chain.approve(int(now.all["open"]["locked"]))\n',
+        "started without the chain, and checked: no record changed, nothing came to the chain"),
+    "what was begun before the break goes on after the check": (
+        "payments", "if BEGUN.get() is not self._opening:", "if False:", "checked meanwhile: it is over, and says why"),
     "a door that was closed while running lets things through": (
         "strangers", "if not looking and not await run_in_threadpool(self.look):", "if not looking and self.hall is None:", "lost: whatever has an effect is refused")}
 

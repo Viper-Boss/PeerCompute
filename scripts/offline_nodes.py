@@ -15,7 +15,7 @@ Four parts side by side, each with a chain of its own:
   wallet     the same with the simulated wallet, which is a program of its own, too
 
 Prints a table, or with --json a report, without an address, a key, a number of an order or a question. Exits with 0 only if all is as
-it should be and everything started here is gone again. About a minute.
+it should be and everything started here is gone again. About a minute and a half.
 """
 
 import argparse
@@ -60,6 +60,7 @@ MEANWHILE_EARLIER = [("market", "confirmed", "kept"), ("direct", "rejected", "ke
 FEW = [("market", "confirmed", "kept"), ("direct", "rejected", "kept"), ("staged-market", "funded", "kept"), ("metered", "confirmed", "kept")]
 STEPS = ("chain", "contracts", "wallet", "orders")
 TIMES = 10  # breaks of the line
+SOON = 12  # seconds that a place is kept where one has to end by itself
 QUIET = 2.5  # seconds that are waited to see that nothing is sent by itself: the hall reads the bill anew after one
 _one_deploys = threading.Lock()  # bill_nodes.py allows larger orders for a moment, for the whole program
 
@@ -366,7 +367,7 @@ class Strangers(Behind):
         rpc, self.other_port = self.env["PEERCOMPUTE_RPC"], market_nodes.free_port()
         self.other_rpc = f"http://127.0.0.1:{self.other_port}"
         self.anvil = devchain.start_anvil(self.chain_port)
-        time.sleep(1.1)  # the first block of a test chain has nothing of its own but its second
+        time.sleep(2)  # two test chains of the same second have the same first block
         self.others.append(devchain.start_anvil(self.other_port))
         deployer = "0x" + secrets.token_hex(20)  # makes the same addresses on both
         with _one_deploys:
@@ -398,12 +399,12 @@ class Strangers(Behind):
         # Nothing kept.
         self.line.cut()
         said, bill = self.start_hall(), ask(self.hall, "GET", "bill")
-        self.check("no kept bill: said plainly, with the number of records", (said["state"], said["cache"], said["other_caches"], bill.status, bill.error)
-                   == ("offline", None, 0, 503, "no_cache") and f"{len(FEW)} 单" in bill.body["message"] and not {"sums", "orders"} & bill.body.keys())
+        self.check("no kept bill: said plainly, with the number of records", (said["state"], said["cache"], said["other_caches"], said["records"], bill.status, bill.error)
+                   == ("offline", None, 0, len(FEW), 503, "no_cache") and f"{len(FEW)} 单" in bill.body["message"] and not {"sums", "orders"} & bill.body.keys())
         self.shut(self.ok, self.hall, "offline", ways)
         self.line.mend()
         found = self.pressed(self.ok, self.hall, None)["checked"]["orders"]
-        self.check("no kept bill: the check finds all orders", found == {"all": len(FEW), "open": 1, "unknown": 0, "new": len(FEW)})
+        self.check("no kept bill: the check finds all orders", found == {"all": len(FEW), "open": 1, "unknown": 0, "new": None})
         rows = self.whole("no kept bill")
         self.kept_now()
 
@@ -683,9 +684,28 @@ class Payments(MarketFixed, Looks):
             check("every order as before", (now["orders"], now["sums"]["all"], len(now["orders"])) == (first["orders"], first["sums"]["all"], records))
         result["checks_at_once"] = {"opened": done, "busy": busy}
 
+    def short_places(self) -> None:
+        """What was begun and is over cannot give its place at the seller back, because that is signed, too. So here it has to end soon."""
+        self.patience = SOON
+        self.configure("sue")
+        self.restart_seller("sue")
+
+    def begun_before(self, check, what: str, begin, look) -> None:
+        """An order that was begun before the break ends after the check, for good. begin: up to that. look: what is said of it."""
+        before, records, sent = self.seen(), files_of(self.home), self.line.sent
+        begin()
+        said = self.until(lambda: (now := look())[0] and now, "end of an order that was begun before the break")
+        time.sleep(QUIET)
+        check(f"{what}: it is over, and says why", said == look() and said[1:] == ("interrupted", "0"))
+        now = self.seen()
+        check(f"{what}: nothing signed, sent, paid, allowed or run", {**now, "places": 0} == {**before, "places": 0} and self.sent() == before["transactions"])
+        check(f"{what}: nothing came to the chain, no record of a payment", self.line.sent == sent and files_of(self.home) == records)
+        self.until(lambda: not self.places("sue"), "end of the place")
+
     def on_its_way(self, check, result):
-        """The line breaks and is mended while the seller is asked for a place. Whatever the hall makes of it: at most this one payment."""
-        before, known = self.seen(), {o for _, o in self.paid("ben")}
+        """The line breaks and is mended, and somebody has it checked, while the seller is still asked for a quote."""
+        first, again = "offline-on-way-01", "offline-on-way-02"
+        self.short_places()
 
         def broken():
             self.line.cut()
@@ -693,23 +713,23 @@ class Payments(MarketFixed, Looks):
             self.line.mend()
             self.pressed(check, self.hall, None)
 
-        self.lines["sue"].at("/v0/staged/quotes", act=broken)
-        key = "offline-on-way-01"
-        self.press(key)
-        said = self.over(key)
-        new = [(c, o) for c, o in self.paid("ben") if o not in known]
-        result["went_on"] = len(new)
-        check("at most one payment", len(new) <= 1)
-        if new:
-            check("and the page names it", said["order"] == new[0][1])
-            self.ends(new[0][1])
-            self.finished(check, result, "ben", "sue", "went on after the check", *new[0], COST, "Settled")
-        self.until(lambda: not self.places("sue"), "end of the place")
-        check("nothing left behind", self.seen()["allowances"] == 0 and before["payments"] + len(new) == self.seen()["payments"])
+        def begin():
+            self.lines["sue"].at("/v0/staged/quotes", act=broken)
+            self.press(first)
+
+        def look() -> tuple:
+            said = self.job(first)
+            return said["over"], said.get("code"), said["payment"]["charged"]
+
+        self.begun_before(check, "checked meanwhile", begin, look)
+        with self.one_order(check, result, "pressed again after the check", COST) as told:
+            self.press(again)
+            told["order"] = self.over(again)["order"]
+            self.ends(told["order"])
 
     def not_yet_checked(self, check, result):
-        """The same, but nobody has pressed the button yet when the order comes to be paid. The place at the seller ends by itself."""
-        before = self.seen()
+        """The same, but nobody has pressed the button yet when the order comes to be paid."""
+        key, before = "offline-on-way-03", self.seen()
 
         def broken():
             self.line.cut()
@@ -717,13 +737,14 @@ class Payments(MarketFixed, Looks):
             self.line.mend()
 
         self.lines["sue"].at("/v0/staged/quotes", act=broken)
-        self.press("offline-on-way-02")
-        said = self.over("offline-on-way-02")
+        self.press(key)
+        said = self.over(key)
         check("it ends without an answer and without a cost", said["trouble"] and not said["text"] and said["payment"]["charged"] == "0")
+        self.until(lambda: not self.places("sue"), "end of the place")
         with self.quiet(check, "after it"):
-            check("nothing was signed", {k: v for k, v in self.seen().items() if k != "places"} == {k: v for k, v in before.items() if k != "places"})
+            check("nothing was signed", {**self.seen(), "places": 0} == {**before, "places": 0})
             self.pressed(check, self.hall, None)
-            check("the check does not take it up again", self.job("offline-on-way-02")["payment"]["charged"] == "0")
+            check("the check does not take it up again", self.job(key)["payment"]["charged"] == "0")
 
     # -- the money ------------------------------------------------------------------------------------------------------------
     def at_the_end(self, check, result):
@@ -748,14 +769,14 @@ class Payments(MarketFixed, Looks):
 class Wallet(Payments):
     """The hall has no key. What it wants signed is asked of a program below it, and somebody has to agree there."""
 
-    title, scenarios, all_of_them = "wallet", 4, []
+    title, scenarios, all_of_them = "wallet", 5, []
     options, at_work = ("--wallet",), 2
 
     def run_all(self) -> None:
         self.set_up()
         self.start_hall()
         for name, action in (("fixed price: the receipt is lost and only the hall is killed", self.fixed_lost), ("three breaks, and the wallet refuses meanwhile", self.breaks),
-                             ("the wallet is switched to another account", self.switched), ("at the end", self.at_the_end)):
+                             ("the question of the wallet is open during the break", self.asked), ("the wallet is switched to another account", self.switched), ("at the end", self.at_the_end)):
             self.part(name, "sue", action)
 
     def agree(self) -> dict:
@@ -797,6 +818,33 @@ class Wallet(Payments):
                     check("one hall and one wallet", family(self.hall.process.pid) in (2, None))
                 check("nothing waits in the wallet", self.hall("wallet")["wallet"]["pending"] is None)
             self.settle(order)
+
+    def asked(self, check, result):
+        """Somebody agrees in the wallet only after the check. That is no new order."""
+        self.short_places()
+        begun = {}
+
+        def begin():
+            draft = begun["draft"] = self.hall_quote("sue")
+            self.hall(f"quotes/{draft['id']}/reserve", {})
+            self.hall(f"quotes/{draft['id']}/pay", {"amount": draft["price"], "prompt": QUESTION, "max_tokens": 32, "agreed": True})
+            self.until(lambda: self.hall("wallet")["wallet"]["pending"], "question of the wallet")
+            self.line.cut()
+            self.closed(check, "lost", "unreachable", self.hall)
+            self.line.mend()
+            self.pressed(check, self.hall, None)
+            check("the wallet still asks for this order", self.agree()["order"] == draft["order"])
+
+        def look() -> tuple:
+            now, said = self.hall(f"quotes/{begun['draft']['id']}"), self.hall(f"orders/{begun['draft']['order']}", None, None)
+            return now["state"] == "failed", (now["trouble"] or {}).get("error"), said["payment"]["charged"]
+
+        self.begun_before(check, "agreed after the check", begin, look)
+        check("nothing waits in the wallet", self.hall("wallet")["wallet"]["pending"] is None)
+        with self.one_order(check, result, "ordered again after the check", PRICE) as told:
+            body, _ = self.pay()
+            told["order"] = body["order"]
+            self.settle(told["order"])
 
     def switched(self, check, result):
         with self.quiet(check, "switched"):
@@ -866,7 +914,7 @@ def table(report: dict) -> str:
         else:
             lines.append(f"{title:52} {'ends':8} {'locked':>7} {'back':>7} {'net':>7} {'fee':>5}")
             for r in part["scenarios"]:
-                more = {k: r[k] for k in ("addresses", "checks_at_once", "went_on", "coins") if k in r}
+                more = {k: r[k] for k in ("addresses", "checks_at_once", "coins") if k in r}
                 lines.append(f"  {'ok' if r['passed'] else 'NO'}  {r['name']}, {len(r['checks'])} kinds of checks" + "".join(f"; {k.replace('_', ' ')}: {v}" for k, v in more.items()))
                 lines += [f"      {o['what']:46} {o['ends']:8} {o['locked']:7} {o['back']:7} {o['net']:7} {o['fee']:5}" for o in r["orders"]]
         if not part["passed"]:
