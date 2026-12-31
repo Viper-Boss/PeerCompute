@@ -338,11 +338,12 @@ class Slots(LoadReport):
         self._foresee(key, True)
         return True
 
-    def cancel(self, key: str) -> None:
-        super().cancel(key)
+    def cancel(self, key: str) -> bool:
+        done = super().cancel(key)
         with self._notes:
             self._foreseen.pop(key, None)
             self._first.pop(key, None)
+        return done
 
     def acquire(self, maximum=None, profile=None, key=None, waited=0.0):
         now = self._clock()

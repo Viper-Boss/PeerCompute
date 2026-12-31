@@ -69,6 +69,7 @@ class LoadReport:
         self.pool = pool  # hardware shared with other providers, see nodes.Pool
         self._timeout = timeout  # after which this provider gives up on a run
         self._holds: dict[str, int] = {}  # order -> end of its reservation
+        self._pending_cancels: dict[str, int] = {}  # order -> expected expiry still awaiting pool removal
         self._lock = Lock()
         self._clock, self._wall = clock, wall
         self._active: dict[object, _Run] = {}
@@ -89,12 +90,40 @@ class LoadReport:
         with self._lock:
             return self._reserved()
 
+    @property
+    def pending_cancels(self) -> int:
+        with self._lock:
+            self._prune_pending(self._wall())
+            return len(self._pending_cancels)
+
+    def _prune_pending(self, now: float) -> None:
+        """Called under the mutex. Drop pending cancellations once their expiry has passed."""
+        for key in [k for k, until in self._pending_cancels.items() if until <= now]:
+            del self._pending_cancels[key]
+
+    def _flush_cancels_locked(self) -> bool:
+        """Called under the mutex. Bounded single pass retrying pending pool cancellations."""
+        self._prune_pending(self._wall())
+        if self.pool is None:
+            self._pending_cancels.clear()
+            return True
+        for key, until in list(self._pending_cancels.items()):
+            if self.pool.cancel(key, expected_until=until):
+                self._pending_cancels.pop(key, None)
+        return not self._pending_cancels
+
+    def flush_cancels(self) -> bool:
+        """Retry any pending shared-pool cancellations once. True when none remain."""
+        with self._lock:
+            return self._flush_cancels_locked()
+
     def _reserved(self):
         """Called under the mutex. How many reservations keep a slot right now."""
         now = self._wall()
         for key in [k for k, until in self._holds.items() if until <= now]:
             del self._holds[key]
-        return len(self._holds)
+        self._prune_pending(now)
+        return len(self._holds) + len(self._pending_cancels)
 
     def can_start(self) -> bool:
         with self._lock:
@@ -111,9 +140,12 @@ class LoadReport:
     def reserve(self, key: str, until: int) -> bool:
         """Keep a slot for one order until then, here and in the shared pool. Repeating it changes nothing."""
         with self._lock:
+            self._flush_cancels_locked()
+            if key in self._pending_cancels:
+                return False
             if self._reserved() and key in self._holds:
                 return True
-            if len(self._active) + len(self._holds) >= self.limit:
+            if len(self._active) + self._reserved() >= self.limit:
                 return False
             if self.pool and not self.pool.reserve(key, until):
                 return False
@@ -124,15 +156,39 @@ class LoadReport:
         """Keep a slot that is kept already until then instead. Gives none to who has none."""
         with self._lock:
             if self._reserved() and key in self._holds:
-                self._holds[key] = until
+                old = self._holds[key]
+                if old == until:
+                    return
                 if self.pool:
-                    self.pool.cancel(key)
-                    self.pool.reserve(key, until)
+                    if not self.pool.cancel(key, expected_until=old):
+                        return
+                    if not self.pool.reserve(key, until):
+                        self._holds.pop(key, None)
+                        return
+                self._holds[key] = until
 
-    def cancel(self, key: str) -> None:
+    def cancel(self, key: str) -> bool:
+        """Release a local hold and remove its matching entry from the shared pool.
+
+        If the pool cannot be updated, keep the key in `_pending_cancels` so capacity stays conservative
+        until a later retry succeeds or the hold expires.
+        """
         with self._lock:
-            if self._holds.pop(key, None) and self.pool:
-                self.pool.cancel(key)
+            now = self._wall()
+            self._prune_pending(now)
+            until = self._holds.pop(key, None)
+            if until is None:
+                until = self._pending_cancels.get(key)
+                if until is None:
+                    return True
+            if until <= now or self.pool is None:
+                self._pending_cancels.pop(key, None)
+                return True
+            if self.pool.cancel(key, expected_until=until):
+                self._pending_cancels.pop(key, None)
+                return True
+            self._pending_cancels[key] = until
+            return False
 
     def next_free(self) -> int | None:
         """Seconds until a slot is free at the latest, unless somebody else takes it. None if unknown."""
@@ -142,7 +198,7 @@ class LoadReport:
     def _next_free(self):
         now, ends = self._wall(), []
         if len(self._active) + self._reserved() >= self.limit:
-            ends = list(self._holds.values())
+            ends = [*self._holds.values(), *self._pending_cancels.values()]
             if self._timeout:
                 ends += [now + self._timeout - (self._clock() - run.started) for run in self._active.values()]
         elif self.pool:
@@ -175,6 +231,7 @@ class LoadReport:
         ):
             raise ValueError("expected a positive token bound and a model profile")
         with self._lock:
+            self._flush_cancels_locked()
             if len(self._active) + self._reserved() - (key in self._holds) >= self.limit:
                 return None
             end = int(self._wall() + self._timeout) + 1 if self._timeout else None

@@ -302,7 +302,8 @@ def test_status_explains_why_no_quotes_are_given(world, monkeypatch):
     assert "max_open_orders" in full["quotes"]["explanation"]
     assert full["capacity"]["inference"].pop("note")
     assert full["capacity"] == {"open_orders": {"limit": 1, "used": 1, "free": 0},
-                                "inference": {"limit": 1, "used": 0, "reserved": 0, "free": 1, "timeout_seconds": 5}}
+                                "inference": {"limit": 1, "used": 0, "reserved": 0, "pending_releases": 0,
+                                              "free": 1, "timeout_seconds": 5}}
     provider.pause()
     assert status(world)["quotes"]["reason"] == "paused"
     provider._mode = "switching"
@@ -314,6 +315,7 @@ def test_others_do_not_see_capacity(world):
     world.restart(max_open_orders=1, max_concurrency=3)
     ask(world)
     assert world.http.get("/v0/info").json() == before and before["accepting"] is True
+    assert "capacity" not in before and "pending_releases" not in world.http.get("/v0/info").text
     refusal = world.http.post(f"/v0/quotes/{world.buyer_address}").json()
     assert set(refusal) == {"error", "message"} and not any(c.isdigit() for c in refusal["message"])
     assert world.http.get("/status").status_code == 404

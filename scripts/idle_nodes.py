@@ -8,6 +8,7 @@ in the example configuration.
 """
 
 import json
+import time
 
 from market_nodes import FEE, NET, PRICE
 from reservation_nodes import ReservationRun, main
@@ -60,6 +61,16 @@ class IdleRun(ReservationRun):
 
         return self.until(ready, "seller open" if is_open else "seller closed")
 
+    def wait_handoff(self) -> dict:
+        def ready():
+            status = self.status()
+            return (status if status["idle"]["open"] is False
+                    and status["idle"]["handoff_complete"] is True
+                    and status["capacity"]["inference"]["reserved"] == 0
+                    and status["load"].get("pool", {}).get("reserved") == 0 else None)
+
+        return self.until(ready, "seller closed and reservation released")
+
     def sent(self) -> int:
         return self.plain.w3.eth.get_transaction_count(self.parties["alice"])
 
@@ -81,7 +92,9 @@ class IdleRun(ReservationRun):
         service, url, kept = self.hold("rival", "alice")
         self.refused(check, "buyer", "bob")
         self.signal("--owner-active")
-        self.wait_open(False)
+        status = self.wait_handoff()
+        check("released before the reservation expired", time.time() < kept.expiresAt)
+        check("no pending reservation releases", status["capacity"]["inference"]["pending_releases"] == 0)
         check("the other seller has the card at once", ANSWER in self.cli("buyer", *self.order("bob")).stdout)
         done = self.cli("buyer", *self.order("alice"), code=1)
         check("no new order", "not accepting" in done.stderr or "paused" in done.stderr)
