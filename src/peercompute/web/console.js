@@ -4,8 +4,58 @@ const ORDER = {quoted: ["已报价，未付款", ""], reserved: ["已预留名�
 const REASONS = {"no fresh signal": "没有新的电脑状态信号", "owner is active": "你正在使用电脑", "not idle for long enough": "空闲时间还不够",
   "other work on this computer": "有其他任务在运行", "too little graphics memory": "可用显存不足", "too much power": "功耗过高", "too hot": "温度过高",
   "outside the hours": "不在允许的时段", "waiting for a steady state": "条件已满足，正在等待稳定", "the shared hardware is in use": "共用的硬件正忙",
-  "paused by the owner, or the chain cannot be reached": "你已手动暂停，或测试链连不上", "starting": "正在启动",
+  "releasing previous reservations": "正在释放此前的预留", "paused by the owner": "你已手动暂停", "the chain cannot be reached": "测试链连不上",
+  "the admin port has ended": "管理端口已断开", "paused by the owner, or the chain cannot be reached": "你已手动暂停，或测试链连不上", "starting": "正在启动",
   "the owner has not allowed it, or changed the configuration since": "你还没有授权，或授权后改过设置"};
+const STATUS_REASONS = {
+  not_allowed: "你还没有授权，或授权后改过设置",
+  manual_pause: "你已手动暂停",
+  chain_unreachable: "测试链连不上",
+  owner_unreachable: "管理端口已断开",
+  shared_pool_unavailable: "共享硬件状态不可读取",
+  releasing: "正在释放此前的预留",
+  shared_hardware_in_use: "共用的硬件正忙",
+  outside_hours: "不在允许的时段",
+  listing_budget_exhausted: "今日自动挂牌/下架次数已达上限",
+  no_fresh_signal: "没有新的电脑状态信号",
+  owner_active: "你正在使用电脑",
+  not_idle_long_enough: "空闲时间还不够",
+  other_work: "有其他任务在运行",
+  low_vram: "可用显存不足",
+  high_power: "功耗过高",
+  high_temperature: "温度过高",
+  settling: "条件已满足，正在等待稳定"
+};
+const idleHasOwn = (table, key) => typeof key === "string" && Object.prototype.hasOwnProperty.call(table, key);
+function idleReasonLabels(idleState) {
+  const hasStatus = Array.isArray(idleState.status_reasons);
+  const budgetExhausted = idleState.listing_budget_exhausted === true || (hasStatus && idleState.status_reasons.includes("listing_budget_exhausted"));
+  const raw = hasStatus ? idleState.status_reasons.filter(code => code !== "listing_budget_exhausted") : (Array.isArray(idleState.reasons) ? idleState.reasons : []);
+  const table = hasStatus ? STATUS_REASONS : REASONS;
+  const fallback = hasStatus ? "其他未识别条件" : "条件不满足";
+  const blocking = [...new Set(raw.map(code => idleHasOwn(table, code) ? table[code] : fallback))];
+  if (!idleState.open && !blocking.length) {
+    const legacy = Array.isArray(idleState.reasons) ? [...new Set(idleState.reasons.map(r => idleHasOwn(REASONS, r) ? REASONS[r] : "条件不满足"))] : [];
+    blocking.push(...(legacy.length ? legacy : ["条件不满足"]));
+  }
+  return {blocking, budgetExhausted};
+}
+function idleHandoffText(idleState, inference) {
+  const pending = inference && Number.isInteger(inference.pending_releases) && inference.pending_releases > 0 ? inference.pending_releases : 0;
+  if (idleState.releasing === true || pending > 0) return pending > 0 ? "释放中（待释放 " + pending + " 笔，尚未交还完成）" : "释放中（尚未交还完成）";
+  if (idleState.open) return "空闲开放中";
+  if (idleState.handoff_complete === false) return "交还未完成";
+  if (idleState.handoff_complete === true) return "已交还完成";
+  return "未知（旧版卖家程序）";
+}
+function idleBudgetText(idleState, budgetExhausted) {
+  const used = typeof idleState.listing_changes_today === "number" && Number.isFinite(idleState.listing_changes_today) && idleState.listing_changes_today >= 0 ? idleState.listing_changes_today : null;
+  const limit = typeof idleState.listing_changes_limit === "number" && Number.isFinite(idleState.listing_changes_limit) && idleState.listing_changes_limit >= 0 ? idleState.listing_changes_limit : null;
+  if (used === null) return "未知（旧版卖家程序）";
+  const exhausted = budgetExhausted || (limit !== null && used >= limit);
+  const suffix = exhausted ? "（已达上限，仅影响自动挂牌/下架）" : "（仅用于自动挂牌/下架）";
+  return limit !== null ? used + " / " + limit + " 次" + suffix : used + " 次" + suffix;
+}
 const METERED = {quoted: ["已报价，未付款", ""], running: ["正在回答", "green"], done: ["已写完，待结算", "green"], failed: ["处理失败，退款中", "red"],
   cancelled: ["已取消", ""], expired: ["已过期，未付款", ""], refunded: ["已全额退款", ""], closed: ["已结清", ""]};
 let version = null, shown = null, known = null, held = null, timer = null, working = false;
@@ -64,7 +114,7 @@ function send(path, body = {}) {
 
 let liveText = "";
 function showLive(s, o) {
-  const text = JSON.stringify([s.paused, s.quotes, s.recovery, s.capacity, s.fleet && {...s.fleet, as_of: Math.floor(s.fleet.as_of / 20)}, s.idle && [s.idle.open, s.idle.reasons], s.price.price, s.price.source, s.price.status, s.speed, s.queue, s.announced && s.announced.listings.map(x => ({...x, at: Math.floor(x.at / 10), valid_for_s: 0})), s.metered, s.staged, o.income && {...o.income, block: 0, as_of: 0}, o.idle, o.orders.map(x => ({...x, until: null}))]);
+  const text = JSON.stringify([s.paused, s.quotes, s.recovery, s.capacity, s.fleet && {...s.fleet, as_of: Math.floor(s.fleet.as_of / 20)}, s.idle && [s.idle.open, s.idle.reasons, s.idle.status_reasons, s.idle.releasing, s.idle.handoff_complete, s.idle.listing_changes_today, s.idle.listing_changes_limit, s.idle.listing_budget_exhausted, s.idle.listed_until], s.price.price, s.price.source, s.price.status, s.speed, s.queue, s.announced && s.announced.listings.map(x => ({...x, at: Math.floor(x.at / 10), valid_for_s: 0})), s.metered, s.staged, o.income && {...o.income, block: 0, as_of: 0}, o.idle, o.orders.map(x => ({...x, until: null}))]);
   if (text === liveText) return;
   liveText = text;
   redraw($("live"), () => showState(s, o));
@@ -102,7 +152,13 @@ function showState(s, o) {
       await send("recover"); await refresh(); toast("已退回。");
     });
   }
-  if (s.idle && !s.idle.open) note(box, "闲时出售暂未开放：" + s.idle.reasons.map(r => REASONS[r] || "条件不满足").join("、") + "。", "amber");
+  const idleInfo = s.idle ? idleReasonLabels(s.idle) : null;
+  if (s.idle && !s.idle.open) {
+    note(box, "闲时出售暂未开放：" + idleInfo.blocking.join("、") + "。", "amber");
+    if (idleInfo.budgetExhausted) note(box, "今日自动挂牌/下架次数已达上限；该上限仅影响自动挂牌/下架，不决定是否暂停接单。", "amber");
+  } else if (s.idle && idleInfo.budgetExhausted) {
+    note(box, "自动接单已开放；今日自动挂牌/下架次数已达上限，仅暂停今天的自动挂牌/下架变更，不影响继续接单。", "amber");
+  }
   tiles(box, [
     ["推理名额", c.inference.used + " / " + c.inference.limit, "运行中 / 上限"],
     ["已预留", String(c.inference.reserved), "为即将付款的买家保留"],
@@ -114,7 +170,8 @@ function showState(s, o) {
   const more = el("a", "", "调整", null), idle = el("span", "", idleLine(s, o.idle) + " · ");
   more.href = "#idle";
   idle.append(more);
-  pairs(box, [["未结订单", orders.used + " / 最多 " + orders.limit + " 单"], ["闲时出售", idle]]);
+  const extraIdleRows = s.idle ? [["交还进度", idleHandoffText(s.idle, seats)], ["今日自动挂牌", idleBudgetText(s.idle, idleInfo.budgetExhausted)]] : [];
+  pairs(box, [["未结订单", orders.used + " / 最多 " + orders.limit + " 单"], ["闲时出售", idle], ...extraIdleRows]);
   if (s.announced) {
     const a = s.announced, p = s.speed, made = timed(p.simulated), count = p.answers ? (p.simulated ? "模拟后端，" : "") + "近一天 " + p.answers + " 次" + (p.answers < 20 ? "，满 20 次才有 P95" : "") : null;
     el("h3", "", "买家看到的挂牌声明", box);
