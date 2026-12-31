@@ -96,14 +96,22 @@ async function saveFiles(order) {
 }
 function checker(root, order) {
   const label = el("label", "", "核对对方给你的证据文件", root), input = el("input", "", null, label), out = el("div", "stack", null, root);
+  let checkSeq = 0;
   input.type = "file";
   input.accept = ".json,application/json";
   input.addEventListener("change", async () => {
+    const seq = ++checkSeq;
     out.replaceChildren();
     try {
+      const file = input.files && input.files[0];
+      if (!file) throw new Error("这不是证据文件。");
+      const raw = await file.text();
+      if (seq !== checkSeq || ("isConnected" in out && !out.isConnected)) return;
       let files;
-      try { files = [].concat(JSON.parse(await input.files[0].text())); } catch { throw new Error("这不是证据文件。"); }
+      try { files = [].concat(JSON.parse(raw)); } catch { throw new Error("这不是证据文件。"); }
       const said = await caseApi.check(order, files.slice(0, 10));
+      if (seq !== checkSeq || ("isConnected" in out && !out.isConnected)) return;
+      out.replaceChildren();
       const list = el("ul", "", null, out);
       for (const f of said.files) {
         const item = el("li", "", null, list);
@@ -112,8 +120,11 @@ function checker(root, order) {
       }
       el("h4", "", "这些文件能证明", out);
       listed(out, said.findings);
-    } catch (error) { toast(error.message, true); }
-    input.value = "";
+    } catch (error) {
+      if (seq !== checkSeq || ("isConnected" in out && !out.isConnected)) return;
+      toast(error.message, true);
+    }
+    if (seq === checkSeq) input.value = "";
   });
 }
 const WORDS = {
@@ -133,9 +144,31 @@ async function enterCase(order, entry, holds) {
   toast(done.already ? "之前已经登记过，没有重复登记。" : "已登记。正文只保存在本机。");
   return true;
 }
+const caseViewSeq = new WeakMap();
 async function showCase(o, root) {
   if (typeof openCases !== "undefined") openCases.add(o.order);
-  const c = await caseApi.view(o.order);
+  const seq = (caseViewSeq.get(root) || 0) + 1;
+  caseViewSeq.set(root, seq);
+  if (root.dataset && root.dataset.order && root.dataset.order !== o.order) {
+    root.replaceChildren();
+    root.dataset.order = o.order;
+    el("p", "small dim", "正在加载争议详情…", root);
+  } else if (root.dataset && !root.dataset.order) {
+    root.dataset.order = o.order;
+  }
+  const isCurrent = () =>
+    caseViewSeq.get(root) === seq
+    && (!("isConnected" in root) || root.isConnected)
+    && (!SELLER_SIDE || shownCase === o.order)
+    && (SELLER_SIDE || typeof openCases === "undefined" || openCases.has(o.order));
+  let c;
+  try {
+    c = await caseApi.view(o.order);
+  } catch (error) {
+    if (!isCurrent()) return;
+    throw error;
+  }
+  if (!isCurrent()) return;
   root.className = "case stack";
   root.dataset.order = o.order;
   root.replaceChildren();
@@ -176,16 +209,23 @@ async function showCase(o, root) {
 
 // -- the seller's list -----------------------------------------------------------------------------------
 let shownCase = null;
+let casesSeq = 0;
 async function loadCases() {
+  const seq = ++casesSeq;
   const root = $("cases");
   let place = null;
   ghosts(root);
   try {
     const found = await api("cases");
+    if (seq !== casesSeq) return;
     recovered(root);
     redraw(root, () => { place = showCases(found); });
-    if (shownCase) await showCase({order: shownCase}, place);
-  } catch (error) { failed(root, error, loadCases); }
+    const target = shownCase;
+    if (seq === casesSeq && target && place && (!("isConnected" in place) || place.isConnected)) await showCase({order: target}, place);
+  } catch (error) {
+    if (seq !== casesSeq) return;
+    failed(root, error, loadCases);
+  }
 }
 function showCases(found) {
   const root = $("cases");
