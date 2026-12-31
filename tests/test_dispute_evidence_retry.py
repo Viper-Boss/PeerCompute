@@ -824,3 +824,72 @@ def test_refused_with_reachable_find_absent_deletes_new_file_and_recovers(env):
     assert done["already"] is False
     assert path.exists()
     assert Statement.load(path).text == BETA
+
+
+# 16. CLI dispute answer: omitted --with-answer vs explicit --no-with-answer
+def test_cli_dispute_answer_omitted_vs_explicit_with_answer(env, monkeypatch):
+    from typer.testing import CliRunner
+    from peercompute import cli
+
+    _seed_appeal(env)
+    buyer_chain = make_chain(BUYER)
+    monkeypatch.setattr(cli, "_market", lambda *args, **kwargs: buyer_chain)
+    monkeypatch.setattr(
+        cli,
+        "stored_purchase",
+        lambda home, order: SimpleNamespace(delivery=SimpleNamespace(output=ANS_TEXT, output_salt=ANS_SALT)),
+    )
+    monkeypatch.setattr(cli.SavedAnswer, "of", lambda purchase: SimpleNamespace(viewable=True))
+
+    words = env.home / "words.txt"
+    words.write_text(ALPHA, encoding="utf-8")
+    other = env.home / "other.txt"
+    other.write_text(BETA, encoding="utf-8")
+    path = disputes._file(env.home, ORDER, "answer", 0)
+    runner = CliRunner()
+    base = ["dispute", "answer", ORDER, "--home", str(env.home)]
+
+    # First submission with --with-answer: receipt lost & lagged
+    env.ledger.behaviors.append("mine_hidden_and_lose")
+    first = runner.invoke(cli.app, [*base, "--text-file", str(words), "--with-answer"])
+    assert first.exit_code == 1
+    original_bytes = path.read_bytes()
+    original_stmt = Statement.load(path)
+    assert original_stmt.output == ANS_TEXT and original_stmt.output_salt == ANS_SALT
+    assert len(env.ledger.sends) == 1
+
+    # While undetermined: omitted --with-answer fails with in_progress and preserves evidence
+    pending = runner.invoke(cli.app, [*base, "--text-file", str(words)])
+    assert pending.exit_code == 1
+    assert isinstance(pending.exception, DisputeError) and pending.exception.code == "in_progress"
+    assert path.read_bytes() == original_bytes
+    assert Statement.load(path).salt == original_stmt.salt
+    assert len(env.ledger.sends) == 1
+
+    # Once visible: omitted --with-answer returns already=True (exit 0) without rewriting or leaking
+    env.ledger.reveal()
+    writes = []
+    monkeypatch.setattr(disputes, "write_private", lambda p, text: writes.append(p))
+
+    retry = runner.invoke(cli.app, [*base, "--text-file", str(words)])
+    assert retry.exit_code == 0, retry.output
+    said = json.loads(retry.stdout)
+    assert said["already"] is True
+    assert ANS_TEXT not in retry.stdout and ANS_SALT not in retry.stdout
+    assert writes == []
+    assert path.read_bytes() == original_bytes
+    assert len(env.ledger.sends) == 1
+
+    # Explicit --no-with-answer MUST fail with already_entered without modifying file
+    explicit_false = runner.invoke(cli.app, [*base, "--text-file", str(words), "--no-with-answer"])
+    assert explicit_false.exit_code == 1
+    assert isinstance(explicit_false.exception, DisputeError) and explicit_false.exception.code == "already_entered"
+    assert path.read_bytes() == original_bytes
+    assert len(env.ledger.sends) == 1
+
+    # Omitted --with-answer with changed text MUST fail with already_entered without modifying file
+    changed_text = runner.invoke(cli.app, [*base, "--text-file", str(other)])
+    assert changed_text.exit_code == 1
+    assert isinstance(changed_text.exception, DisputeError) and changed_text.exception.code == "already_entered"
+    assert path.read_bytes() == original_bytes
+    assert len(env.ledger.sends) == 1
