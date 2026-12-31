@@ -14,6 +14,18 @@ exports.piece = async (part, path) => {
 };
 // The whole page, seen from its top: what stays in sight while scrolling is drawn where one is.
 exports.whole = async (page, path) => { await page.evaluate(() => scrollTo(0, 0)); await page.screenshot({path, fullPage: true}); };
+// The chain is back: the page stays read only until the user has it checked (web/offline.js). Does nothing if the page never noticed that it was away.
+exports.connect = async page => {
+  const before = [];
+  if (await page.evaluate(() => readLink().then(() => link)) === "online") return;
+  const note = r => { if (r.method() === "POST") before.push(new URL(r.url()).pathname); };
+  page.on("request", note);
+  await page.locator("#link-check").click();
+  await page.locator('#link-box[data-state="opened"]').waitFor({timeout: 60000});
+  page.off("request", note);
+  const sent = before.filter(p => !/\/(link\/check|pick|exposure)$/.test(p));
+  if (sent.length) throw new Error("the check sent " + sent);
+};
 // Every text that is on a page now, against what is really behind it: at least 4.5 to 1, large text 3 to 1 (WCAG 2.2 AA).
 exports.contrast = (page, where = "body") => page.evaluate(where => {
   const parse = c => { const n = c.match(/[\d.]+/g).map(Number); return n.length < 4 ? [...n, 1] : n; };
