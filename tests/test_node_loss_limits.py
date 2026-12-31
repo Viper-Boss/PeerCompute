@@ -420,8 +420,8 @@ def test_a_paid_order_is_finished_whatever_the_limit_is_by_then(sells, how):
     buyers = [Buyer(w, f"node{n}", how) for n in range(len(later))]
     w.line.faults = [("/start" if how == "buy, in steps" else "/v0/inference", "request")] * 999
     with ThreadPoolExecutor(3) as pool:
-        list(pool.map(lambda buyer: buyer(cost(buyer.rule)["silent"], 1, seconds=1), buyers))
-        assert paid(w.chain) == 3 and w.runs() == 0
+        said = list(pool.map(lambda buyer: buyer(cost(buyer.rule)["silent"], 1, seconds=1), buyers))
+        assert paid(w.chain) == 3 and w.runs() == 0, said
         w.line.faults = []
         for again in range(2):
             said = list(pool.map(lambda buyer, limit: buyer(lossLimit=limit, end="confirm"), buyers, later))

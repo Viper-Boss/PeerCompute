@@ -18,6 +18,7 @@ import argparse
 import http.server
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -46,6 +47,7 @@ TEXT = "".join(samples()["mixed"]["clusters"]) * 5  # 95 characters, so the last
 PRICE, INPUT, OUTPUT, STEP, MOST = 250_001, 100_003, 400_033, 40, 160
 LONGEST = 200  # characters of a question that the sellers take
 HOLD = 20  # seconds that a place is kept
+CONFIRM = 15  # seconds for a confirmation. A buyer whose last one comes later pays less, so a slow computer must not be taken for one
 HOME = ".peercompute/buyer"
 
 
@@ -275,7 +277,7 @@ input_price = {INPUT}
 output_price = {OUTPUT}
 max_output_chars = {MOST}
 step_chars = {STEP}
-confirm_wait = 3
+confirm_wait = {CONFIRM}
 quote_ttl = 20
 """
         for file, port in (("provider.toml", public), ("listed.toml", self.lines[name].port)):
@@ -660,7 +662,8 @@ quote_ttl = 20
             said = httpx.post(f"{self.lines['bob'].url}/v0/quotes/{self.parties['ben']}", trust_env=False)
             check("the same for a fixed price", (said.status_code, said.json()["error"]) == (409, "seller_loss_limit"))
             public = httpx.get(f"{self.lines['bob'].url}/v0/info", trust_env=False).text
-            check("nothing public tells of the limit", "loss" not in public and str(cost["seller"] - 1) not in public)
+            # As a number of its own: the four digits also turn up by chance within an address or a digest.
+            check("nothing public tells of the limit", "loss" not in public and not re.search(rf"(?<![0-9a-fA-F]){cost['seller'] - 1}(?![0-9a-fA-F])", public))
             seen, largest = self.owner("bob", "GET", "/owner").json(), LONGEST
             check("the owner sees what the largest order can cost", seen["limits"] == {"max_loss": str(cost["seller"] - 1), "now": {
                 "fixed": {"seller": str(worst("fixed")["seller"]), "fits": False},
