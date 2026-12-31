@@ -9,6 +9,7 @@ change is shown next to it. For orders paid by use and confirmed in steps, a rej
 
 import json
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Literal
@@ -16,7 +17,7 @@ from typing import Annotated, Literal
 from pydantic import Field, ValidationError
 from web3.exceptions import ContractLogicError
 
-from .chain import UNREACHABLE, Chain, ChainError, StagedChain, StagedOrder, load_artifact
+from .chain import UNREACHABLE, Chain, ChainError, Refused, StagedChain, StagedOrder, load_artifact
 from .local import file_lock, read_private, write_private
 from .protocol import Address, Bytes32, Message, new_salt, salted_digest, units
 
@@ -220,7 +221,10 @@ def submit(chain: Chain, home: Path, kind: Kind, order: str, text: str, position
             number -= 1  # nothing new to say: this is the last correction again
         path = _file(home, order, kind, number)
         kept = Statement.load(path) if path.exists() else None
-        same = kept and (kept.text, kept.position, kept.by, kept.escrow) == (text, position, me, contract.deployment.escrow)
+        out_text, out_salt = output if output is not None else (None, None)
+        same = bool(kept) and (
+            kept.order, kept.kind, kept.text, kept.position, kept.by, kept.escrow, kept.output, kept.output_salt
+        ) == (order, kind, text, position, me, contract.deployment.escrow, out_text, out_salt)
         entered = mine[number] if number < len(mine) else None
         if entered:
             if same and kept.digest() == entered.digest:
@@ -231,16 +235,26 @@ def submit(chain: Chain, home: Path, kind: Kind, order: str, text: str, position
         _check(kind, found, case, me)
         if kind == "review-correction" and case.positions({me}).get(me, 0) == position:
             raise DisputeError("no_change", "your review says this already")
-        if not same:
+        if kept and not same:
+            raise DisputeError(
+                "in_progress",
+                "an earlier statement for this order is still kept here and not visible on the chain yet;"
+                " check again or retry with the same words",
+            )
+        created = not same
+        if created:
             kept = Statement(order=order, escrow=contract.deployment.escrow, by=me, kind=kind, position=position, text=text,
-                             output=output and output[0], output_salt=output and output[1], salt=new_salt())
+                             output=out_text, output_salt=out_salt, salt=new_salt())
             write_private(path, kept.model_dump_json())
         try:
             register.send(kept)
         except (ChainError, *UNREACHABLE) as error:
             # Unless the contract refused it, only the answer may be lost, and not the entry.
-            refused = isinstance(error.__cause__, ContractLogicError)
+            refused = isinstance(error, Refused) or isinstance(error.__cause__, ContractLogicError)
             if not (entered := _find(register, order, kept, wait=0 if refused else 5)):
+                if created and refused:
+                    with suppress(FileNotFoundError):
+                        path.unlink()
                 raise
         entered = entered or _find(register, order, kept, wait=5)
         if entered is None:
