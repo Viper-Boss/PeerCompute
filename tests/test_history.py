@@ -353,6 +353,31 @@ def test_records_that_no_contract_knows(past):
     assert all_["unknown"] == {"orders": 6, "at_most": "7", "without_amount": 5} and all_["unpaid"]["orders"] == 0
 
 
+@pytest.mark.parametrize("field", ["market", "staged_market"])
+def test_a_file_that_the_system_does_not_give_out_hides_nothing_else(past, monkeypatch, field):
+    """Windows is asked for it for seconds, and meanwhile the chain goes on. That happened once per look, so no look was ever over."""
+    good, held = past.order(amount=700), past.order(field)
+    asked, read = [], history._note
+
+    def slow(home, kind, order_id):
+        if order_id != held:
+            return read(home, kind, order_id)
+        asked.append(kind)
+        past.ask("evm_mine")
+        try:
+            raise PermissionError("another program has it")
+        except PermissionError:
+            raise history.UnusableRecord(order_id) from None
+
+    monkeypatch.setattr(history, "_note", slow)
+    rows = {r["order"]: r for r in past.rows()}
+    assert (rows[good]["state"], rows[held]["state"], rows[held]["record"], len(asked)) == ("settled", "settled", "unreadable", 1)
+    past.rows()
+    assert len(asked) == 2, "the next bill tries again"
+    monkeypatch.setattr(history, "_note", read)
+    assert past.row(held)["record"] == "kept"
+
+
 def test_a_contract_that_the_deployment_does_not_name(rpc, tmp_path):
     old = Past(rpc, tmp_path)
     offer = old.offered("staged_market")

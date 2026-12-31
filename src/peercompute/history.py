@@ -8,6 +8,7 @@ Whoever turns the pages keeps the bill of the first page: orders that arrive mea
 """
 
 import secrets
+import stat
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -90,6 +91,7 @@ class History(FeeIndex):
         # What cannot change: the time of a block, by its hash, and what a file says as long as it is the same one.
         self._times: dict[str, int] = {}
         self._notes: dict[tuple[str, str], tuple[tuple, Note | str]] = {}
+        self._unread: dict[tuple[str, str], tuple] = {}  # files that could not be read, for this one bill only
         self._shelf, self._snapshots = threading.Lock(), OrderedDict()
 
     # -- the chain ----------------------------------------------------------------------------------
@@ -156,13 +158,20 @@ class History(FeeIndex):
             return None
         except OSError:
             return DAMAGED
+        if not stat.S_ISREG(now.st_mode):
+            return DAMAGED
         mark = now.st_ino, now.st_mtime_ns, now.st_size  # before it is read: what is written meanwhile is read next time
+        # `read_private` waits for seconds for a file that Windows does not give out. Once is enough: else no look at the folder is
+        # over before the next block comes, and one such file hides the whole bill.
+        if self._unread.get((kind, order_id)) == mark:
+            return DAMAGED
         if (known := self._notes.get((kind, order_id))) and known[0] == mark:
             return known[1]
         try:
             note = _note(self.home, kind, order_id)
         except UnusableRecord as error:
-            if isinstance(error.__context__, OSError):  # perhaps only for a moment, so it is not remembered
+            if isinstance(error.__context__, OSError):  # perhaps only for a moment, so the next bill tries again
+                self._unread[kind, order_id] = mark
                 return DAMAGED
             note = DAMAGED
         if note is not None:
@@ -276,6 +285,7 @@ class History(FeeIndex):
         if not self._lock.acquire(timeout=PATIENCE):
             raise Problem("busy", "另一个请求正在读取账单，测试链回应很慢。请稍后重新载入。", 503)
         try:
+            self._unread.clear()
             self.chain.require_same_chain()
             self._found = self._found or places(self.chain)
             return self._steady(self._look)
