@@ -151,6 +151,7 @@ const WORDS = {
   "rejection-withdrawal": {title: "更正拒收", write: "更正原因（只留在本机）", yes: "确认更正", danger: true, agree: "我确认当时的拒收是误操作。", warn: "更正不能撤回，款项也不会重新分配。原来的拒收记录会保留。"}};
 const PRESS = {appeal: ["申诉", "plain"], "appeal-withdrawal": ["撤回申诉", "danger"], answer: ["登记我的说明", "plain"], "rejection-withdrawal": ["更正：我拒收错了", "danger"]};
 const caseInFlight = new Set();
+let caseAskSeq = 0;
 const caseInFlightKey = (order, entry) => JSON.stringify([String(order), String(entry)]);
 function syncCaseButtons(inflightKey, busy) {
   if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
@@ -170,9 +171,32 @@ async function enterCase(order, entry, holds) {
   if (caseInFlight.has(inflightKey)) return false;
   caseInFlight.add(inflightKey);
   syncCaseButtons(inflightKey, true);
+  const askSeq = ++caseAskSeq;
   try {
     const words = {...WORDS[entry]};
-    if (!holds.answer) delete words.extra;
+    if (words.extra) {
+      let canAttach;
+      if (holds == null) {
+        let fresh = null, readOk = false;
+        try {
+          fresh = await caseApi.view(order);
+          readOk = true;
+        } catch {
+          readOk = false;
+        }
+        if (askSeq !== caseAskSeq || (typeof document !== "undefined" && typeof document.querySelector === "function" && document.querySelector("dialog[open]"))) return false;
+        const validOrder = Boolean(fresh && typeof fresh === "object" && (!("order" in fresh) || fresh.order === order));
+        if (!readOk || !validOrder) {
+          canAttach = false;
+          words.warn = (words.warn ? words.warn + " " : "") + "未能核实本机是否仍保留回答，本次登记不会附带回答原文。";
+        } else {
+          canAttach = Boolean(fresh.holds && fresh.holds.answer === true);
+        }
+      } else {
+        canAttach = Boolean(holds && holds.answer === true);
+      }
+      if (!canAttach) delete words.extra;
+    }
     const said = await ask({...words, lines: [["订单号", fullOrderNode(order)], ["款项", "不变"]]});
     if (!said) return false;
     // Sent again with the same words it is found, and not entered twice.
@@ -250,7 +274,7 @@ async function showCase(o, root) {
     for (const w of c.ways) {
       const item = el("li", w.open ? "" : "dim", null, list);
       item.append(pill(w.open ? "现在可以" : "现在不行", w.open ? "green" : ""), (WHO[w.who] || w.who) + "：" + NEXT_STEP[w.do] + (!w.open && w.from ? "，" + moment(w.from) + " 起" : w.until ? "，截止 " + moment(w.until) : ""));
-      if (w.open && w.who === mine && PRESS[w.do]) caseButton(row, o.order, w.do, ...PRESS[w.do], async () => { if (await enterCase(o.order, w.do, c.holds)) await (SELLER_SIDE ? loadCases() : showCase(o, root)); });  // drawn once: twice would shut what one opens in between
+      if (w.open && w.who === mine && PRESS[w.do]) caseButton(row, o.order, w.do, ...PRESS[w.do], async () => { if (await enterCase(o.order, w.do, SELLER_SIDE ? null : c.holds)) await (SELLER_SIDE ? loadCases() : showCase(o, root)); });  // drawn once: twice would shut what one opens in between
     }
     if (!c.ways.length) el("li", "dim", "没有需要处理的操作。", list);
     if (c.register === false) note(root, "这一单按旧规则或旧测试链成交，不能登记申诉和说明。款项不受影响。");
@@ -296,7 +320,7 @@ function showCases(found) {
   el("h2", "", "争议中心（演练）", top);
   button(top, "刷新", "plain", loadCases);
   note(box, "申诉只公开订单号和摘要，正文留在本机。它不会改变已分配的款项。单方面申诉不影响评分；按量订单的拒收被买家更正，或被评分方信任的复核方否定后，不再计入评分。");
-  const place = el("div", ""), open = async order => { shownCase = order; await showCase({order}, place); };
+  const place = el("div", ""), open = async order => { if (shownCase !== order) caseAskSeq++; shownCase = order; await showCase({order}, place); };
   const look = order => { const row = el("span", "row"); button(row, "查看", "plain", async () => { await open(order); place.scrollIntoView({block: "nearest"}); }); return row; };
   if (found.running.length) {
     el("h3", "", "款项还没结清", box);
@@ -310,7 +334,7 @@ function showCases(found) {
   else {
     table(box, [{name: "订单"}, {name: "金额", right: true}, {name: "状态"}, {name: "登记"}, {name: "操作"}], found.orders.map(o => {
       const row = look(o.order), has = kind => o.entries.some(e => e.entry === kind);
-      const act = entry => async () => { if (await enterCase(o.order, entry, {answer: true})) await loadCases(); };
+      const act = entry => async () => { if (await enterCase(o.order, entry, null)) await loadCases(); };
       if (o.status === "no appeal") caseButton(row, o.order, "appeal", "申诉", "plain", act("appeal"));
       else if (has("appeal") && !has("appeal-withdrawal")) caseButton(row, o.order, "appeal-withdrawal", "撤回申诉", "danger", act("appeal-withdrawal"));
       return [brief(o.order) + (o.by_use ? " · 按量，已确认 " + o.by_use.confirmed + " / 上报 " + o.by_use.reported + " 字符" : ""), money(o.amount), pill(...STATUS[o.status]), o.entries.map(e => ENTRIES[e.entry]).join("、") || "—", row];
