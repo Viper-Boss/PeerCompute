@@ -189,7 +189,8 @@ def accept_buyer(home: Path, chain: Chain) -> dict:
     with file_lock(home / "requests.lock", 0), file_lock(home / "orders" / ".lock", 0), file_lock(home / "streams" / ".lock", 0), \
             file_lock(home / "staged" / ".lock", 0):  # a program that is running would write its older copy again
         funded, here = paid(chain, buyer=address), _recorded(home)  # read once, before anything is written. The order as in `lost`
-        missing = {i: at for i, at in funded.items() if i not in set().union(accepted(home), *here.values())}
+        looked_at = accepted(home).union(*here.values()) if funded else set()
+        missing = {i: at for i, at in funded.items() if i not in looked_at}
         if (home / "requests.sqlite").exists():
             db = sqlite3.connect(home / "requests.sqlite", isolation_level=None)
             try:

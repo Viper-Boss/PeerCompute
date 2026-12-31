@@ -46,6 +46,8 @@ def one_missing(world):
     db.execute("CREATE TABLE requests (key TEXT PRIMARY KEY, body TEXT, kind TEXT, order_id TEXT, cap INTEGER, at INTEGER)")
     db.commit()
     db.close()
+    # The chain makes a block every second by itself, and a report names the time of the last one: two reports would differ in that alone.
+    assert "error" not in world.chain.w3.provider.make_request("evm_setIntervalMining", [0])
     return kept.order_id, lost.order_id
 
 

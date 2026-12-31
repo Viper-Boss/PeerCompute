@@ -74,8 +74,10 @@ def lost(chain: Chain, home: Path, buyer: str) -> dict[str, tuple[str, Chain]]:
     """Orders this buyer has paid of which the folder knows nothing. A record is always written before the payment, so
     the folder is older than the chain, or somebody has removed files. The chain is asked first: whoever is paying right
     now has its record already."""
-    found = paid(chain, buyer=buyer)
-    return {i: at for i, at in found.items() if i not in set().union(accepted(home), *on_record(home).values())}
+    if not (found := paid(chain, buyer=buyer)):
+        return {}  # without a look at the folder
+    known = accepted(home).union(*on_record(home).values())  # once: whatever is paid had its record before the chain was asked
+    return {i: at for i, at in found.items() if i not in known}
 
 
 # -- seller -----------------------------------------------------------------------------------------
