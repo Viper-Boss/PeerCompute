@@ -15,6 +15,9 @@ With --wallet its simulated wallet ends and starts with it.
 `--second same|copy` starts a second hall for the same wallet: over the same folder, or over one of its own with a copy of the test
 key. --json then has its addresses, its folder and, with --line, its own line below "second". `--apart` lets the second one use
 another folder for the locks of its wallet, so that the two programs cannot agree, as on two computers.
+`--history` puts a long invented past into the buyer's folder and onto the chain first, for the page with the bill: 158 orders of
+every kind and end, some with a record that is missing or damaged, see bill_world.py. Because the payment of one of them stays
+unknown, this hall refuses every new order, as it should. --json then says below "history" how many there are.
 """
 
 import argparse
@@ -29,6 +32,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+import bill_world
 from chain_line import ChainLine
 from demo import CLI, answers, free_port, is_open, wait_for
 
@@ -119,6 +123,7 @@ def main() -> int:
     parser.add_argument("--line", action="store_true", help="with a line between the hall and the chain that a test can cut")
     parser.add_argument("--second", choices=("same", "copy"), help="another hall for the same wallet: same folder, or one with a copy of the key")
     parser.add_argument("--apart", action="store_true", help="the second hall cannot agree with the first one about the wallet")
+    parser.add_argument("--history", action="store_true", help="with a long invented history of the buyer, for the bill")
     options = parser.parse_args()
     if options.apart and not options.second:
         parser.error("--apart is about the hall of --second")
@@ -204,6 +209,11 @@ def main() -> int:
                 shutil.copy(deployment, root / node)
                 run("operator", "dev", "faucet", run(node, "buyer" if node == "buyer" else "provider", "address"),
                     "--amount", 5_000_000 if node == "buyer" else 0)
+            past = {}
+            if options.history:
+                world = bill_world.World(env["PEERCOMPUTE_RPC"], Deployment.load(deployment), root / "buyer" / ".peercompute" / "buyer")
+                made = world.add(bill_world.wishes())
+                past = {"history": {"orders": len(made), "fixed": sum(n.kind == "fixed" for n in made), "by_use": sum(n.kind != "fixed" for n in made)}}
             if options.linked:
                 key, to = load_or_create_key(root / "alice" / ".peercompute" / "provider"), run("buyer", "buyer", "address")
                 run("operator", "dev", "faucet", key.address, "--amount", 5)
@@ -235,7 +245,7 @@ def main() -> int:
             shared = page("dora", "provider", "console", "--admin-port", ports["dora"][1]) if options.one_card else None
             print(f"\n买家交易大厅： {first['hall']}\n" + (f"同一钱包的第二个大厅：{second['hall']}\n" if second else "") + f"卖家控制台：   {console}\n" + (f"共用显卡的卖家：{shared}\n" if shared else "") + "\n在浏览器打开以上完整地址。按 Ctrl+C 结束，所有测试数据会一并删除。"
                   "\n仅限本机模拟链和测试币，回答也是模拟的。", flush=True)
-            told = first | {"console": console, "chain": env["PEERCOMPUTE_RPC"], "card": shared, "second": second, "apart": options.apart}
+            told = first | {"console": console, "chain": env["PEERCOMPUTE_RPC"], "card": shared, "second": second, "apart": options.apart} | past
             if options.json:
                 options.json.write_text(json.dumps(told), encoding="utf-8")
             while True:
