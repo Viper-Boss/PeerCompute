@@ -18,6 +18,7 @@ from .chain import UNREACHABLE, Chain, ChainError, Order
 from .config import ProviderConfig
 from .fleet import Gateway, NoMajority, SeatProof
 from .load_report import MIN_SAMPLES
+from .local import LockedError
 from .negotiation import Desk
 from .performance import Performance, summary
 from .pricing import PriceRule
@@ -993,6 +994,10 @@ def _new_app() -> FastAPI:
 
     for kind in (ChainError, *UNREACHABLE):
         app.add_exception_handler(kind, chain_down)
+
+    @app.exception_handler(LockedError)
+    def locked(_, error: LockedError):  # never echoes the path in the lock error
+        return JSONResponse({"error": "locked", "message": "another process is using this folder"}, 409)
 
     @app.exception_handler(RequestValidationError)
     def invalid(_, error: RequestValidationError):

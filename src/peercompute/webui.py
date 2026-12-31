@@ -81,6 +81,7 @@ REFUSALS = {
     "needs_market": "这项功能需要用 --market 启动卖家程序。", "not_listed": "没有这个名称的有效挂牌。",
     "seller_loss_limit": "这一单在争议中可能让卖家损失太多，超过卖家自己设的每单损失限额，所以卖家不接。没有付款。可以换一个卖家。",
     "still_blocked": "现在还领不了，没有生效：币仍被暂停，或你的账户仍被冻结。款项继续由合约替你留着，恢复后再领。",
+    "locked": "另一个程序正在处理订单，请稍后再试。",
 }
 # About appeals, see disputes.py. None of these touches the money.
 DISPUTES = {
