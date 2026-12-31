@@ -181,7 +181,7 @@ class Draft:
         return digest(self.offer.quote, self.service.escrow)
 
 
-@dataclass
+@dataclass(frozen=True)  # replaced and never changed, so whoever has got one has what was true at one moment
 class Job:
     phase: str
     trouble: Problem | None = None
@@ -667,7 +667,19 @@ class Hall:
                     return payment.after(look, contract, order_id, order, contract.block_time(), charged=_charged(order), read=False, code="bad_record")
         return payment.cannot_be_asked(order_id, code="bad_record")
 
+    def _sent(self, purchase: Purchase) -> bool | None:
+        """Whether its payment was sent, by the record as it is now. None: nobody knows."""
+        if purchase.payment_sent is not False:
+            return purchase.payment_sent
+        try:
+            kept = stored_purchase(self.home, purchase.order_id)
+        except UnusableRecord:
+            return None
+        return kept.payment_sent if kept else False  # removed, because nothing was sent
+
     def order(self, order_id: str, look: payment.Look | None = None) -> dict:
+        """In this order: the work, the chain, and whether the record says that a payment was sent. It is noted there before it is sent and
+        before the work on it is over. An old record next to a newer look at the chain would say of a paid order that it was not."""
         look, job = look or payment.Look(self.home), self.jobs.get(order_id)
         try:
             purchase, service = self._record(order_id)
@@ -675,8 +687,11 @@ class Hall:
             if isinstance(error, Problem) and error.code == "no_record":
                 if not job or not job.about:
                     raise
+                paid = self._never_paid(order_id, job, look)
+                if job.phase == "paying" and (self.home / "orders" / f"{order_id}.json").exists():
+                    return self.order(order_id)  # it was written since, so by now the payment may have been sent
                 return {"order": order_id, "state": "unpaid", "actions": [], "answer": None, "phase": job.phase,
-                        "trouble": job.trouble and job.trouble.message, **job.about, "payment": self._never_paid(order_id, job, look)}
+                        "trouble": job.trouble and job.trouble.message, **job.about, "payment": paid}
             return {"order": order_id, "state": "unusable", "actions": [], "trouble": explain(error).message,
                     "payment": self._unusable(order_id, look)}
         quote, bps = purchase.offer.quote, service.chain.fee_bps
@@ -696,11 +711,12 @@ class Hall:
             "phase": job.phase if job else None, "trouble": job.trouble.message if job and job.trouble else None,
         }
         try:
-            order, now = service.order(order_id), service.chain.block_time()
+            # The time first: only if the chain does not know the order after the last moment to pay, it never will.
+            now, order = service.chain.block_time(), service.order(order_id)
             busy, trouble = bool(job and job.phase in ("paying", "working")), job.trouble if job else None
             under_way = order.state in ("Funded", "Delivered") and service.chain.under_way(order_id, order.state)
             if order.state == "None":
-                paid = payment.before(look, order_id, quote.amount, contract=service.chain, payment_sent=purchase.payment_sent,
+                paid = payment.before(look, order_id, quote.amount, contract=service.chain, payment_sent=self._sent(purchase),
                                       expires_at=quote.expiresAt, now=now, record=True, working=busy, code=trouble and trouble.code)
             else:
                 paid = payment.after(look, service.chain, order_id, order, now, charged=_charged(order), read=answer is not None, working=busy,
