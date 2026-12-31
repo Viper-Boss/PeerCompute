@@ -23,6 +23,47 @@ async function ordersAndMoney() {
     if (!apart || !left) return [said, streams, apart];
   }
 }
+// A payment at a fixed price goes on after "my orders" was opened, so the balance that was read with that page is from before it. Once an order
+// whose payment was not certain is seen to be paid, the balance is read, once. If that fails, the page says that it was paid all the same.
+const paying = new Set(), locked = new Set(), LOCKED = ["Funded", "Delivered", "Settled", "Rejected", "Refunded"];
+let paidSeen = 0, paidCounted = 0, balanceBox = null;  // payments that became certain here, how many of them are in the balance at the top, and the notice
+const balanceOld = () => paidCounted < paidSeen;
+function balanceAfter(orders) {
+  let paid = false;
+  for (const {order, state, phase, payment} of orders) {
+    if (phase === "paying" || unclear({payment})) { if (!locked.has(order)) paying.add(order); }  // while the chain is silent every payment is unknown, also the old ones
+    else if (LOCKED.includes(state)) { locked.add(order); paid = paying.delete(order) || paid; }
+    else if (state !== UNREAD) paying.delete(order);
+  }
+  if (paid) readBalance();
+}
+async function readBalance() {
+  paidSeen++;
+  $("who").textContent = balanceWaits($("who").textContent);
+  if (linkClosed()) return;  // it comes with the check
+  try { await loadState(); } catch { /* said below, in its own words: the payment did not fail */ }
+  if (balanceOld() && !linkClosed()) balanceNote();
+}
+const balanceWaits = text => text.replace(/余额 [^·]*/, "余额待更新 ");
+/** What was read, and whether that was asked for after the last payment. */
+function balanceRead(counted) {
+  paidCounted = Math.max(paidCounted, counted);
+  if (balanceOld()) $("who").textContent = balanceWaits($("who").textContent);
+  else if (balanceBox) { balanceBox.remove(); balanceBox = null; }
+}
+function balanceNote() {
+  if (balanceBox) return;
+  const box = balanceBox = el("section", "panel stack", null, null);
+  box.id = "balance-late";
+  note(box, "已付款，不用再付。只是顶部余额还没更新。", "amber").setAttribute("role", "status");
+  button(el("div", "row", null, box), "只更新余额", "do", async () => {
+    needLink();
+    $("toast").hidden = true;
+    await loadState().catch(() => {});
+    if (balanceOld()) throw new Error("余额还是没读到。已付款，不用再付，请稍后再更新余额。");
+  });
+  $("orders").before(box);
+}
 // Two of these can be under way at once: the timer's, and one after a click. What was asked for later counts, so an answer that comes after a later
 // one was shown is dropped, with its error and its pace. One that comes before that is shown: so there is always something, however slow it is.
 // One from before the last check of the connection does not count either: that check has the page asked for anew.
@@ -42,6 +83,7 @@ async function loadOrders(force) {
     if (redrawDue || text !== lastOrders) redraw(root, () => showOrders(said, streams, apart));
     redrawDue = false;
     lastOrders = text;
+    balanceAfter(said.orders);
     underWay = said.orders.some(o => PHASES[o.phase]);
     if (underWay || apart || said.orders.some(unclear)) pace = 1500;
     if (!linkClosed() && said.orders.some(o => o.state === UNREAD)) await readLink().catch(() => {});  // was it the connection?
