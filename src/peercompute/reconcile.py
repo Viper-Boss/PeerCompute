@@ -235,6 +235,13 @@ def accept_buyer(home: Path, chain: Chain) -> dict:
                                  " twice. This does not say whether new orders are held back or let through. Nothing was signed or paid now."
                                  " Close other programs that use the folder of this buyer, see that it can be written to and has space left,"
                                  " and leave its files where they are. Then run `buyer reconcile --accept` again") from None
+        elif (home / "api-key").exists():  # `market api` writes it after the list, so there was one. Others may never have had any
+            raise BuyerError("the list of requests (requests.sqlite) is missing from the folder of this buyer, although `market api` was used"
+                             " with it, which always makes one. The budget is counted from it, so going on would leave costs out for good."
+                             " Nothing was accepted, signed or paid now, and no record was changed. Keep this folder as it is and delete"
+                             " nothing. Look for a copy of that file from the same time as the rest of the folder: an older one leaves out"
+                             " what came after it. Put it back, then run `buyer reconcile --accept` again. Do not start the hall or"
+                             " `market api` with it before that: they would begin an empty list")
         for contract in chain.staged_contracts():
             mine = StagedBuyer(contract, home)
             for order_id in here["staged"]:
