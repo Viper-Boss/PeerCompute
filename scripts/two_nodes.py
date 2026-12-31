@@ -71,9 +71,9 @@ class Failed(Exception):
         self.details = {"category": category, "step": step, **more}
 
 
-def reason(done: subprocess.CompletedProcess) -> str:
+def reason(stderr: str | None) -> str:
     """Why a command line program refused, as far as these words stand in the program itself: a seller or a system may have added more."""
-    said = next((line[7:] for line in reversed((done.stderr or "").splitlines()) if line.startswith("error: ")), "")
+    said = next((line[7:] for line in reversed((stderr or "").splitlines()) if line.startswith("error: ")), "")
     program = "".join(path.read_text(encoding="utf-8") for path in Path(peercompute.__file__).parent.glob("*.py"))
     words = said[:200].split(" ")
     while words and " ".join(words) not in program:
@@ -82,6 +82,10 @@ def reason(done: subprocess.CompletedProcess) -> str:
         return "not known"
     kind = re.search(r": ([A-Z][A-Za-z]*(?:Timeout|Error))$", said)
     return " ".join(words) + (f" {kind[1]}" if kind and words[-1].endswith(":") else "")
+
+
+# A seller that says nothing for three seconds right before the payment is not paid. On a busy computer that happens to one that is well.
+SILENT = ("provider unreachable: ReadTimeout", "provider unreachable: ConnectTimeout")
 
 
 def describe(error: BaseException) -> dict:
@@ -138,7 +142,7 @@ class Run:
         except subprocess.TimeoutExpired:
             raise Failed("timeout", name) from None
         if done.returncode != code:
-            raise Failed("wrong exit code", name, exit_code=done.returncode, expected=code, reason=reason(done))
+            raise Failed("wrong exit code", name, exit_code=done.returncode, expected=code, reason=reason(done.stderr))
         return done
 
     def ask_sellers(self, node: str, *parts, gone=(), tries: int = 4) -> dict:
@@ -171,6 +175,26 @@ class Run:
             return ready()
 
         self.until(check, what)
+
+    def start_buying(self, node: str, *order) -> subprocess.Popen:
+        """A buyer's program in the background, once the model has its question. If it refused to pay a seller that was silent, the
+        order is made once more, as a person would. Its record says that this is safe: it is written before a payment, and removed
+        only if it is certain that nothing was paid. An allowance that is there already is used and not made again."""
+        records = lambda: {path.name for path in (self.nodes[node] / ".peercompute" / "buyer" / "orders").glob("0x*.json")}  # noqa: E731
+        before = records()
+        for again in range(3):
+            buying = self.start(node, *order)
+            try:
+                self.wait_for(buying, self.model.entered.is_set, "buyer")
+                return buying
+            except Failed as failed:
+                if failed.details["category"] != "program ended early":
+                    raise
+                failed.details["reason"] = reason(self.logs[-1].read_text(encoding="utf-8", errors="replace"))
+                if again == 2 or failed.details["reason"] not in SILENT or records() != before:
+                    raise
+                if self.results:
+                    self.results[-1]["ordered_again"] = again + 1
 
     # -- the two nodes ------------------------------------------------------------------------------
     def set_up(self) -> None:
@@ -287,8 +311,7 @@ class Run:
 
     def interrupted_buyer(self, check, new_order) -> None:
         self.model.hold()
-        buyer = self.start("buyer", *self.buy())
-        self.wait_for(buyer, self.model.entered.is_set, "buyer")
+        buyer = self.start_buying("buyer", *self.buy())
         kill_tree(buyer)
         order_id = new_order()
         check("a new buyer program finds the order in its records", order_id is not None)
@@ -310,8 +333,7 @@ class Run:
 
     def interrupted_seller(self, check, new_order) -> None:
         self.model.hold()
-        buyer = self.start("buyer", *self.buy())
-        self.wait_for(buyer, self.model.entered.is_set, "buyer")
+        buyer = self.start_buying("buyer", *self.buy())
         kill_tree(self.provider)
         order_id = new_order()
         check("paid and still unanswered when the seller was killed", self.buyer_orders()[order_id] == "Funded")
