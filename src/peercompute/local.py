@@ -61,8 +61,17 @@ def _patiently(action):
 
 
 def read_private(path: Path) -> str:
-    """Complete even while `write_private` replaces the file, without a lock: reading must not create one."""
-    return _patiently(lambda: path.read_text(encoding="utf-8"))
+    """Complete even while `write_private` replaces the file, without a lock: reading must not create one.
+
+    A FileNotFoundError means that there is no such file. Windows also says that if something else stands in the place of the folder;
+    other systems call that a NotADirectoryError, and so does this, because nobody can say then what the folder holds."""
+    try:
+        return _patiently(lambda: path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        above = next((folder for folder in path.parents if folder.exists()), None)
+        if above and not above.is_dir():
+            raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(path)) from None
+        raise
 
 
 def write_private(path: Path, text: str, exclusive: bool = False) -> None:
