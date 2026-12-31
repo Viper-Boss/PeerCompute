@@ -223,7 +223,7 @@ async function loadBill(change, fresh) {
     if (inBox) $("b-title").focus({preventScroll: true});
   } catch (error) {
     if (over()) return;
-    if (error.code === "no_cache") { bill = null; noBill(root, error); return; }
+    if (error.code === "no_cache") { bill = null; noBill(root); return; }
     const gone = error.code === "snapshot_over", again = {...billWanted}, inBox = held && held.closest && held.closest(".failed");
     if (bill) {  // the fields say what is shown, not what was asked for. Trying again asks for that once more
       billWanted = {...bill.filter, size: String(bill.page.size), page: String(bill.page.number)};

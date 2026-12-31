@@ -12,8 +12,8 @@ const LINK_WORDS = {
   closed: ["现在不能下单、付款、签名或改动订单，也不会自动重连或重试。", "No order, payment, signature or change now. Nothing connects or tries again by itself."],
   nothing: ["没有重复付款，没有签名，也没有自动重试任何操作。", "Nothing was paid again, signed or tried again."],
   unknown: ["付款未知的订单要按订单号逐单核对。弄清之前，不要重新下单。", "Look up the unknown ones by their order numbers. Do not order again before that is clear."]};
-// What the program said last, when that was, what the page shows of a check that just passed, and how many orders are on record here.
-let linkSaid = null, linkSaidAt = 0, linkOpened = false, linkRecords = null, linkBusy = false;
+// What the program said last, when that was, and what the page shows of a check that just passed.
+let linkSaid = null, linkSaidAt = 0, linkOpened = false, linkBusy = false;
 const linkKept = () => link === "offline";  // the bill on the page is the kept one
 
 const linkAge = s => s < 90 ? [Math.round(s) + " 秒前", Math.round(s) + " s ago"] : s < 5400 ? [Math.round(s / 60) + " 分钟前", Math.round(s / 60) + " min ago"]
@@ -104,9 +104,10 @@ function showLink() {
   $("link-unknown").hidden = closed || !orders || !orders.unknown;
   $("link-unknown").textContent = orders ? "看付款未知的 " + orders.unknown + " 单 See the unknown " + orders.unknown : "";
 }
-function linkNothing() {
-  const n = linkSaid && linkSaid.records != null ? linkSaid.records : linkRecords;
-  return ["没有账单缓存，不表示没有订单或没有花费。" + (n == null ? "" : "本机记录里有 " + n + " 单，") + "连上测试链才能核对。", "No kept bill does not mean no orders or nothing spent. " + (n == null ? "They" : n + (n === 1 ? " order is" : " orders are") + " on record here, and " + (n === 1 ? "it" : "they")) + " can only be checked with the test chain."];
+function linkNothing() {  // null: the folder cannot be read
+  const n = linkSaid && linkSaid.records;
+  return n == null ? ["没有账单缓存，不表示没有订单或没有花费。本机有多少单记录现在读不出来，不是 0。连上测试链才能核对。", "No kept bill does not mean no orders or nothing spent. How many orders are on record here cannot be read now. It is not 0. They can only be checked with the test chain."]
+    : ["没有账单缓存，不表示没有订单或没有花费。本机记录里有 " + n + " 单，连上测试链才能核对。", "No kept bill does not mean no orders or nothing spent. Orders on record here: " + n + ". They can only be checked with the test chain."];
 }
 function linkTabs() {
   for (const tab of document.querySelectorAll('nav [role="tab"]')) if (tab.id !== "tab-bill") {
@@ -117,10 +118,7 @@ function linkTabs() {
   if (link === "lost" && !$("who").textContent.startsWith("断开前")) $("who").textContent = $("who").textContent ? "断开前 Before that: " + $("who").textContent : "余额未知 Balance unknown";
 }
 /** In place of the bill if there is none: no sums at all, since a zero would say too much. */
-function noBill(root, error) {
-  const n = /(\d+) 单/.exec(error.message);
-  linkRecords = n && Number(n[1]);
-  showLink();
+function noBill(root) {
   root.replaceChildren();
   const box = el("div", "panel empty stack", null, root);
   box.id = "link-none";
@@ -175,14 +173,13 @@ linkKnown = (async () => {
   sessionStorage.removeItem("link-opened");
   try { await readLink(); } catch { return; }  // an earlier program has no such door
   linkOpened = Boolean(opened) && link === "online";
-  if (!linkOpened) return;
-  showLink();
-  $("link-title").focus({preventScroll: true});
+  showLink();  // also without anything to say: the place that is read aloud has to be there before its words
+  if (linkOpened) $("link-title").focus({preventScroll: true});
 })();
 const linkFirst = () => linkKept() || linkOpened ? "bill" : link === "lost" ? "orders" : "market";
 setInterval(() => {
   const now = linkKept() && !linkBusy && linkCache(), mark = now && $("link-facts").querySelector(".pill");
   if (!mark || now.old === "unclear") return;
   if (now.old === "stale" && mark.classList.contains("green")) return showLink();
-  mark.parentNode.querySelectorAll(".two>*").forEach((node, i) => { node.textContent = linkKeptAt(now)[i]; });
+  [...mark.parentNode.firstElementChild.children].forEach((node, i) => { node.textContent = linkKeptAt(now)[i]; });
 }, 15000);
