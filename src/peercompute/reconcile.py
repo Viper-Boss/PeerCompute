@@ -241,7 +241,8 @@ def accept_buyer(home: Path, chain: Chain) -> dict:
                              " Nothing was accepted, signed or paid now, and no record was changed. Keep this folder as it is and delete"
                              " nothing. Look for a copy of that file from the same time as the rest of the folder: an older one leaves out"
                              " what came after it. Put it back, then run `buyer reconcile --accept` again. Do not start the hall or"
-                             " `market api` with it before that: they would begin an empty list")
+                             " `market api` with it before that for a new order: they refuse those while the file is missing. Earlier"
+                             " orders can still be looked at and decided there")
         for contract in chain.staged_contracts():
             mine = StagedBuyer(contract, home)
             for order_id in here["staged"]:
