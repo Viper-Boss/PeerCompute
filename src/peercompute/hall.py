@@ -24,7 +24,7 @@ from . import review as reviewing
 from . import market as trading
 from .advice import advise
 from .api import Requests, Wish
-from .buyer import BuyerError, BuyerService, LossUnknown, OverLossLimit, Purchase, SavedAnswer, UnusableRecord, require_all_known, stored_purchase
+from .buyer import BuyerError, BuyerService, LossUnknown, OverLossLimit, Purchase, SavedAnswer, UnusableRecord, recorded_orders, require_all_known, stored_purchase
 from .chain import UNREACHABLE, ChainError, MarketChain, NotSigned
 from .exposure import BuyerLimit
 from .history import SIZES, History
@@ -592,13 +592,34 @@ class Hall:
     # -- orders -------------------------------------------------------------------------------------
     def orders(self) -> dict:
         """From the private records and the chain, so also those of an earlier start or of the command line."""
-        folder = self.home / "orders"
-        found = sorted(folder.glob("0x*.json"), key=lambda p: p.stat().st_mtime, reverse=True) if folder.exists() else []
-        names = [p.stem for p in found]
-        waiting = [i for i, job in list(self.jobs.items())[::-1] if job.about and i not in names]
-        look = payment.Look(self.home)
-        return {"orders": [self.order(i, look) for i in (waiting + names)[:MAX_ORDERS]], "total": len(waiting + names),
-                "allowances": look.allowances(self.chain)}
+        # The work first: a payment that is made meanwhile has its record by the time the folder is read.
+        work = [i for i, job in list(self.jobs.items())[::-1] if job.about or job.phase == "working"]
+        names, look = self._newest(), payment.Look(self.home)
+        found, gone = [], 0
+        for order_id in [i for i in work if i not in names] + names:
+            if len(found) == MAX_ORDERS:
+                break
+            try:
+                found.append(self.order(order_id, look))
+            except Problem as error:
+                if error.code != "no_record":
+                    raise
+                gone += 1  # removed since the folder was read, and nobody here works on it
+        return {"orders": found, "total": len({*work, *names}) - gone, "allowances": look.allowances(self.chain)}
+
+    def _newest(self) -> list[str]:
+        """The orders on record, the one that was changed last first. A folder that cannot be read is not one without orders."""
+        try:
+            on_record = recorded_orders(self.home)
+        except OSError:
+            raise Problem("records_unread", "本机的订单文件夹现在读不了，不能列出订单。这不表示没有订单，也不表示没有付款。", 503) from None
+        dated = []
+        for order_id in on_record[0] if on_record else ():
+            try:
+                dated.append(((self.home / "orders" / f"{order_id}.json").stat().st_mtime, order_id))
+            except OSError:  # gone or not readable, which `order` finds out. If it is there, it must not get lost below the limit
+                dated.append((float("inf"), order_id))
+        return [order_id for _, order_id in sorted(dated, reverse=True)]
 
     def _record(self, order_id: str) -> tuple[Purchase, BuyerService]:
         purchase = stored_purchase(self.home, order_id)
@@ -659,6 +680,9 @@ class Hall:
         return payment.before(look, order_id, int(job.about["amount"]), contract=contract, expires_at=until, now=now, working=working,
                               code=job.trouble and job.trouble.code)
 
+    def _unreadable(self, order_id: str, error: Exception, look: payment.Look) -> dict:
+        return {"order": order_id, "state": "unusable", "actions": [], "trouble": explain(error).message, "payment": self._unusable(order_id, look)}
+
     def _unusable(self, order_id: str, look: payment.Look) -> dict:
         """The record cannot be read, but the chain may know the order."""
         with suppress(ChainError, *UNREACHABLE):
@@ -677,7 +701,7 @@ class Hall:
             return None
         return kept.payment_sent if kept else False  # removed, because nothing was sent
 
-    def order(self, order_id: str, look: payment.Look | None = None) -> dict:
+    def order(self, order_id: str, look: payment.Look | None = None, again: bool = True) -> dict:
         """In this order: the work, the chain, and whether the record says that a payment was sent. It is noted there before it is sent and
         before the work on it is over. An old record next to a newer look at the chain would say of a paid order that it was not."""
         look, job = look or payment.Look(self.home), self.jobs.get(order_id)
@@ -685,15 +709,20 @@ class Hall:
             purchase, service = self._record(order_id)
         except (Problem, UnusableRecord) as error:
             if isinstance(error, Problem) and error.code == "no_record":
+                if job and job.phase == "working":  # it was paid, and somebody has taken its record away
+                    return self._unreadable(order_id, error, look)
                 if not job or not job.about:
                     raise
                 paid = self._never_paid(order_id, job, look)
-                if job.phase == "paying" and (self.home / "orders" / f"{order_id}.json").exists():
-                    return self.order(order_id)  # it was written since, so by now the payment may have been sent
+                if job.phase == "paying" and (not again or (self.home / "orders" / f"{order_id}.json").exists()):
+                    if again:  # it was written since, so by now the payment may have been sent. Once more, and only once
+                        return self.order(order_id, again=False)
+                    return {"order": order_id, "state": "unknown", "actions": [], "answer": None, "phase": job.phase, **job.about,
+                            "trouble": "这一单的记录时有时无，现在不能确认付款状态。请稍后刷新，不要重复付款。",
+                            "payment": payment.cannot_be_asked(order_id, int(job.about["amount"]))}
                 return {"order": order_id, "state": "unpaid", "actions": [], "answer": None, "phase": job.phase,
                         "trouble": job.trouble and job.trouble.message, **job.about, "payment": paid}
-            return {"order": order_id, "state": "unusable", "actions": [], "trouble": explain(error).message,
-                    "payment": self._unusable(order_id, look)}
+            return self._unreadable(order_id, error, look)
         quote, bps = purchase.offer.quote, service.chain.fee_bps
         answer = SavedAnswer.of(purchase)
         half = quote.amount // 2
