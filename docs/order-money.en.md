@@ -15,14 +15,15 @@ Related: [the buyer's whole bill](buyer-bill.en.md) · [was it paid or not](paym
 | Line | Meaning |
 |---|---|
 | **Allowed before the payment** 预授权 | The last allowance before the payment. It only permits the contract to take this much. It is **no payment and no part of the equation below** |
+| **Allowance left now** 现在的授权余额 | What this contract may still take from the whole wallet, not only for this order. No payment either |
 | **Locked** 锁款 | What went into the contract with the payment |
-| **Came back to you** 已退 | What has returned to your wallet |
-| **The seller's net** 卖家净收 | What the seller has received, after the fee |
+| **Returned to you** 已退给你 | What has returned to your wallet |
+| **Seller's net** 卖家净收 | What the seller has received, after the fee |
 | **Maintenance** 维护费 | In the market, 1% of **what was really sold**, rounded down to a whole smallest unit. Nothing on what came back. For direct orders it is 0 |
-| **Still in the contract** 剩余托管 | What the contract still holds of this order |
+| **Still in escrow** 剩余托管 | What the contract still holds of this order |
 
 ```text
-locked − came back − seller's net − maintenance = still in the contract
+locked − returned − seller's net − maintenance = still in escrow
 ```
 
 All amounts are whole numbers of the smallest unit, 0.000001 simulated USDC. Example: a market order over 0.250001 is rejected, and 125000 units of it count as sold:
@@ -55,7 +56,7 @@ Amounts are shown only if all of them passed. "链上事件 Events" lists the bl
 |---|---|---|
 | **Checked** 已核对 | The order is over and everything agrees | Nothing |
 | **Open** 未结 | All of it is in the contract and not divided yet. The other lines say "open", not 0 | Wait, accept, reject or refund as usual |
-| **Not paid** 没有付款 | It is certain that nothing was taken. An allowance that is left is named | Order again if you want |
+| **Not paid** 没有付款 | It is certain that nothing was taken: there is no event of a payment, and the contract stores no such order. An allowance that is left is named | Order again if you want |
 | **To be verified** 待核实 | Offline, no answer from the test chain, or an unknown payment. **No amount does not mean 0** | Look up this order first. Do not order again |
 | **Does not agree** 对不上，待核实 | The two sources contradict each other. Only the events and the failed checks are shown, no amounts | Do not order again. Run `buyer reconcile` |
 
@@ -64,7 +65,7 @@ If a seller does not deliver in time, the money does not come back by itself. Un
 ## 4. Lost connection, offline, old orders
 
 - **The connection is lost meanwhile:** an open statement is marked "to be verified" at once. After "Connect and check" it is read anew. Nothing is paid.
-- **Started offline:** open it from "账单 Bill". The amounts are those of the last bill that was read, with its block, and all of them are marked "to be verified". Of an order that is over, what is left in the contract is unknown, because the kept bill does not say whether every share arrived.
+- **Started offline:** open it from "账单 Bill". The amounts are those of the last bill that was read, with its block, and all of them are marked "to be verified". Of an order that is over, what is still in escrow is marked "to be verified", because the kept bill does not say whether every share arrived.
 - **Old orders, lost or damaged records:** as long as the test chain knows the order, its amounts are those of the chain, and the page names what is wrong with the record.
 - **Blocks are replaced while they are read:** the program reads again. Only a contradiction that stays is called one.
 
