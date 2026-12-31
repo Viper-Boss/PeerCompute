@@ -201,6 +201,19 @@ def _nobody_else(home: Path):
         yield
 
 
+def _count(home: Path, missing: dict[str, tuple[str, Chain]]) -> None:
+    """Each of them once, however often this is run. Every line is kept as soon as it is written."""
+    db = sqlite3.connect(home / "requests.sqlite", isolation_level=None)
+    try:
+        known = {r[0] for r in db.execute("SELECT order_id FROM requests")}
+        for order_id, (kind, contract) in missing.items():
+            if order_id not in known:
+                db.execute("INSERT OR IGNORE INTO requests (key, body, kind, order_id, cap, at) VALUES (?,?,?,?,?,?)",
+                           (f"lost:{order_id}", "lost", kind, order_id, contract.order(order_id).amount, int(time.time())))
+    finally:
+        db.close()
+
+
 def accept_buyer(home: Path, chain: Chain) -> dict:
     """The owner has read the report and says: this folder is what there is, go on with it.
 
@@ -214,15 +227,14 @@ def accept_buyer(home: Path, chain: Chain) -> dict:
         looked_at = accepted(home).union(*here.values()) if funded else set()
         missing = {i: at for i, at in funded.items() if i not in looked_at}
         if (home / "requests.sqlite").exists():
-            db = sqlite3.connect(home / "requests.sqlite", isolation_level=None)
             try:
-                known = {r[0] for r in db.execute("SELECT order_id FROM requests")}
-                for order_id, (kind, contract) in missing.items():
-                    if order_id not in known:
-                        db.execute("INSERT OR IGNORE INTO requests (key, body, kind, order_id, cap, at) VALUES (?,?,?,?,?,?)",
-                                   (f"lost:{order_id}", "lost", kind, order_id, contract.order(order_id).amount, int(time.time())))
-            finally:
-                db.close()
+                _count(home, missing)
+            except sqlite3.Error:  # nobody else catches it, so all the calls would be shown, with the folders of the program
+                raise BuyerError("the list of requests, which the budget is counted from, reported an error, so accepting is not complete. Some of"
+                                 " the paid orders without a record may count against the budget already; running this again does not count them"
+                                 " twice. This does not say whether new orders are held back or let through. Nothing was signed or paid now."
+                                 " Close other programs that use the folder of this buyer, see that it can be written to and has space left,"
+                                 " and leave its files where they are. Then run `buyer reconcile --accept` again") from None
         for contract in chain.staged_contracts():
             mine = StagedBuyer(contract, home)
             for order_id in here["staged"]:
