@@ -1,10 +1,13 @@
-"""`buyer reconcile --accept` that fails, or is ended, at its very last write, and is then run again: see `accept_buyer` in reconcile.py.
+"""`buyer reconcile --accept` that fails, or is ended, between two lines for the list of requests or at its very last write, and is then
+run again: see `accept_buyer` in reconcile.py.
 
 Every run is a program of its own. No disk is filled and no permission changed: the faults are put into that program."""
 
 import json
+import sqlite3
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -15,7 +18,7 @@ from peercompute import reconcile, recovery
 from peercompute.buyer import BuyerError, BuyerService, require_all_known
 
 PROGRAM = """
-import errno, os, sys
+import errno, os, sqlite3, sys
 fault, place, name = sys.argv.pop(1), sys.argv.pop(1), "accepted-orders.json"
 real, ours = {n: getattr(os, n) for n in ("open", "fsync", "replace")}, set()
 
@@ -46,6 +49,28 @@ def replace(source, target):
     if fault == "ended after":
         os._exit(9)
 
+class Requests(sqlite3.Connection):
+    lines = 0
+
+    def execute(self, sql, *more):
+        if not sql.startswith("INSERT"):
+            return super().execute(sql, *more)
+        self.lines += 1
+        second = fault if self.lines == 2 else None
+        if second == "second line refused":
+            raise sqlite3.OperationalError("the words of the system " + place)
+        if second == "second line locked":  # really, by somebody else who writes at this moment
+            self.other = connect(os.path.join(place, "requests.sqlite"), isolation_level=None)
+            self.other.execute("BEGIN IMMEDIATE")
+        if second == "ended before the second line":
+            os._exit(9)
+        done = super().execute(sql, *more)
+        if second == "second line written all the same":
+            raise sqlite3.OperationalError("the words of the system " + place)
+        return done
+
+connect = sqlite3.connect
+sqlite3.connect = lambda *more, **others: connect(*more, **{"factory": Requests, **others})
 os.open, os.fsync, os.replace = open_, fsync, replace
 from peercompute import cli
 cli.main()
@@ -66,36 +91,45 @@ def refund_all(w):
     w.service.sweep()
 
 
+def seen(w):
+    """Through programs that were just started: the list of requests, the budget, what is accepted, and whether new orders are let through."""
+    desk, home = Desk(w), w.tmp / "buyer"
+    try:
+        used, rows = desk.requests.used(), sorted(r[0] for r in desk.requests._sql("SELECT order_id FROM requests"))
+        try:
+            require_all_known(desk.chain, home, desk.chain.account.address)
+            lets = True
+        except BuyerError as error:
+            assert "have no record here" in str(error)
+            lets = False
+        wallet = desk.chain.w3.eth.get_transaction_count(desk.chain.account.address, "pending"), desk.spent(), desk.funded()
+    finally:
+        desk.close()
+        desk.requests._db.close()
+    return rows, int(used["spent"]) + int(used["held"]), sorted(json.loads((home / recovery.ACCEPTED).read_text())), lets, wallet
+
+
+def accepted_earlier(w):
+    """An order that is on the list of requests, lost, and accepted some time ago. And a chain to buy by."""
+    home, desk = w.tmp / "buyer", Desk(w)
+    assert desk.ask().status_code == 200
+    [path] = (home / "staged").glob("0x*.json")
+    path.unlink()
+    desk.close()
+    desk.requests._db.close()
+    assert accept(w, "none")[0] == 0
+    return path.stem, desk.chain
+
+
 @pytest.mark.parametrize("fault", FAULTS)
 def test_the_last_write_fails(staged, fault):  # noqa: F811
     w, home = staged, staged.tmp / "buyer"
 
     def look():
-        """Through programs that were just started: the list of requests, the budget, what is accepted, and whether new orders are let through."""
-        desk = Desk(w)
-        try:
-            used, rows = desk.requests.used(), sorted(r[0] for r in desk.requests._sql("SELECT order_id FROM requests"))
-            try:
-                require_all_known(desk.chain, home, desk.chain.account.address)
-                lets = True
-            except BuyerError as error:
-                assert "have no record here" in str(error)
-                lets = False
-            wallet = desk.chain.w3.eth.get_transaction_count(desk.chain.account.address, "pending"), desk.spent(), desk.funded()
-        finally:
-            desk.close()
-            desk.requests._db.close()
-        return rows, int(used["spent"]) + int(used["held"]), sorted(json.loads((home / recovery.ACCEPTED).read_text())), lets, wallet
+        return seen(w)
 
-    desk = Desk(w)
-    assert desk.ask().status_code == 200
-    [path] = (home / "staged").glob("0x*.json")
-    earlier = path.stem  # on the list of requests, lost, and accepted some time ago
-    path.unlink()
-    desk.close()
-    desk.requests._db.close()
-    assert accept(w, "none")[0] == 0
-    direct = BuyerService(desk.chain, home, client=httpx.Client(trust_env=False))
+    earlier, chain = accepted_earlier(w)
+    direct = BuyerService(chain, home, client=httpx.Client(trust_env=False))
     fixed = direct.fund(w.url, direct.request_offer(w.url, 1_000_000), "fixed", 32).order_id
     still_open = w.buy(w.buyer(), "in steps", most=40).order_id
     (home / "orders" / f"{fixed}.json").unlink()
@@ -149,3 +183,81 @@ def test_only_orders_whose_confirmations_are_unknown_are_named(staged):  # noqa:
     assert named() == [second] == named() and forgot(second)
     refund_all(w)
     assert (chain.order(first).state, chain.order(second).state) == ("Settled", "Refunded") and forgot(second) and named() == []
+
+
+# Whether the second line is there afterwards. The first one always is.
+LINES = {"none": True, "second line refused": False, "second line locked": False, "second line written all the same": True, "ended before the second line": False}
+
+
+@pytest.mark.parametrize("fault", LINES)
+def test_the_list_of_requests_fails_half_way(staged, fault):  # noqa: F811
+    w, home = staged, staged.tmp / "buyer"
+    earlier, chain = accepted_earlier(w)
+    buyer = w.buyer()
+    by_use = w.buy(buyer, "by use", most=40)
+    buyer.run(by_use, wait=30)
+    direct = BuyerService(chain, home, client=httpx.Client(trust_env=False))
+    fixed = direct.fund(w.url, direct.request_offer(w.url, 1_000_000), "fixed", 32).order_id
+    (home / "staged" / f"{by_use.order_id}.json").unlink()
+    (home / "orders" / f"{fixed}.json").unlink()
+    lost, everything = sorted([by_use.order_id, fixed]), sorted([earlier, by_use.order_id, fixed])
+    rows, _, accepted, lets, wallet = seen(w)
+    assert (rows, accepted, lets) == ([earlier], [earlier], False)
+
+    code, out, err = accept(w, fault)
+    rows, counted, accepted, lets, now = seen(w)
+    assert now == wallet and len(rows) == len(set(rows)) and set(rows) <= set(everything) and earlier in rows
+    if fault == "none":
+        assert (code, json.loads(out), err) == (0, {"accepted": lost, "confirmations_unknown": []}, "")
+        assert (rows, counted, accepted, lets) == (everything, wallet[1], everything, True)
+    else:
+        assert len(rows) == (3 if LINES[fault] else 2) and (counted == wallet[1]) == LINES[fault]
+        assert (accepted, lets) == ([earlier], False)
+        desk = Desk(w)
+        try:
+            assert desk.ask("another key").json()["error"]["code"] == "older_records"
+        finally:
+            desk.close()
+            desk.requests._db.close()
+        with pytest.raises(BuyerError, match="have no record here"):
+            direct.fund(w.url, direct.request_offer(w.url, 1_000_000), "another", 32)
+        assert seen(w) == (rows, counted, accepted, lets, wallet), "nothing was paid, and nothing was left of the attempts"
+    if fault.startswith("ended"):
+        assert (code, out, err) == (9, "", "")
+    elif fault != "none":
+        assert (code, out) == (1, "") and err.startswith("error: the list of requests, which the budget is counted from, reported an error") and err.count("\n") == 1, err
+        for words in ("accepting is not complete", "may count against the budget already", "does not count them twice", "Nothing was signed or paid now",
+                      "This does not say whether new orders are held back or let through", "run `buyer reconcile --accept` again"):
+            assert words in err
+        assert not any(part in err for part in (str(w.tmp), "the words of the system", "locked", "sqlite", "Traceback", "File ", ".py", *everything))
+
+    for found in ([] if fault == "none" else lost, []):
+        code, out, err = accept(w, "none")
+        assert (code, json.loads(out), err) == (0, {"accepted": found, "confirmations_unknown": []}, "")
+        assert seen(w) == (everything, wallet[1], everything, True, wallet)
+
+    refund_all(w)
+    rows, counted, accepted, lets, (_, spent, _) = seen(w)
+    assert (rows, counted, accepted, lets) == (everything, spent, everything, True)
+
+
+def test_a_chain_without_an_answer_is_no_fault_of_the_list(world, monkeypatch):
+    """The chain is asked between the lines for what an order cost. Its trouble keeps its own words."""
+    lost = world.buy("lost").order_id
+    (world.buyer_home / "orders" / f"{lost}.json").unlink()
+    db = sqlite3.connect(world.buyer_home / "requests.sqlite")
+    db.execute("CREATE TABLE requests (key TEXT PRIMARY KEY, body TEXT, kind TEXT, order_id TEXT, cap INTEGER, at INTEGER)")
+    db.commit()
+    db.close()
+    silent, real = ConnectionError("silent"), recovery.paid
+
+    def paid(*more, **others):
+        def order(_):
+            raise silent
+
+        return {i: (kind, SimpleNamespace(order=order)) for i, (kind, _) in real(*more, **others).items()}
+
+    monkeypatch.setattr(reconcile, "paid", paid)
+    with pytest.raises(ConnectionError) as said:
+        reconcile.accept_buyer(world.buyer_home, world.chain)
+    assert said.value is silent and not (world.buyer_home / recovery.ACCEPTED).exists()
