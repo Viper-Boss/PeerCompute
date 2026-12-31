@@ -104,12 +104,13 @@ function buyerFigures(root, orders, total, streams) {
   const kept = orders.filter(o => ["Funded", "Delivered"].includes(o.state)), way = {Settled: "confirm", Rejected: "reject"}, gone = orders.filter(o => way[o.state]);
   const unread = orders.filter(o => o.state === UNREAD).length, blind = unread + " 单读不到，不是 0";  // the chain was silent: no figure can be told
   const soonest = decide.reduce((least, o) => least == null || o.review_in < least ? o.review_in : least, null), known = total <= orders.length;
-  const byUse = used ? used.spent : streams && !streams.offered ? 0 : null;  // null: nobody can say, which is not nothing
+  const more = gone.filter(o => !(used && o.counted));  // `spent` has those that a program asked for by `market api`
+  const byUse = used ? gone.some(o => o.counted === null) ? null : used.spent : streams && !streams.offered ? 0 : null;  // null: nobody can say, which is not nothing
   const box = tiles(root, [
     ["等你决定", unread ? "未知" : String(decide.length), unread ? blind : decide.length ? "最早的还剩 " + span(soonest) + "，过后卖家可自行收款" : "没有要处理的固定价订单"],
     ["固定价锁定中", unread ? "未知" : money(sum(kept, o => o.amount)), unread ? blind : COIN + "，" + kept.length + " 单"],
     ["按量最多还会花", used && !unread ? money(used.held) : "未知", unread ? blind : used ? COIN + (BigInt(used.held) ? "，未结订单" : "，没有未结订单") : "暂时读不到"],
-    ["已付出", unread || byUse == null ? "未知" : money(sum(gone, o => BigInt(o.amount) - BigInt(o.outcomes[way[o.state]].back)) + BigInt(byUse)), unread ? blind : byUse == null ? "按量花费暂时读不到，不是 0" : COIN + (known ? "，已扣除退款" : "，固定价只计最近 " + orders.length + " 单")]]);
+    ["已付出", unread || byUse == null ? "未知" : money(sum(more, o => BigInt(o.amount) - BigInt(o.outcomes[way[o.state]].back)) + BigInt(byUse)), unread ? blind : byUse == null ? "按量花费暂时读不到，不是 0" : COIN + (known ? "，已扣除退款" : "，固定价只计最近 " + orders.length + " 单")]]);
   box.id = "o-figures";
   if (used && BigInt(used.held)) button(box.children[2], "去看或停止", "link", () => show("streams"));
 }

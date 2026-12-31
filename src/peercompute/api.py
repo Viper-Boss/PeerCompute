@@ -237,6 +237,14 @@ class Requests:
         return {"budget": self.budget and str(self.budget), "spent": str(spent), "held": str(held),
                 "left": None if self.budget is None else str(max(0, self.budget - spent - held))}
 
+    def counted(self) -> set[str] | None:
+        """The orders that `used` is about. One with a fixed price is on record as well: who adds those up must not count it twice.
+        None: the list does not say it now."""
+        try:
+            return {order_id for order_id, in self._sql("SELECT order_id FROM requests WHERE order_id IS NOT NULL")}
+        except sqlite3.Error:
+            return None
+
     def at_stake(self, listing: str, revision: int, most_in: int, most_out: int) -> dict:
         """What an order paid by use could cost by the prices announced some seconds ago at most. Asks for no quote and takes no
         place. Only to look at: nothing is decided by it."""

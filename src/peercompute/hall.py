@@ -609,6 +609,8 @@ class Hall:
                 if error.code != "no_record":
                     raise
                 gone += 1  # removed since the folder was read, and nobody here works on it
+        counted = self.streams.counted()  # `market api` buys at a fixed price, too, and its requests are in `used` of the orders by use
+        found = [o | {"counted": None if counted is None else o["order"] in counted} for o in found]
         return {"orders": found, "total": len({*work, *names}) - gone, "allowances": look.allowances(self.chain)}
 
     def _newest(self) -> list[str]:
