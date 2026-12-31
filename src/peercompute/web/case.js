@@ -84,12 +84,29 @@ function events(root, c) {
   }
   if (!c.timeline.length) el("li", "dim", "链上没有记录。", list);
 }
+function fullOrderNode(order) {
+  const text = String(order);
+  if (typeof document === "undefined" || typeof Node === "undefined") return text;
+  const node = el("code", "case-order-id", text);
+  if (node.style) {
+    node.style.overflowWrap = "anywhere";
+    node.style.wordBreak = "break-all";
+    node.style.whiteSpace = "normal";
+  }
+  return node;
+}
+function evidenceFilename(order) {
+  const text = String(order == null ? "" : order);
+  if (/^0x[0-9a-fA-F]{64}$/.test(text)) return "case-" + text.slice(2).toLowerCase() + ".json";
+  const safe = text.replace(/[^0-9a-zA-Z_-]/g, "").slice(0, 64) || "order";
+  return "case-" + safe + ".json";
+}
 async function saveFiles(order) {
-  const all = await ask({title: "导出证据文件", lines: [["订单号", brief(order)]], yes: "保存文件", write: null, agree: "我知道收到文件的人能看到回答和我写的说明。", warn: "文件包含签名、回答原文和你登记过的说明，不含问题。只存到你的电脑，不会上传。"});
+  const all = await ask({title: "导出证据文件", lines: [["订单号", fullOrderNode(order)]], yes: "保存文件", write: null, agree: "我知道收到文件的人能看到回答和我写的说明。", warn: "文件包含签名、回答原文和你登记过的说明，不含问题。只存到你的电脑，不会上传。"});
   if (!all) return;
   const made = await caseApi.files(order, true), link = el("a");
   link.href = URL.createObjectURL(new Blob([JSON.stringify(made.files, null, 1)], {type: "application/json"}));
-  link.download = "case-" + order.slice(2, 10) + ".json";
+  link.download = evidenceFilename(order);
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   toast("已保存 " + made.files.length + " 份证据。");
@@ -156,7 +173,7 @@ async function enterCase(order, entry, holds) {
   try {
     const words = {...WORDS[entry]};
     if (!holds.answer) delete words.extra;
-    const said = await ask({...words, lines: [["订单号", brief(order)], ["款项", "不变"]]});
+    const said = await ask({...words, lines: [["订单号", fullOrderNode(order)], ["款项", "不变"]]});
     if (!said) return false;
     // Sent again with the same words it is found, and not entered twice.
     const done = await change(caseApi.path(order), caseApi.wrap(order, {entry, text: said.text, with_answer: said.extra, agreed: true}), {
@@ -193,42 +210,63 @@ async function showCase(o, root) {
     throw error;
   }
   if (!isCurrent()) return;
-  root.className = "case stack";
-  root.dataset.order = o.order;
-  root.replaceChildren();
-  const top = el("div", "row spread", null, root), marks = el("span", "row");
-  el("h3", "", "争议中心（本机模拟）", top);
-  top.append(marks);
-  marks.append(pill(...ABOUT[c.question]), ...(c.status ? [pill(...STATUS[c.status])] : []));
-  for (const clock of c.clocks) {
-    const box = el("div", "", null, root), [running, over, then] = CLOCK[clock.step];
-    box.dataset.clock = clock.step;
-    el("small", "dim", clock.over ? over : running, box);
-    if (!clock.over) box.append(countdown(clock));
-    el("p", "small dim", then + (clock.over ? "" : "截止 " + moment(clock.until) + "，以链上区块时间为准。"), box);
+  const active = typeof document !== "undefined" ? document.activeElement : null;
+  const wasPressedInside = typeof pressed !== "undefined" && pressed
+    && typeof root.contains === "function" && root.contains(pressed)
+    && (!active || active === document.body);
+  const hadFocus = Boolean(
+    (active && active !== root && typeof root.contains === "function" && root.contains(active))
+    || wasPressedInside
+  );
+  let heading = null;
+  const draw = () => {
+    root.className = "case stack";
+    root.dataset.order = o.order;
+    root.replaceChildren();
+    const top = el("div", "row spread", null, root), marks = el("span", "row");
+    heading = el("h3", "", "争议中心（本机模拟）", top);
+    top.append(marks);
+    marks.append(pill(...ABOUT[c.question]), ...(c.status ? [pill(...STATUS[c.status])] : []));
+    pairs(root, [["订单号", fullOrderNode(o.order)]]);
+    for (const clock of c.clocks) {
+      const box = el("div", "", null, root), [running, over, then] = CLOCK[clock.step];
+      box.dataset.clock = clock.step;
+      el("small", "dim", clock.over ? over : running, box);
+      if (!clock.over) box.append(countdown(clock));
+      el("p", "small dim", then + (clock.over ? "" : "截止 " + moment(clock.until) + "，以链上区块时间为准。"), box);
+    }
+    worstFor(root, c);
+    const known = el("div", "", null, root);
+    el("h4", "", "哪些能核实", known);
+    listed(known, c.findings);
+    if (c.question === "quality") note(root, "没有发现可核实的违约，剩下的是对质量的看法。程序无法判断回答好不好，也不能证明卖家运行了哪个模型。款项已按合约分配，不会因为谁的说法而改变。", "amber");
+    if (c.status && c.kind === "staged") el("p", "small dim", "按量订单的拒收一旦更正，就不再影响卖家评分。历史记录仍保留。", root);
+    const line = el("div", "", null, root);
+    el("h4", "", "证据时间线", line);
+    events(line, c);
+    const ways = el("div", "", null, root), row = el("div", "row", null, root), mine = c.side;
+    el("h4", "", "可以怎么做", ways);
+    const list = el("ul", "", null, ways);
+    for (const w of c.ways) {
+      const item = el("li", w.open ? "" : "dim", null, list);
+      item.append(pill(w.open ? "现在可以" : "现在不行", w.open ? "green" : ""), (WHO[w.who] || w.who) + "：" + NEXT_STEP[w.do] + (!w.open && w.from ? "，" + moment(w.from) + " 起" : w.until ? "，截止 " + moment(w.until) : ""));
+      if (w.open && w.who === mine && PRESS[w.do]) caseButton(row, o.order, w.do, ...PRESS[w.do], async () => { if (await enterCase(o.order, w.do, c.holds)) await (SELLER_SIDE ? loadCases() : showCase(o, root)); });  // drawn once: twice would shut what one opens in between
+    }
+    if (!c.ways.length) el("li", "dim", "没有需要处理的操作。", list);
+    if (c.register === false) note(root, "这一单按旧规则或旧测试链成交，不能登记申诉和说明。款项不受影响。");
+    if (c.holds.files) button(row, "导出证据文件", "plain", () => saveFiles(o.order));
+    if (c.state !== "missing") checker(el("div", "stack", null, root), o.order);
+    note(root, "平台、维护费地址和复核方都没有动用款项的权力，只有合约按上面的规则分配。提示词、回答和说明正文不上链，链上只有订单号、金额、字数、时间和摘要。");
+  };
+  if (typeof redraw === "function") redraw(root, draw);
+  else draw();
+  if (hadFocus && typeof document !== "undefined") {
+    const now = document.activeElement;
+    if ((!now || now === document.body) && heading && typeof heading.focus === "function") {
+      heading.tabIndex = -1;
+      heading.focus();
+    }
   }
-  worstFor(root, c);
-  const known = el("div", "", null, root);
-  el("h4", "", "哪些能核实", known);
-  listed(known, c.findings);
-  if (c.question === "quality") note(root, "没有发现可核实的违约，剩下的是对质量的看法。程序无法判断回答好不好，也不能证明卖家运行了哪个模型。款项已按合约分配，不会因为谁的说法而改变。", "amber");
-  if (c.status && c.kind === "staged") el("p", "small dim", "按量订单的拒收一旦更正，就不再影响卖家评分。历史记录仍保留。", root);
-  const line = el("div", "", null, root);
-  el("h4", "", "证据时间线", line);
-  events(line, c);
-  const ways = el("div", "", null, root), row = el("div", "row", null, root), mine = c.side;
-  el("h4", "", "可以怎么做", ways);
-  const list = el("ul", "", null, ways);
-  for (const w of c.ways) {
-    const item = el("li", w.open ? "" : "dim", null, list);
-    item.append(pill(w.open ? "现在可以" : "现在不行", w.open ? "green" : ""), (WHO[w.who] || w.who) + "：" + NEXT_STEP[w.do] + (!w.open && w.from ? "，" + moment(w.from) + " 起" : w.until ? "，截止 " + moment(w.until) : ""));
-    if (w.open && w.who === mine && PRESS[w.do]) caseButton(row, o.order, w.do, ...PRESS[w.do], async () => { if (await enterCase(o.order, w.do, c.holds)) await (SELLER_SIDE ? loadCases() : showCase(o, root)); });  // drawn once: twice would shut what one opens in between
-  }
-  if (!c.ways.length) el("li", "dim", "没有需要处理的操作。", list);
-  if (c.register === false) note(root, "这一单按旧规则或旧测试链成交，不能登记申诉和说明。款项不受影响。");
-  if (c.holds.files) button(row, "导出证据文件", "plain", () => saveFiles(o.order));
-  if (c.state !== "missing") checker(el("div", "stack", null, root), o.order);
-  note(root, "平台、维护费地址和复核方都没有动用款项的权力，只有合约按上面的规则分配。提示词、回答和说明正文不上链，链上只有订单号、金额、字数、时间和摘要。");
 }
 
 // -- the seller's list -----------------------------------------------------------------------------------
