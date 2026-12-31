@@ -789,7 +789,7 @@ class Hall:
         """Where the money of one order is, checked against the chain. Only reads, see statement.py."""
         def about() -> tuple[str, dict] | None:
             job = self.jobs.get(order_id)
-            return (job.phase, job.about) if job and job.about else None
+            return (job.phase, job.about | ({"contract": job.offer[0].deployment.escrow} if job.offer else {})) if job and job.about else None
 
         if (said := self.statements.of(order_id, about)) is None:
             raise Problem("no_record", "本机和测试链上都没有这个钱包的这一单。", 404)

@@ -274,7 +274,8 @@ class Statements:
             return blank(order_id, "unknown" if phase == "paying" else "unpaid", "under_way" if phase == "paying" else None, **when,
                          state="unknown" if phase == "paying" else "unpaid", at_most=str(what["amount"]) if phase == "paying" else None,
                          model=what.get("model"), seller=what.get("seller"),
-                         amounts=dict.fromkeys(AMOUNTS) | ({} if phase == "paying" else dict.fromkeys(AMOUNTS[2:], "0")))
+                         amounts=dict.fromkeys(AMOUNTS) | ({} if phase == "paying" else dict.fromkeys(AMOUNTS[2:], "0") | self._allowed(
+                             order_id, next((c for _, c in self.history._found if c.deployment.escrow == what.get("contract")), None))))
         contract = next((c for _, c in self.history._found if c.deployment.escrow == row["contract"]), None)
         if row["at_is"] != "paid":
             return self._not_paid(row, contract, when)
@@ -298,14 +299,15 @@ class Statements:
 
     def _not_paid(self, row: dict, contract: Chain | None, when: dict) -> dict:
         """The bill knows whether that is certain. An allowance is no payment, but it is still there."""
-        amounts = dict.fromkeys(AMOUNTS) | (dict.fromkeys(AMOUNTS[2:], "0") if row["state"] == "unpaid" else {})
-        if contract is not None:
-            look = payment.Look(self.home)
-            amounts["allowance_left"] = _text(look.allowance(contract))
-            made = look.maker(contract)
-            if made and made["order"] == row["order"]:
-                amounts["authorised"] = made["amount"]
+        amounts = dict.fromkeys(AMOUNTS) | (dict.fromkeys(AMOUNTS[2:], "0") if row["state"] == "unpaid" else {}) | self._allowed(row["order"], contract)
         return blank(row["order"], row["state"], row["why"], **when, **_of_row(row), fee_bps=contract and contract.fee_bps, amounts=amounts)
+
+    def _allowed(self, order_id: str, contract: Chain | None) -> dict:
+        if contract is None:
+            return {}
+        look = payment.Look(self.home)
+        made = look.maker(contract)
+        return {"allowance_left": _text(look.allowance(contract))} | ({"authorised": made["amount"]} if made and made["order"] == order_id else {})
 
     def _hash(self, number: int) -> bytes:
         return bytes(self.chain.w3.eth.get_block(number)["hash"])
