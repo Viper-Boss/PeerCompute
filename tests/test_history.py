@@ -288,6 +288,7 @@ def test_unpaid_is_only_what_is_certain(past, monkeypatch):
 
 def test_lost_damaged_older_and_doubled_records(past):
     lost, broken = past.order(record=False, amount=1000), past.order(amount=2000)
+    whole = (past.home / "orders" / f"{broken}.json").read_text("utf-8")
     write_private(past.home / "orders" / f"{broken}.json", "{")
     past.write("escrow", earlier := past.offered("escrow", amount=3000), change=lambda f: {k: v for k, v in f.items() if k != "payment_sent"})
     past.write("escrow", behind := past.offered("escrow", amount=4000), sent=False)
@@ -308,6 +309,8 @@ def test_lost_damaged_older_and_doubled_records(past):
     assert set(ids([gaps])) == {lost, broken, twice.id, altered.id} and gaps["sums"]["filter"]["gaps"] == gaps["sums"]["all"]["gaps"] == 4
     assert gaps["sums"]["all"]["settled"]["cost"] == "15000", "what the contract says is certain, whatever became of the record"
     path.unlink()
+    write_private(past.home / "orders" / f"{broken}.json", whole)
+    assert past.row(broken)["record"] == "kept", "a file that has changed is read again"
     past.write("market", past.offered(), folder="staged").unlink()  # comes and goes
     assert past.row(twice.id)["record"] == "kept"
 
@@ -336,15 +339,18 @@ def test_records_that_no_contract_knows(past):
     (past.home / "orders" / ("0x" + "ef" * 32 + ".json")).mkdir()  # no file at all
     foreign = Offered(contract_of(past.chain, "market"), "market", past.address, past.seller, amount=9)
     past.write("escrow", foreign)  # signed for another contract than its record says
+    cheaper = past.offered("metered")  # the name fits the question, but not the quote
+    past.write("metered", cheaper, change=lambda f: f | {"offer": f["offer"] | {"quote": f["offer"]["quote"] | {"outputPrice": 1}}})
     past.later(4000)
     rows = {r["order"]: r for r in past.rows()}
     assert {i: (r["state"], r["why"], r["record"], r["at_most"]) for i, r in rows.items()} == {
         broken: ("unknown", "unreadable", "unreadable", None), copied: ("unknown", "unreadable", "unreadable", None),
         "0x" + "ef" * 32: ("unknown", "unreadable", "unreadable", None), foreign.id: ("unknown", "unreadable", "unreadable", None),
+        cheaper.id: ("unknown", "unreadable", "unreadable", None),
         twice.id: ("unknown", "listed_twice", "differs", "7")}
     assert past.rows()[0]["order"] == twice.id and past.rows()[-1]["at"] is None, "what has no time comes last"
     all_ = past.history.open()["sums"]["all"]
-    assert all_["unknown"] == {"orders": 5, "at_most": "7", "without_amount": 4} and all_["unpaid"]["orders"] == 0
+    assert all_["unknown"] == {"orders": 6, "at_most": "7", "without_amount": 5} and all_["unpaid"]["orders"] == 0
 
 
 def test_a_contract_that_the_deployment_does_not_name(rpc, tmp_path):
