@@ -50,7 +50,7 @@ WRONG = {
         "payments", OPENS, OPENS + '            if now.all["open"]["orders"]:\n                BEGUN.set(self._opening)\n                hall.chain.approve(int(now.all["open"]["locked"]))\n',
         "started without the chain, and checked: no record changed, nothing came to the chain"),
     "what was begun before the break goes on after the check": (
-        "payments", "if BEGUN.get() is not self._opening:", "if False:", "checked meanwhile: it is over, and says why"),
+        "payments", 'if self.state != "online" or begun is not self._opening:', 'if self.state != "online":', "checked meanwhile: it is over, and says why"),
     "a door that was closed while running lets things through": (
         "strangers", "if not looking and not await run_in_threadpool(self.look):", "if not looking and self.hall is None:", "lost: whatever has an effect is refused")}
 

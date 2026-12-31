@@ -690,13 +690,13 @@ class Payments(MarketFixed, Looks):
         self.configure("sue")
         self.restart_seller("sue")
 
-    def begun_before(self, check, what: str, begin, look, code: str = "interrupted") -> None:
+    def begun_before(self, check, what: str, begin, look) -> None:
         """An order that was begun before the break is over after it, for good. begin: up to that. look: what is said of it."""
         before, records, sent = self.seen(), files_of(self.home), self.line.sent
         begin()
         said = self.until(lambda: (now := look())[0] and now, "end of an order that was begun before the break")
         time.sleep(QUIET)
-        check(f"{what}: it is over, and says why", said == look() and said[1:] == (code, "0"))
+        check(f"{what}: it is over, and says why", said == look() and said[1:] == ("interrupted", "0"))
         now = self.seen()
         check(f"{what}: nothing signed, sent, paid, allowed or run", {**now, "places": 0} == {**before, "places": 0} and self.sent() == before["transactions"])
         check(f"{what}: nothing came to the chain, no record of a payment", self.line.sent == sent and files_of(self.home) == records)
@@ -740,8 +740,8 @@ class Payments(MarketFixed, Looks):
             self.lines["sue"].at("/v0/staged/quotes", act=broken)
             self.press(key)
 
-        self.begun_before(check, "not checked", begin, lambda: self.stands(key), "read_only")
-        self.begun_before(check, "and checked then", lambda: self.pressed(check, self.hall, None), lambda: self.stands(key), "read_only")
+        self.begun_before(check, "not checked", begin, lambda: self.stands(key))
+        self.begun_before(check, "and checked then", lambda: self.pressed(check, self.hall, None), lambda: self.stands(key))
 
     # -- the money ------------------------------------------------------------------------------------------------------------
     def at_the_end(self, check, result):
@@ -817,7 +817,7 @@ class Wallet(Payments):
             self.settle(order)
 
     def asked(self, check, result):
-        """Somebody agrees in the wallet only after the check. That is no new order."""
+        """The wallet asks when the line breaks. After the check it asks no more, and what it asked cannot be agreed to."""
         self.short_places()
         begun = {}
 
@@ -825,18 +825,19 @@ class Wallet(Payments):
             draft = begun["draft"] = self.hall_quote("sue")
             self.hall(f"quotes/{draft['id']}/reserve", {})
             self.hall(f"quotes/{draft['id']}/pay", {"amount": draft["price"], "prompt": QUESTION, "max_tokens": 32, "agreed": True})
-            self.until(lambda: self.hall("wallet")["wallet"]["pending"], "question of the wallet")
+            old = self.until(lambda: self.hall("wallet")["wallet"]["pending"], "question of the wallet")
             self.line.cut()
             self.closed(check, "lost", "unreachable", self.hall)
             self.line.mend()
             self.pressed(check, self.hall, None)
-            check("the wallet still asks for this order", self.agree()["order"] == draft["order"])
+            check("the wallet asked for this order, and asks no more", old["order"] == draft["order"] and self.hall("wallet")["wallet"]["pending"] is None)
+            check("the old question cannot be agreed to", "error" in self.hall("wallet/decide", {"id": old["id"], "mark": old["mark"], "agreed": True}, None))
 
         def look() -> tuple:
             now, said = self.hall(f"quotes/{begun['draft']['id']}"), self.hall(f"orders/{begun['draft']['order']}", None, None)
             return now["state"] == "failed", (now["trouble"] or {}).get("error"), said["payment"]["charged"]
 
-        self.begun_before(check, "agreed after the check", begin, look)
+        self.begun_before(check, "asked before the break", begin, look)
         self.until(lambda: not self.places("sue"), "end of the place")
         check("nothing waits in the wallet", self.hall("wallet")["wallet"]["pending"] is None)
         with self.one_order(check, result, "ordered again after the check", PRICE) as told:

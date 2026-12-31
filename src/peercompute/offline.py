@@ -267,9 +267,10 @@ class Door:
 
     def allowed(self) -> None:
         """For whoever signs. What was begun before the door closed is over, also after it was opened again: nobody pressed anything since."""
-        if self.state != "online":
+        begun = BEGUN.get()
+        if self.state != "online" and begun is None:
             raise NotSigned(CLOSED + "; nothing was signed")
-        if BEGUN.get() is not self._opening:
+        if self.state != "online" or begun is not self._opening:
             raise NotSigned("begun before the connection was checked; nothing was signed")
 
     def start(self) -> None:
@@ -361,6 +362,7 @@ class Door:
                 held = hall.wallet.view()
                 if held["chain_id"] != CHAIN_ID or held["accounts"][held["account"]] != self.address:
                     raise _Not("wallet_moved")
+                hall.wallet.forget()
             done.append("wallet")
             before = self._seen.rows if self._seen else self.last.said["rows"] if self.last and self.last.said else None
             try:

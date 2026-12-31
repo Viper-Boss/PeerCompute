@@ -204,8 +204,9 @@ def test_whatever_has_an_effect_is_refused(house, running, monkeypatch):
     assert house.check()["state"] == "online"
     with pytest.raises(NotSigned, match="begun before"):
         house.door.hall.chain.approve(1)
-    offline.BEGUN.set(house.door._opening)
+    begun = offline.BEGUN.set(house.door._opening)
     house.door.hall.chain.approve(1)
+    offline.BEGUN.reset(begun)
     assert house.sent() == before + 1
 
 

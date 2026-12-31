@@ -227,7 +227,9 @@ class WalletAccount:
     def _decision(self, plan: str) -> None:
         """Waits for the person in front of the wallet. No answer is a no: the wallet forgets the question after a while."""
         while (state := self._ask("status", id=plan)["state"]) in ("waiting", "changed"):
+            self.allowed()  # nobody has to answer what is over
             time.sleep(0.15)
+        self.allowed()
         if state != "agreed":
             raise WalletError("refused in the wallet" if state == "refused" else "nobody answered in the wallet in time")
 
@@ -264,6 +266,12 @@ class WalletAccount:
 
     def again(self, id: str) -> None:
         self._ask("again", id=id)
+
+    def forget(self) -> None:
+        """Whatever was asked before, or agreed to and not used, counts no more and is not shown again."""
+        self._ask("switch")  # to where it is, which ends every agreement
+        while asked := self._ask("view")["pending"]:
+            self._ask("decide", id=asked["id"], mark=asked["mark"], agreed=False)
 
 
 def agree(chain: Chain, offer, lock: Path, patience: float | None = None) -> None:
