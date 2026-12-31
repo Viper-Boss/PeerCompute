@@ -3,6 +3,7 @@
 import sqlite3
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 from conftest import START
@@ -59,6 +60,25 @@ def reading(buyer, stream):
     thread = threading.Thread(target=read, daemon=True)
     thread.start()
     return thread
+
+
+class Clock:
+    """The time that the model and the buyer take, for the seller and for the chain. What this computer needs besides does not count, or
+    a slow one would look like a slow model or a late buyer."""
+
+    def __init__(self, w, monkeypatch):
+        self.chain, self.now, self._moving = w.streams.chain, 0.0, threading.Lock()
+        only_wanted_blocks(self.chain)
+        ask(self.chain, "anvil_setBlockTimestampInterval", 0)  # every later block has the same time, until `spend` changes it
+        self.began = self.chain.block_time()
+        monkeypatch.setattr(self.chain, "now", self.chain.block_time)
+        monkeypatch.setattr(streaming, "time", SimpleNamespace(monotonic=lambda: self.now, time=time.time))
+
+    def spend(self, seconds):
+        with self._moving:
+            self.now += seconds
+            ask(self.chain, "evm_setNextBlockTimestamp", self.began + int(self.now + 1e-6))
+            ask(self.chain, "evm_mine")
 
 
 def deliveries(w):
@@ -219,28 +239,38 @@ class Uneven(Writer):
     def stream(self, *args):
         for number, piece in enumerate(super().stream(*args)):
             if number // SIZE == self.slow:
-                time.sleep(self.seconds / SIZE)
+                self.clock.spend(self.seconds / SIZE)
             yield piece
 
 
-@pytest.mark.parametrize("slow, ends", [(1, "gone"), (2, "reject"), (13, "gone"), (13, "reject")])
-def test_buyer_who_is_as_slow_as_it_may_be(staged, monkeypatch, slow, ends):
-    """It confirms each step at the last moment, so that the time for the delivery might run out. It does not."""
+def slow_on_both_sides(staged, monkeypatch, slow, seconds, before):
+    """An order that is paid, and started only so many seconds later."""
     monkeypatch.setattr(streaming, "MARGIN", 2)
     # 20 s: 9 for the model, 2 for the delivery, 2 x 3 for the buyer, 3 left over. A seller that does not keep the time of
-    # the model free gets to the slow step number 13 after twelve seconds, and is then too late with everything. The buyer takes
-    # one of its three seconds on purpose: with less than two to spare, a slow machine looks like a buyer who is gone.
-    w = staged(backend=Uneven(slow, 8.4), inference_timeout=9, delivery_window=30, metered={**STEP, "confirm_wait": 3})
+    # the model free waits for the buyer at every step up to the slow one.
+    w = staged(backend=Uneven(slow, seconds), inference_timeout=9, delivery_window=30, metered={**STEP, "confirm_wait": 3})
     w.service.config.offer.delivery_window = 20
+    w.backend.clock = clock = Clock(w, monkeypatch)
     buyer = w.buyer()
     said = buyer._received
 
     def late(stream, asked=False):
         if asked:
-            time.sleep(0.9)  # less than a second, after which it would be asked once more
+            clock.spend(0.9)  # less than a second, after which it would be asked once more
             said(stream, True)
     buyer._received = late
     stream = w.buy(buyer)
+    clock.spend(before)
+    return w, buyer, stream, clock
+
+
+@pytest.mark.parametrize("slow, ends, seconds, before", [
+    (1, "gone", 8.4, 0), (2, "reject", 8.4, 0), (13, "gone", 8.4, 0), (13, "reject", 8.4, 0),
+    # nothing left over: started at the last moment, by a model that takes nearly all its time
+    (1, "gone", 8.9, 3), (2, "reject", 8.9, 3), (13, "gone", 8.9, 3), (13, "reject", 8.9, 3)])
+def test_buyer_who_is_as_slow_as_it_may_be(staged, monkeypatch, slow, ends, seconds, before):
+    """It confirms each step at the last moment, so that the time for the delivery might run out. It does not."""
+    w, buyer, stream, clock = slow_on_both_sides(staged, monkeypatch, slow, seconds, before)
     own = buyer.chain.w3.eth.get_transaction_count(buyer.address)
     reader = reading(buyer, stream)
     until(lambda: buyer.chain.order(stream.order_id).state != "Funded", 30)
@@ -254,13 +284,25 @@ def test_buyer_who_is_as_slow_as_it_may_be(staged, monkeypatch, slow, ends):
     if ends == "reject":
         buyer.reject(stream)
     else:  # nothing is heard of it any more: the seller collects alone
-        w.advance(65)
+        clock.spend(65)
         w.streams.sweep(buyer.chain.block_time())
         assert buyer.chain.w3.eth.get_transaction_count(buyer.address) == own
     due, whole = price(stream, kept), price(stream, made)
     paid = START - books(w, buyer)[0]
     assert paid == (due + (whole - due) // 2 if ends == "reject" else whole)
     assert paid >= due and whole - paid <= exposure(stream.offer.quote)["after_a_confirmation"]["seller"]
+
+
+@pytest.mark.parametrize("seconds, before, code, calls", [(8.4, 4, "too_late", 0), (9.1, 0, "inference_failed", 1)],
+                         ids=["started a second too late", "a model that is too slow"])
+def test_beyond_what_was_planned_everything_goes_back(staged, monkeypatch, seconds, before, code, calls):
+    """The same order, just beyond one limit or the other: no answer is sold, and the buyer has all its money at once."""
+    w, buyer, stream, _ = slow_on_both_sides(staged, monkeypatch, 1, seconds, before)
+    with pytest.raises(ProviderRefused) as refused:
+        buyer.run(stream, wait=40)
+    assert (refused.value.code, w.backend.calls, stream.end) == (code, calls, None)
+    until(lambda: buyer.chain.order(stream.order_id).state == "Refunded")
+    assert books(w, buyer) == [START, 0, 0, 0] and deliveries(w) == 0
 
 
 @pytest.mark.parametrize("after", [0, 2])
