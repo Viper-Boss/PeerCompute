@@ -1,5 +1,6 @@
 """Idle handoff and shared-pool reservation release: barriers, write failures, and targeted cancellation."""
 
+import sqlite3
 import threading
 import time
 
@@ -19,7 +20,7 @@ from peercompute.load_report import LoadReport
 from peercompute.local import load_or_create_key
 from peercompute.nodes import Pool
 from peercompute.protocol import fee_on
-from peercompute.provider import ProviderService, public_app
+from peercompute.provider import ProviderService, Refused, public_app
 from peercompute.store import Store
 
 
@@ -342,3 +343,154 @@ def test_pool_cancel_never_releases_other_order_reused_reservation_or_running_ta
     assert b.used == 1 and pool_a.state()[:2] == (1, 0)
     assert b.release(ticket) is True
     assert pool_a.state()[:2] == (0, 0)
+
+
+@pytest.mark.parametrize("fail_key", ["paused_by_guard", "paused"])
+def test_close_for_owner_store_write_failure_does_not_leak_releasing_counter(shared_idle, monkeypatch, fail_key):
+    env = shared_idle
+    alice, guard, buyer = env["alice_svc"], env["alice_guard"], env["buyer"]
+    env["rival"].reserve(env["alice_url"], env["rival"].request_offer(env["alice_url"], PRICE))
+    assert env["pool"].state()[:2] == (0, 1)
+
+    real_put = env["alice_store"].put
+    failed = []
+
+    def fail_once(key, value):
+        if key == fail_key and not failed:
+            failed.append(key)
+            raise sqlite3.OperationalError(f"simulated db failure on {fail_key}")
+        return real_put(key, value)
+
+    monkeypatch.setattr(env["alice_store"], "put", fail_once)
+    with pytest.raises(sqlite3.OperationalError):
+        alice.close_for_owner()
+    assert failed == [fail_key]
+    assert alice._releasing == 0
+    assert alice.releasing_reservations is False
+    assert alice.paused is False
+    assert alice.handoff_complete is False
+    assert env["pool"].state()[:2] == (0, 1)
+
+    # Next owner-return close succeeds cleanly and hands the shared card to Bob.
+    env["clock"][0] += 1
+    env["signal"](owner_active=True)
+    guard.tick()
+    _refused(lambda: buyer.request_offer(env["alice_url"], PRICE), "paused")
+    assert alice._releasing == 0
+    st = alice.status()
+    assert st["idle"]["releasing"] is False
+    assert st["idle"]["handoff_complete"] is True
+    assert st["capacity"]["inference"]["reserved"] == 0
+    assert env["pool"].state()[:2] == (0, 0)
+    _buy_and_settle_on_bob(env)
+
+    # Alice can reopen normally once the owner leaves (never stuck in still_paused).
+    env["clock"][0] += 1
+    env["signal"](owner_active=False)
+    guard.tick()
+    env["clock"][0] += 2
+    env["signal"](owner_active=False)
+    guard.tick()
+    assert alice.open_by_guard is True
+    assert alice.paused is False
+    assert alice._releasing == 0
+    assert buyer.request_offer(env["alice_url"], PRICE)
+
+
+def test_resume_while_release_incomplete_never_claims_handoff_or_oversells(shared_idle, monkeypatch):
+    env = shared_idle
+    alice, guard, chain, buyer = env["alice_svc"], env["alice_guard"], env["buyer_chain"], env["buyer"]
+
+    # Part A: in-flight release barrier (_releasing == 1) blocks resume with still_paused.
+    env["rival"].reserve(env["alice_url"], env["rival"].request_offer(env["alice_url"], PRICE))
+    assert env["pool"].state()[:2] == (0, 1)
+    entered_end, release_end = threading.Event(), threading.Event()
+    real_end = env["alice_store"].end_all_reservations
+
+    def paused_end(now):
+        entered_end.set()
+        release_end.wait(5)
+        return real_end(now)
+
+    env["alice_store"].end_all_reservations = paused_end
+    buyer_tx_before = chain.w3.eth.get_transaction_count(env["buyer_key"].address)
+    buyer_bal_before = chain.balance(env["buyer_key"].address)
+    env["clock"][0] += 1
+    env["signal"](owner_active=True)
+    worker = threading.Thread(target=guard.tick, daemon=True)
+    worker.start()
+    try:
+        assert entered_end.wait(5)
+        with pytest.raises(Refused) as err:
+            alice.resume(guard=True)
+        assert err.value.code == "still_paused"
+        assert alice.paused is True
+        assert alice.open_by_guard is False
+        assert alice.releasing_reservations is True
+        assert alice.handoff_complete is False
+        _refused(lambda: buyer.fund(
+            env["bob_url"], buyer.request_offer(env["bob_url"], PRICE), "hello", 16, reserve=True
+        ), "busy")
+        assert chain.w3.eth.get_transaction_count(env["buyer_key"].address) == buyer_tx_before
+        assert chain.balance(env["buyer_key"].address) == buyer_bal_before
+    finally:
+        release_end.set()
+        worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert alice.handoff_complete is True
+    assert alice._releasing == 0
+    env["alice_store"].end_all_reservations = real_end
+
+    # Part B: pending pool cancel (_releasing == 0, pending_cancels == 1) never claims handoff or oversells.
+    env["clock"][0] += 1
+    env["signal"](owner_active=False)
+    guard.tick()
+    env["clock"][0] += 2
+    env["signal"](owner_active=False)
+    guard.tick()
+    assert alice.open_by_guard is True
+
+    env["rival"].reserve(env["alice_url"], env["rival"].request_offer(env["alice_url"], PRICE))
+    assert env["pool"].state()[:2] == (0, 1)
+    alice_pool = alice._slots.pool
+    real_write = alice_pool._write
+    monkeypatch.setattr(alice_pool, "_write", lambda holds, runs: (_ for _ in ()).throw(
+        PermissionError("simulated persistent write failure")
+    ))
+    env["clock"][0] += 1
+    env["signal"](owner_active=True)
+    guard.tick()
+    assert alice.paused is True
+    assert alice.releasing_reservations is True
+    assert alice.handoff_complete is False
+    assert alice._slots.pending_cancels == 1
+
+    env["clock"][0] += 1
+    env["signal"](owner_active=False)
+    guard.tick()
+    env["clock"][0] += 2
+    env["signal"](owner_active=False)
+    guard.tick()
+    assert alice.open_by_guard is False
+    assert guard.reasons == ["the shared hardware is in use"]
+    assert alice.handoff_complete is False
+
+    buyer_tx_before = chain.w3.eth.get_transaction_count(env["buyer_key"].address)
+    buyer_bal_before = chain.balance(env["buyer_key"].address)
+    alice.resume(guard=True)
+    assert alice.handoff_complete is False
+    assert alice.releasing_reservations is True
+    st = alice.status()
+    assert st["capacity"]["inference"]["reserved"] == 1
+    assert st["capacity"]["inference"]["pending_releases"] == 1
+    _refused(lambda: buyer.reserve(env["alice_url"], buyer.request_offer(env["alice_url"], PRICE)), "busy")
+    _refused(lambda: buyer.fund(
+        env["bob_url"], buyer.request_offer(env["bob_url"], PRICE), "hello", 16, reserve=True
+    ), "busy")
+    assert chain.w3.eth.get_transaction_count(env["buyer_key"].address) == buyer_tx_before
+    assert chain.balance(env["buyer_key"].address) == buyer_bal_before
+
+    monkeypatch.setattr(alice_pool, "_write", real_write)
+    assert alice._slots.flush_cancels() is True
+    assert env["pool"].state()[:2] == (0, 0)
+    _buy_and_settle_on_bob(env)

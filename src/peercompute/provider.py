@@ -225,21 +225,25 @@ class ProviderService:
     def close_for_owner(self, *, retry: bool = True) -> None:
         """Stop at once, without the chain. Unpaid reservations end; `sweep` refunds what was paid and not started;
         a running answer is finished and delivered."""
-        with self._pausing:
-            if not self.paused:
-                self._releasing += 1
-                self.store.put("paused_by_guard", 1)
-                self.paused = True
-            elif retry and self._releasing == 0 and self._needs_handoff_release():
-                self._releasing += 1
-            else:
-                return
+        releasing = False
         try:
+            with self._pausing:
+                if not self.paused:
+                    self._releasing += 1
+                    releasing = True
+                    self.store.put("paused_by_guard", 1)
+                    self.paused = True
+                elif retry and self._releasing == 0 and self._needs_handoff_release():
+                    self._releasing += 1
+                    releasing = True
+                else:
+                    return
             self._release_unpaid_reservations()
             self._slots.leave()
         finally:
-            with self._pausing:
-                self._releasing -= 1
+            if releasing:
+                with self._pausing:
+                    self._releasing -= 1
 
     def open_for_guard(self) -> bool:
         """False if the owner has paused it, or if the end of the pause cannot be settled with the chain."""
