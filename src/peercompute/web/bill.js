@@ -61,12 +61,12 @@ function billSums(root, columns) {
       both(name, l.name, "name");
       if (l.says) both(name, l.says, "says");
       for (const c of columns) {
-        const td = el("td", "r num", null, tr), n = l.orders ? l.orders(c.sums) : null, units = l.units ? l.units(c.sums) : null;
+        const td = el("td", "r num", null, tr), n = l.orders ? l.orders(c.sums) : c.sums.settled.orders ? null : 0, units = l.units ? l.units(c.sums) : null;
         td.dataset.of = c.id;
-        if (l.warn && (n || !l.orders && BigInt(units))) td.classList.add("warn");
+        if (l.warn && (n || n == null && BigInt(units))) td.classList.add("warn");
         const count = n == null ? null : el("span", "count", billOrders(n));
         if (count && l.warn) td.append(count);  // that there are such orders comes first, and then how much it is about
-        if (l.units && !(l.warn && n === 0)) {
+        if (l.units && n !== 0) {  // no order at all is said in words: a 0 next to unknown orders would look as if they had cost nothing
           if (l.most) el("small", "", units == null ? "上限也不知道 no upper bound" : "最多 at most", td);
           if (units != null) td.append(amount(units));
           if (l.most && units != null && c.sums.unknown.without_amount) el("small", "", "另 " + c.sums.unknown.without_amount + " 单连上限也不知道 more, no upper bound", td);
@@ -141,8 +141,8 @@ function billFrame(root) {
   $("b-title").tabIndex = -1;
   el("p", "dim small num", null, title).id = "b-as-of";
   button(head, BILL_AGAIN, "plain", () => loadBill({page: "1"}, true)).id = "b-again";
-  both(title, ["金额以" + COIN + " 计，来自本机测试链；小字是最小单位的整数，1 = 0.000001。本页只读，不会付款。",
-    "Amounts in the simulated coin, from the test chain. Small figures: whole numbers of the smallest unit, 1 = 0.000001. This page only reads and never pays."], "small");
+  both(title, ["金额以" + COIN + " 计，来自本机测试链；小字是最小单位的整数，1 = 0.000001。账单只读，不会付款。",
+    "Amounts in the simulated coin, from the test chain. Small figures: whole numbers of the smallest unit, 1 = 0.000001. The bill only reads and never pays."], "small");
   const others = el("div", "note amber", null, root);  // orders of another wallet in this folder
   others.id = "b-others"; others.hidden = true;
   const wish = el("div", "", null, root);
@@ -236,11 +236,12 @@ async function loadBill(change, fresh) {
     if (!over()) root.removeAttribute("aria-busy");
   }
 }
-/** Below a list that shows only the newest orders: that there are more, and the way to all of them. `total` may be missing. */
+/** Below a list that shows only the newest orders: that there are more, and the way to all of them. `total` counts the records of
+    this computer; the bill also has orders whose record is gone. An earlier program does not say it. */
 function moreInBill(parent, shown, total) {
   const box = el("div", "note row spread", null, parent);
   both(box, total == null ? ["只显示最近 " + shown + " 单。更早的在账单里。", "Only the newest " + shown + " orders are shown. Earlier ones are in the bill."]
-    : ["只显示最近 " + shown + " 单，共 " + total + " 单。其余在账单里。", "The newest " + shown + " of " + total + " orders are shown. The others are in the bill."]);
+    : ["只显示最近 " + shown + " 单，本机记录共 " + total + " 单。完整历史在账单里。", "The newest " + shown + " of " + total + " orders recorded here are shown. The whole history is in the bill."]);
   button(box, "看完整账单 See the whole bill", "plain", () => show("bill"));
   return box;
 }

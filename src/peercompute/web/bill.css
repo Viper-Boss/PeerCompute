@@ -2,7 +2,7 @@
 .sum,.sum>* {display:block} .sum small {font-size:12px; line-height:1.4} .sum.unsure>.two {color:var(--warn)} .sum.unsure small,.warn small {color:inherit}
 .warn {color:var(--warn)}
 #b-title:focus {outline:0} #b-title .two>* {display:inline} #b-title small {font-size:15px; font-weight:400; margin-left:8px}
-#b-head {margin-bottom:16px; align-items:flex-start} #b-head>div {flex:1 1 300px} #b-head .small {margin-top:4px}
+#b-head {margin-block:8px 16px; align-items:flex-start} #b-head>div {flex:1 1 300px} #b-head .small {margin-top:4px}
 
 #b-others {margin-bottom:16px}
 

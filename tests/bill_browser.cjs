@@ -20,7 +20,7 @@ let last;
 async function main() {
   const browser = await chromium.launch(), errors = [];
   for (const [look, width, height] of [["wide", 1280, 800], ["narrow", 390, 844]]) {
-    const context = await browser.newContext({viewport: {width, height}, deviceScaleFactor: look === "wide" ? 1.5 : 2, locale: "zh-CN", permissions: ["clipboard-read", "clipboard-write"]});
+    const context = await browser.newContext({viewport: {width, height}, deviceScaleFactor: 1.5, locale: "zh-CN", permissions: ["clipboard-read", "clipboard-write"]});
     const page = last = await context.newPage(), sent = [];
     page.on("pageerror", e => errors.push("error " + e.message));
     page.on("request", r => { if (!r.url().startsWith("http://127.0.0.1:")) errors.push("outside " + r.url()); if (r.method() === "POST" && !/\/pick$/.test(r.url())) sent.push(r.url()); });
@@ -54,8 +54,9 @@ async function main() {
       const figures = await page.locator(".sums tbody tr").evaluateAll(all => all.map(tr => [tr.children[0].textContent, Object.fromEntries([...tr.children].slice(1).map(c => [c.dataset.of, c.textContent]))]));
       const row = name => figures.find(([title]) => title.startsWith(name))[1];
       for (const [of, s] of Object.entries(b.sums)) {
-        for (const [name, units] of [["你付出", s.settled.cost], ["锁入", s.settled.locked], ["− 退回", s.settled.back], ["− 在合约", s.settled.kept], ["其中卖家", s.settled.seller_net], ["其中维护费", s.settled.fee], ["市场订单", s.market.cost], ["直连订单", s.direct.cost]])
-          assert.ok(row(name)[of].startsWith(coins(units) + BigInt(units)), of + " " + name + ": " + row(name)[of]);
+        for (const [name, units, n] of [["你付出", s.settled.cost], ["锁入", s.settled.locked], ["− 退回", s.settled.back], ["− 在合约", s.settled.kept], ["其中卖家", s.settled.seller_net], ["其中维护费", s.settled.fee], ["市场订单", s.market.cost, s.market.orders], ["直连订单", s.direct.cost, s.direct.orders]].map(([name, units, n = s.settled.orders]) => [name, units, n]))
+          if (!n) assert.deepEqual([row(name)[of], units], ["没有 none", "0"]);
+          else assert.ok(row(name)[of].startsWith(coins(units) + BigInt(units)), of + " " + name + ": " + row(name)[of]);
         assert.equal(BigInt(s.settled.locked), ["back", "kept", "seller_net", "fee"].reduce((n, k) => n + BigInt(s.settled[k]), 0n));
         assert.ok(row("未结")[of].includes(s.open.orders ? s.open.orders + " 单" : "没有") && (!s.open.orders || row("未结")[of].endsWith(coins(s.open.locked) + s.open.locked)), of + " open");
         assert.ok(row("未知")[of].startsWith(s.unknown.orders ? s.unknown.orders + " 单" : "没有") && (s.unknown.at_most == null || row("未知")[of].includes("最多 at most" + coins(s.unknown.at_most) + s.unknown.at_most)), of + " unknown: " + row("未知")[of]);
@@ -65,12 +66,14 @@ async function main() {
     };
 
     // -- from the shortened lists to the bill
+    const records = await page.evaluate(async () => ({orders: (await api("orders")).total, streams: (await api("streams")).total}));
+    assert.ok(records.orders > 100 && records.streams > 50);
     await page.getByRole("tab", {name: "我的订单"}).click();
-    const short = page.locator("#orders .note", {hasText: "只显示最近 100 单，共 " + urls.history.fixed + " 单"});
+    const short = page.locator("#orders .note", {hasText: "只显示最近 100 单，本机记录共 " + records.orders + " 单"});
     await short.waitFor({timeout: 30000});
     assert.match(await page.locator("#o-figures").innerText(), /固定价只计最近 100 单/);
     await page.getByRole("tab", {name: "流式按量"}).click();
-    const uses = page.locator("#s-list .note", {hasText: "只显示最近 50 单，共 " + urls.history.by_use + " 单"});
+    const uses = page.locator("#s-list .note", {hasText: "只显示最近 50 单，本机记录共 " + records.streams + " 单"});
     await uses.waitFor({timeout: 30000});
     await uses.getByRole("button", {name: "看完整账单 See the whole bill"}).click();
 
@@ -178,7 +181,7 @@ async function main() {
       if (look === "wide") await page.locator("#b-more").click();
       await page.evaluate(() => { document.activeElement.blur(); scrollTo(0, 0); const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
         while (walk.nextNode()) walk.currentNode.data = walk.currentNode.data.replace(/0x[0-9a-fA-F]{2,}(…[0-9a-fA-F]+)?/g, "0x…"); });
-      await page.screenshot({path: path.join(folder, "bill-" + look + ".png"), fullPage: true, clip: {x: 0, y: 0, width, height: look === "wide" ? 1500 : 2100}});
+      await page.screenshot({path: path.join(folder, "bill-" + look + ".png"), fullPage: true, clip: {x: 0, y: 0, width, height: look === "wide" ? 1640 : 2660}});
     }
     assert.deepEqual(sent, [], "looking at the bill sent something");
     assert.deepEqual(await funds(), before, "no transaction and no coins");

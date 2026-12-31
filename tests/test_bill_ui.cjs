@@ -153,7 +153,7 @@ async function main() {
   await pick("state", "unknown");
   assert.match(asked.at(-1)[1], /state=unknown.*page=1&snapshot=s1$/);
   assert.equal(head("filter"), "当前筛选|This filter|未知，共 2 单|Unknown, 2 in all");
-  assert.equal(paid("filter"), "0|0|没有 none");
+  for (const name of ["你付出|", "未结", "锁入", "= 你付出", "其中卖家净得", "其中维护费", "市场订单"]) assert.equal(sumOf("filter", name), "没有 none", "no zero next to orders that are unknown: " + name);
   assert.ok($("b-parts").hidden, "stays folded");
   assert.match(sumOf("filter", "未知"), /^2 单 orders/);
   assert.equal(here().length, 2);
@@ -222,7 +222,7 @@ async function main() {
   // -- below the shortened lists: how many of how many, and the way to all of them
   const below = new Element("div");
   await page.moreInBill(below, 100, 151).find(n => n.tag === "button")[0].handlers.click();
-  assert.match(below.textContent, /只显示最近 100 单，共 151 单.*newest 100 of 151 orders/);
+  assert.match(below.textContent, /只显示最近 100 单，本机记录共 151 单.*newest 100 of 151 orders/);
   assert.deepEqual(shown, ["bill"]);
   page.moreInBill(below, 50, undefined);
   assert.match(below.textContent, /只显示最近 50 单。更早的在账单里/);
