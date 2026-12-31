@@ -25,7 +25,7 @@ async function open() {
     fetch: (where, options) => new Promise((give, fail) => {
       const about = where.slice(5), here = (said, state = now) => give({ok: true, headers: {get: () => state}, json: async () => JSON.parse(JSON.stringify(said))});
       asked.push((options.method || "GET") + " " + about);
-      if (about.startsWith("link")) { if (!silent) here(linked(now)); } else waiting.push({about, here, fail: () => fail(new TypeError("made up"))});
+      if (about.startsWith("link")) { if (!silent) here(linked(now)); } else waiting.push({about, here, refuse: message => give({ok: false, headers: {get: () => now}, json: async () => ({error: "made_up", message})}), fail: () => fail(new TypeError("made up"))});
     })};
   const node = name => nodes[name] ||= Object.assign(new Element("section"), {id: name});
   page.document = {createElement: tag => new Element(tag), getElementById: node, body: new Element("body"), activeElement: null, querySelector: () => ({id: "tab-orders"}), querySelectorAll: () => []};
@@ -64,6 +64,12 @@ const cases = {
     const w = await open();
     await w.say(await w.ask(), FULL); await w.fail(await w.ask()); assert.deepEqual([w.top(), w.told.length], [say("5"), 1]);
     const a = await w.ask(), b = await w.ask(); await w.fail(b); await w.say(a, LOCKED); assert.deepEqual([w.top(), w.told.length], [say("4.1976"), 2], "it is newer than what is shown");
+  },
+  async "both fail, and the later one is told"() {
+    const w = await open(), a = await w.ask(), b = await w.ask();
+    b.refuse("later"); await settle(); await w.fail(a); assert.deepEqual([w.told, await a.back], [["later"], null]);
+    await w.fail(await w.ask()); assert.equal(w.told.length, 2, "the next one is told again");
+    const c = await w.ask(), d = await w.ask(), e = await w.ask(); e.refuse("last"); await settle(); await w.say(d, LOCKED); await w.fail(c); assert.deepEqual([w.top(), w.told.length], [say("4.1976"), 3]);
   },
   async "asked again before every answer"() {
     const w = await open();

@@ -11,12 +11,14 @@ from pathlib import Path
 
 import pytest
 
-CASES = 8
+CASES = 9
 # What is taken out of the page, and one case at least that has to notice it.
 FAULTS = {
     "an old balance is shown": ("hall.js", "  if (mine.late()) return said;\n", "", "paid, an old balance comes late"),
-    "an old failure is told": ("hall.js", "if (mine.late()) return null; throw error;", "throw error;", "an old failure comes late"),
-    "no failure is told": ("hall.js", "if (mine.late()) return null; throw error;", "return null;", "a failure that is the newest is told"),
+    "an old failure is told": ("hall.js", "if (trouble.late()) return null; trouble.show(); throw error;", "throw error;", "an old failure comes late"),
+    "no failure is told": ("hall.js", "if (trouble.late()) return null; trouble.show(); throw error;", "return null;", "a failure that is the newest is told"),
+    "an old failure after a later one": ("hall.js", "trouble.show(); throw error;", "throw error;", "both fail, and the later one is told"),
+    "an old failure after a later balance": ("hall.js", "  if (!trouble.late()) trouble.show();\n", "", "an old failure comes late"),
     "it does not say that it is from before": ("hall.js", "  if (!closed && linkClosed()) linkTabs();\n", "", "lost meanwhile: it is from before that at once"),
     "from before the check": ("stream.js", " || turn !== linkTurn, show()", ", show()", "from before the check, first or last"),
     "only the newest counts": ("stream.js", "late: () => mine < shown", "late: () => mine < asked", "asked again before every answer"),
