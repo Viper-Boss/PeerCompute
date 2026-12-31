@@ -59,6 +59,16 @@ def test_a_wrong_bill_is_noticed(tmp_path, monkeypatch, wrong):
         assert (report["error"]["where"], report["error"]["missing"]) == ("51 and 101", 1)
 
 
+def test_a_hall_that_does_not_start_is_told_and_leaves_nothing_behind(monkeypatch):
+    chains, start_anvil = [], bill_nodes.devchain.start_anvil
+    monkeypatch.setattr(bill_nodes.devchain, "start_anvil", lambda *a, **k: chains.append(start_anvil(*a, **k)) or chains[-1])
+    monkeypatch.setattr(bill_nodes.BillRun, "start_hall", lambda run: bill_nodes.Page(run, "buyer", "no-such-command", "hall"))
+    monkeypatch.setenv("PEERCOMPUTE_WALLETS", os.environ["PEERCOMPUTE_WALLETS"])  # the run sets its own, for itself
+    report = bill_nodes.run(60)
+    assert not report["passed"] and report["error"]["category"] != "unexpected error" and report["cleanup"]["ports_still_open"] == 0, report
+    assert len(chains) == 1 and chains[0].poll() is not None
+
+
 def test_the_invented_history_is_what_it_says(rpc, tmp_path):
     """Every special case is in it, whatever is wished for is made, and every coin is where the notes say."""
     from peercompute import devchain, payment, reconcile

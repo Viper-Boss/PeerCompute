@@ -398,10 +398,13 @@ class BillRun(Run):
 
     def stop_all(self) -> dict:
         for page in self.pages:
-            page.http.close()
-        done = super().stop_all()
-        if self.anvil:
-            devchain.stop_anvil(self.anvil)
+            if hasattr(page, "http"):  # not if this hall never came up: then the reason is to be told, and the chain still ended
+                page.http.close()
+        try:
+            done = super().stop_all()
+        finally:
+            if self.anvil:
+                devchain.stop_anvil(self.anvil)
         ports = [self.chain_port, *(p.port for p in self.pages)]
         return done | {"ports_still_open": sum(map(is_open, ports))}
 
