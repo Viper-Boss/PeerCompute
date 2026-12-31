@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import exposure
 from .exposure import BuyerLimit
-from .local import read_private, write_private
+from .local import read_private, remove_private, write_private
 
 FILE, VERSION, LONGEST = "loss-limit.json", 1, 500
 AMOUNT = r"0|[1-9][0-9]{0,30}"  # base units, as text
@@ -50,7 +50,7 @@ def load(home: Path) -> BuyerLimit | None:
 def save(home: Path, limit: BuyerLimit | None) -> None:
     """At once or not at all, also in place of a damaged file. For orders that are not paid yet, from now on."""
     if limit is None:
-        (home / FILE).unlink(missing_ok=True)
+        remove_private(home / FILE)
         return
     if type(limit.most) is not int or not re.fullmatch(AMOUNT, str(limit.most)):
         raise ValueError("a limit is a whole number of base units, not below 0")
