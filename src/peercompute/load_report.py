@@ -10,10 +10,21 @@ from threading import Lock
 from time import monotonic, time
 
 from .insights import forecast
+from .local import LockedError
 
 WINDOW = 60
 MIN_SAMPLES = 20
 MAX_SAMPLES = 8192
+_POOL_UNREADABLE = (LockedError, OSError, ValueError, KeyError, TypeError, AttributeError)
+
+
+@dataclass(frozen=True)
+class PoolDiagnosis:
+    """Read-only view of whether a shared pool is unreadable, used by another node, or full."""
+
+    unavailable: bool
+    other_in_use: bool
+    pool_full: bool
 
 
 @dataclass
@@ -167,6 +178,80 @@ class LoadReport:
             return True
         running, reserved, _ = self.pool.state()
         return running + reserved < self.pool.limit
+
+    def pool_diagnosis(self) -> PoolDiagnosis:
+        """Read-only diagnosis distinguishing unreadable state, another node's active use, and own holds.
+
+        Never writes or prunes shared-pool files or local reservation maps.
+        """
+        with self._lock:
+            if self.pool is None:
+                return PoolDiagnosis(unavailable=False, other_in_use=False, pool_full=False)
+            now = self._wall()
+            own_active = len(self._active)
+            own_keys = {k for k, until in self._holds.items() if until > now} | {
+                k for k, until in self._pending_cancels.items() if until > now
+            }
+            cap = max(64, self.pool.limit)
+            pool_snapshot = getattr(self.pool, "pool_snapshot", None)
+            if callable(pool_snapshot):
+                snap = pool_snapshot(max_entries=cap)
+                if snap is None:
+                    return PoolDiagnosis(unavailable=True, other_in_use=False, pool_full=True)
+                holds = snap["holds"]
+                overflow_until = snap["overflow_until"]
+                running = snap["running"]
+                other_in_use = (
+                    overflow_until is not None
+                    or any(key not in own_keys for key in holds)
+                    or running > own_active
+                )
+                return PoolDiagnosis(
+                    unavailable=False,
+                    other_in_use=other_in_use,
+                    pool_full=bool(snap["pool_full"]),
+                )
+            active_holds = getattr(self.pool, "active_holds", None)
+            if callable(active_holds):
+                try:
+                    seen = active_holds(max_entries=cap)
+                except _POOL_UNREADABLE:
+                    return PoolDiagnosis(unavailable=True, other_in_use=False, pool_full=True)
+                if seen is None:
+                    return PoolDiagnosis(unavailable=True, other_in_use=False, pool_full=True)
+                holds, overflow_until = seen
+                look = getattr(self.pool, "_look", None)
+                if callable(look):
+                    try:
+                        with look() as (free, _, _):
+                            running = self.pool.limit - len(free)
+                    except _POOL_UNREADABLE:
+                        return PoolDiagnosis(unavailable=True, other_in_use=False, pool_full=True)
+                else:
+                    try:
+                        running, _, _ = self.pool.state()
+                    except _POOL_UNREADABLE:
+                        return PoolDiagnosis(unavailable=True, other_in_use=False, pool_full=True)
+                other_in_use = (
+                    overflow_until is not None
+                    or any(key not in own_keys for key in holds)
+                    or running > own_active
+                )
+                pool_full = overflow_until is not None or running + len(holds) >= self.pool.limit
+                return PoolDiagnosis(unavailable=False, other_in_use=other_in_use, pool_full=pool_full)
+            try:
+                running, reserved, _ = self.pool.state()
+            except _POOL_UNREADABLE:
+                return PoolDiagnosis(unavailable=True, other_in_use=False, pool_full=True)
+            return PoolDiagnosis(
+                unavailable=False,
+                other_in_use=running > own_active or reserved > len(own_keys),
+                pool_full=running + reserved >= self.pool.limit,
+            )
+
+    def other_pool_in_use(self) -> bool:
+        """Read-only check: True when another provider holds or runs on the shared pool."""
+        return self.pool_diagnosis().other_in_use
 
     def reserve(self, key: str, until: int) -> bool:
         """Keep a slot for one order until then, here and in the shared pool. Repeating it changes nothing."""
