@@ -223,14 +223,15 @@ class Uneven(Writer):
             yield piece
 
 
-@pytest.mark.parametrize("slow, ends", [(1, "gone"), (2, "reject"), (11, "gone"), (11, "reject")])
+@pytest.mark.parametrize("slow, ends", [(1, "gone"), (2, "reject"), (13, "gone"), (13, "reject")])
 def test_buyer_who_is_as_slow_as_it_may_be(staged, monkeypatch, slow, ends):
     """It confirms each step at the last moment, so that the time for the delivery might run out. It does not."""
     monkeypatch.setattr(streaming, "MARGIN", 2)
-    # 17 s: 9 for the model, 2 for the delivery, 2 x 2 for the buyer, 2 left over. A seller that does not keep the time of
-    # the model free gets to the slow step number 11 after eleven seconds, and is then too late with everything.
-    w = staged(backend=Uneven(slow, 8.4), inference_timeout=9, delivery_window=30, metered={**STEP, "confirm_wait": 2})
-    w.service.config.offer.delivery_window = 17
+    # 20 s: 9 for the model, 2 for the delivery, 2 x 3 for the buyer, 3 left over. A seller that does not keep the time of
+    # the model free gets to the slow step number 13 after twelve seconds, and is then too late with everything. The buyer takes
+    # one of its three seconds on purpose: with less than two to spare, a slow machine looks like a buyer who is gone.
+    w = staged(backend=Uneven(slow, 8.4), inference_timeout=9, delivery_window=30, metered={**STEP, "confirm_wait": 3})
+    w.service.config.offer.delivery_window = 20
     buyer = w.buyer()
     said = buyer._received
 

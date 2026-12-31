@@ -12,7 +12,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from test_history import CAP, SECRET, Past
 
-from peercompute import devchain, history, offline, webui
+from peercompute import devchain, offline, webui
 from peercompute.chain import Chain, ChainError, Deployment, NotSigned
 from peercompute.hall import Hall, hall_app
 from peercompute.local import load_or_create_key
@@ -153,7 +153,7 @@ def test_without_a_kept_bill_it_says_so(house, monkeypatch):
     trouble = house.get("bill", 503)
     assert trouble["error"] == "no_cache" and "不表示没有订单" in trouble["message"] and "1 单" in trouble["message"] and said["records"] == 1
     with monkeypatch.context() as change:
-        change.setattr(history, "on_record", lambda home: (_ for _ in ()).throw(PermissionError()))
+        change.setattr(offline, "on_record", lambda home: (_ for _ in ()).throw(PermissionError()))
         assert house.get("link")["records"] is None and "读不了" in house.get("bill", 503)["message"], "not none, but unknown"
     house.line.mend()
     assert house.check()["state"] == "online" and house.get("bill")["sums"]["all"]["orders"] == 1
