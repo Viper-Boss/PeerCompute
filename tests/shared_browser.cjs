@@ -12,7 +12,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const {DatabaseSync} = require("node:sqlite");
 const {chromium} = require("playwright");
-const {contrast, connect, piece} = require("./browser_help.cjs");
+const {agree, contrast, connect, masked, sign} = require("./browser_help.cjs");
 const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = process.argv[3], only = process.env.ONLY;  // a part of the name of one case
 const pause = ms => new Promise(go => setTimeout(go, ms));
 const pages = [];
@@ -65,22 +65,11 @@ async function main() {
 
   // -- what a person does -----------------------------------------------------------------------------------------
   const tab = (page, name) => page.getByRole("tab", {name}).click(), wallet = page => page.locator("#wallet"), told = page => page.locator("#toast");
-  const agree = async page => { const box = page.locator("dialog:not(#wallet)"); await box.waitFor(); for (const tick of await box.getByRole("checkbox").all()) await tick.check(); await box.locator("button.do,button.danger").first().click(); };
-  const sign = async page => { await wallet(page).getByText("模拟钱包：确认付款").waitFor({timeout: 30000}); await page.locator("#w-yes").click(); await wallet(page).waitFor({state: "detached"}); };
   const fine = async (page, what) => {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), what + " is too wide");
     assert.deepEqual((await contrast(page)).found, [], what);
   };
-  const picture = async (page, part, name) => {  // without order numbers and addresses, which are back on the page afterwards
-    if (!folder) return;
-    await told(page).waitFor({state: "hidden", timeout: 15000});
-    await part.evaluate(root => {
-      const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-      for (window.covered = []; walk.nextNode();) { const node = walk.currentNode; covered.push([node, node.data]); node.data = node.data.replace(/0x[0-9a-fA-F]{2,}(…[0-9a-fA-F]+)?/g, "0x…"); }
-    });
-    await piece(part, path.join(folder, "shared-" + name + ".png"));
-    await page.evaluate(() => { for (const [node, data] of covered) node.data = data; });
-  };
+  const picture = async (page, part, name) => { if (folder) await masked(page, part, path.join(folder, "shared-" + name + ".png")); };
   const KINDS = {
     fixed: {contract: places.market, cap: 250000n, list: "orders", tab: "我的订单", card: "#order-", read: "取回结果（不再付款）", async press(page, question) {
       await tab(page, "找算力");

@@ -8,13 +8,12 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const {chromium} = require("playwright");
-const {contrast} = require("./browser_help.cjs");
+const {billReady, contrast, readBill, sameBill} = require("./browser_help.cjs");
 const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = process.argv[3];
 const post = async (url, said) => (await fetch(url, {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(said)})).json();
 const rpc = async (method, ...params) => { const said = await post(urls.chain, {jsonrpc: "2.0", id: 1, method, params}); assert.ok(!said.error, method + JSON.stringify(said.error)); return said.result; };
 const line = (word, more = {}) => post(urls.line, {do: word, ...more}).then(said => { assert.ok(!said.error, said.error); return said; });
-const coins = n => { const v = BigInt(n), rest = String(v % 1000000n).padStart(6, "0").replace(/0+$/, ""); return v / 1000000n + (rest ? "." + rest : ""); };
-const NAMES = {locked: "锁入", back: "退回", seller_net: "卖家净得", fee: "维护费", cost: "你付出"}, WHOLE = [...Object.keys(NAMES), "kept"], kept = path.join(urls.home, "offline");
+const kept = path.join(urls.home, "offline");
 let last;
 
 async function main() {
@@ -37,39 +36,8 @@ async function main() {
       assert.deepEqual((await contrast(page)).found, [], what);
       if (folder) await page.screenshot({path: path.join(folder, "check-" + look + "-" + what.replaceAll(" ", "-") + ".png")});
     };
-    const ready = () => page.waitForFunction(() => bill && !document.querySelector("#bill").hasAttribute("aria-busy"), null, {timeout: 45000});
-    /** The whole bill, page by page, as the page shows it: its sums, and each order once. */
-    const whole = async () => {
-      await ready();
-      await page.locator("#b-size").selectOption("100");
-      await page.waitForFunction(() => bill.page.size === 100);
-      const orders = new Map();
-      let b;
-      for (;;) {
-        await ready();
-        b = await page.evaluate(() => bill);
-        const cells = await page.locator("table.bill tbody tr").evaluateAll(all => all.map(tr => Object.fromEntries([...tr.children].map(c => [c.dataset.k.split(" ")[0], c.innerText.replace(/\s+/g, " ").trim()]))));
-        b.orders.forEach((o, i) => {
-          assert.ok(!orders.has(o.order), "listed twice");
-          orders.set(o.order, o);
-          for (const [name, title] of Object.entries(NAMES)) assert.match(cells[i][title], o[name] == null ? /^(未知|未结|当时未结) / : new RegExp("^" + coins(o[name]).replace(".", "\\.") + " " + BigInt(o[name]) + "( |$)"), name);
-        });
-        if (b.page.number === b.page.pages) break;
-        await page.locator('#b-pages [data-go="next"]').click();
-        await page.waitForFunction(n => bill.page.number === n, b.page.number + 1);
-      }
-      assert.equal(orders.size, b.sums.all.orders);
-      return {orders, all: b.sums.all, block: b.block};
-    };
-    const same = (now, was) => {
-      for (const name of WHOLE) assert.equal(BigInt(now.all.settled[name]), BigInt(was.all.settled[name]), "all settled orders, " + name);
-      assert.deepEqual([now.all.orders, now.all.settled.orders, now.all.open, now.all.market, now.all.direct], [was.all.orders, was.all.settled.orders, was.all.open, was.all.market, was.all.direct]);
-      for (const [order, o] of was.orders) {
-        const n = now.orders.get(order);
-        if (n.state !== o.state) assert.deepEqual([o.state, n.state, ...WHOLE.map(k => n[k])], ["unpaid", "unknown", ...WHOLE.map(() => null)], "may have been paid since: unknown, and no amount");
-        else for (const name of WHOLE) assert.equal(n[name] == null ? null : BigInt(n[name]), o[name] == null ? null : BigInt(o[name]), order + " " + name);
-      }
-    };
+    const ready = () => billReady(page);
+    const whole = () => readBill(page);
 
     // -- as it is with the chain
     await page.goto(urls.hall);
@@ -148,7 +116,7 @@ async function main() {
     assert.match(await page.locator("#who").innerText(), /^余额未知 Balance unknown/);
     assert.match(await page.locator('.sums thead [data-of="all"]').innerText(), new RegExp("缓存：共 " + first.all.orders + " 单"));
     const offline = await whole();
-    same(offline, first);
+    sameBill(offline, first);
     for (const name of ["找算力", "我的订单", "流式按量", "维护费", "模拟抽检"]) {
       assert.equal(await tab(name).getAttribute("aria-disabled"), "true");
       await tab(name).click({force: true});
@@ -170,7 +138,7 @@ async function main() {
     await fine("offline");
     await page.reload();
     await is("offline");
-    same(await whole(), first);
+    sameBill(await whole(), first);
 
     // -- the check: first while it is still cut, then with the chain. The page is loaded again once
     await check.click();
@@ -182,7 +150,7 @@ async function main() {
     await is("opened");
     await ready();
     assert.deepEqual([asked.filter(a => a === "POST link/check").length, await active()], [1, "link-title"]);
-    same(await whole(), first);
+    sameBill(await whole(), first);
     await page.waitForTimeout(2000);
     assert.equal(loads, 1, "loaded again once");
     assert.deepEqual(asked.filter(a => a.startsWith("POST") && a !== "POST link/check"), []);
@@ -214,7 +182,7 @@ async function main() {
     await line("mend");
     await check.press("Enter");
     await is("opened");
-    same(await whole(), first);
+    sameBill(await whole(), first);
     assert.deepEqual(await funds(), before, "no transaction and no coins");
     if (look === "wide") fs.rmSync(path.join(kept, "x.json"));
     await fine("opened after no kept bill");
