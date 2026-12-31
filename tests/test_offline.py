@@ -2,6 +2,7 @@
 
 import json
 import secrets
+import threading
 import time
 
 import pytest
@@ -11,7 +12,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from test_history import CAP, SECRET, Past
 
-from peercompute import devchain, offline, webui
+from peercompute import devchain, history, offline, webui
 from peercompute.chain import Chain, ChainError, Deployment, NotSigned
 from peercompute.hall import Hall, hall_app
 from peercompute.local import load_or_create_key
@@ -144,13 +145,16 @@ def test_nothing_that_was_not_seen_is_a_zero_or_paid(house):
     assert {r["order"]: r["state"] for r in house.get("bill")["orders"]}[lost.id] == "open" and house.sent() == before
 
 
-def test_without_a_kept_bill_it_says_so(house):
+def test_without_a_kept_bill_it_says_so(house, monkeypatch):
     house.past.order()
     house.line.cut()
     said = house.start()
     assert said["cache"] is None and said["state"] == "offline"
     trouble = house.get("bill", 503)
-    assert trouble["error"] == "no_cache" and "不表示没有订单" in trouble["message"] and "1 单" in trouble["message"]
+    assert trouble["error"] == "no_cache" and "不表示没有订单" in trouble["message"] and "1 单" in trouble["message"] and said["records"] == 1
+    with monkeypatch.context() as change:
+        change.setattr(history, "on_record", lambda home: (_ for _ in ()).throw(PermissionError()))
+        assert house.get("link")["records"] is None and "读不了" in house.get("bill", 503)["message"], "not none, but unknown"
     house.line.mend()
     assert house.check()["state"] == "online" and house.get("bill")["sums"]["all"]["orders"] == 1
 
@@ -198,8 +202,60 @@ def test_whatever_has_an_effect_is_refused(house, running, monkeypatch):
         assert webui.explain(NotSigned(offline.CLOSED)).code == "read_only"
     assert house.sent() == before
     assert house.check()["state"] == "online"
+    with pytest.raises(NotSigned, match="begun before"):
+        house.door.hall.chain.approve(1)
+    offline.BEGUN.set(house.door._opening)
     house.door.hall.chain.approve(1)
     assert house.sent() == before + 1
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_what_was_pressed_before_the_break_does_not_go_on_after_the_check(house, broken, monkeypatch):
+    past = house.past
+    ordered, other = past.order(end="deliver", amount=1000), past.order(end="deliver")
+    house.start()
+    hall, here, go, said = house.door.hall, threading.Barrier(3), threading.Event(), {}
+    record, before = hall._record, house.sent()
+
+    def slow(order_id):  # in the thread of the request
+        found = record(order_id)
+        if order_id == ordered and not go.is_set():
+            here.wait(20)
+            assert go.wait(20)
+        return found
+
+    def collect(service, purchase):  # in a thread of the hall
+        here.wait(20)
+        assert go.wait(20)
+        try:
+            service.chain.account.allowed()
+            said["hall"] = "may"
+        except NotSigned as error:
+            said["hall"] = webui.explain(error).code
+
+    monkeypatch.setattr(hall, "_record", slow)
+    monkeypatch.setattr(hall, "_collect", collect)
+    house.post(f"orders/{other}/fetch")
+    pressed = threading.Thread(target=lambda: said.update(page=house.http.post(
+        f"/api/orders/{ordered}/confirm", json={"amount": "1000", "agreed": True, "without_answer": True})))
+    pressed.start()
+    here.wait(20)
+    if broken:
+        house.line.cut()
+        assert house.get("link")["state"] == "lost"
+        house.line.mend()
+        assert house.check()["state"] == "online"
+    go.set()
+    pressed.join(20)
+    hall._pool.shutdown()
+    if broken:
+        assert said["page"].json()["error"] == said["hall"] == "interrupted" and house.sent() == before
+        assert hall.chain.order(ordered).state == "Delivered"
+        monkeypatch.setattr(hall, "_record", record)
+        house.post(f"orders/{ordered}/confirm", body={"amount": "1000", "agreed": True, "without_answer": True})
+    else:
+        assert said["page"].status_code == 200 and said["hall"] == "may"
+    assert hall.chain.order(ordered).state != "Delivered" and house.sent() == before + 1
 
 
 def test_a_loss_is_noticed_by_looking_too_and_lasts_until_the_check(house):
@@ -233,6 +289,8 @@ def test_another_chain_is_not_opened(house, tmp_path):
     house.line.cut()
     house.start()
     port = free_port()
+    while time.time() < past.chain.w3.eth.get_block(0)["timestamp"] + 2:  # the first block is as old as the chain, in seconds
+        time.sleep(0.1)
     other = devchain.start_anvil(port)
     try:
         url = f"http://127.0.0.1:{port}"
@@ -291,7 +349,7 @@ def test_a_damaged_file_is_not_shown(house):
         return json.dumps(said | {"mark": offline._mark(said)})
 
     row = good["rows"][0]
-    bad = [whole[:-20], whole.replace('"cost": "1000"', '"cost": "1"'), "[]", "{}", "", "[" * 500, marked(version=2), marked(block="1"), marked(more=1),
+    bad = [whole[:-20], whole.replace('"model": "tiny"', '"model": "other"'), "[]", "{}", "", "[" * 500, marked(version=2), marked(block="1"), marked(more=1),
            marked(rows=[row, row]), marked(rows=[row | {"cost": "0"}]), marked(rows=[row | {"cost": None}]), marked(rows=[row | {"state": "fine"}]),
            marked(rows=[row | {"locked": 1000}]), marked(rows=[row | {"at": float("nan")}]), marked(rows=[{}]), marked(rows=[7])]
     assert whole != bad[1]
@@ -327,6 +385,23 @@ def test_nothing_private_is_kept(house):
     key = (house.home / "test-key").read_text(encoding="utf-8").strip().removeprefix("0x")
     assert not any(secret in text for secret in (SECRET, key, "127.0.0.1", "signature", "prompt"))
     assert set(json.loads(text)["rows"][0]) == set(offline.ROW)
+
+
+def test_with_nothing_to_compare_it_opens_like_a_first_start(house):
+    """An order that was paid by its record and that this chain does not know: said, as at any start, and compared from then on."""
+    past = house.past
+    past.order(amount=700)
+    past.write("market", past.offered(), seen="0x" + "ab" * 32)
+    house.line.cut()
+    assert house.start()["cache"] is None
+    house.line.mend()
+    said = house.check()
+    assert said["state"] == "online" and said["checked"]["orders"] == {"all": 2, "open": 0, "unknown": 1, "new": None}
+    assert sorted(str(r["why"]) for r in house.get("bill")["orders"]) == ["None", "not_on_the_chain"]
+    house.line.cut()
+    assert house.get("link")["state"] == "lost"
+    house.line.mend()
+    assert house.check()["checked"]["orders"]["new"] == 0
 
 
 def test_orders_that_contradict_the_kept_bill_keep_it_closed(house):
@@ -390,6 +465,16 @@ def test_other_contracts_and_another_wallet(house, tmp_path):
     load_or_create_key(tmp_path / "another")
     key.write_text((tmp_path / "another" / "test-key").read_text(encoding="utf-8"), encoding="utf-8")
     assert house.check()["why"]["code"] == "other_wallet" and house.door.hall is None
+    key.write_text(own, encoding="utf-8")
+    assert house.check()["state"] == "online"
+    # The same while the hall runs on: it still has the old key, but whoever opens this folder now is somebody else.
+    house.line.cut()
+    assert house.get("link")["state"] == "lost"
+    house.line.mend()
+    key.write_text("damaged", encoding="utf-8")
+    assert house.check()["why"]["code"] == "other_wallet"
+    key.write_text((tmp_path / "another" / "test-key").read_text(encoding="utf-8"), encoding="utf-8")
+    assert house.check()["why"]["code"] == "other_wallet" and house.door.state == "lost"
     key.write_text(own, encoding="utf-8")
     assert house.check()["state"] == "online"
 

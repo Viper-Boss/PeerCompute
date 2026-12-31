@@ -445,6 +445,8 @@ class Chain:
                         signed = self.account.sign_transaction(written).raw_transaction
                         if self._next_number() != written["nonce"]:  # by a program that does not line up
                             raise NumberTaken()
+                        if may := getattr(self.account, "allowed", None):  # the look at the number may have taken long, see offline.py
+                            may()
                         raw = signed
                         sent = self.w3.eth.send_raw_transaction(raw)
                     mined = self.w3.eth.wait_for_transaction_receipt(sent, timeout=30)
