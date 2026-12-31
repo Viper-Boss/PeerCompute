@@ -217,9 +217,9 @@ async function main() {
     await quiet();
     assert.equal(await paid(0, "found"), order);
     await until("nothing on the page still doubts it", async () => await page.locator(".doubt").count() + await page.locator("main section:not([hidden]) .failed").count() === 0);
+    await connect(page);  // looking needed no check. Whatever has an effect does, and so do the sellers' offers
     if (kind === "use") await page.locator("#s-text").waitFor();
     await picture(page, page.locator("body"), "page-" + size);
-    await connect(page);  // it was looked at meanwhile. Only what has an effect needs the check
     await article.getByRole("button", {name: k.read}).click();
     await article.getByText("已交付，待你决定").first().waitFor({timeout: 30000});
     await quiet();

@@ -78,6 +78,12 @@ async function loadStreams() {
 async function loadSellers() {
   const root = $("s-form");
   let found = rows;
+  root.querySelectorAll(":scope>.away").forEach(n => n.remove());
+  if (linkClosed()) {  // the sellers are asked after the check. A question that was begun stays
+    recovered(root);
+    if (!root.childElementCount) both(el("div", "note away", null, root), ["连上测试链并核对之后，才能下新单。", "New orders only once the test chain is connected and checked."]);
+    return;
+  }
   if (!rows.some(r => r.metered)) try { found = (await api("pick", {fresh: false})).rows; } catch (error) { failed(root, error, loadStreams); return; }
   recovered(root);
   showStreamForm(found.filter(r => r.metered));
@@ -197,7 +203,7 @@ async function watch(key) {
     lost = error;  // what was heard last may be wrong by now
     said = notKnown(root.said);
   }
-  if (linkClosed() && unsettled === key && !said.over && said.payment) said = notKnown(said);  // the page asks no more by itself, so it must not say "wait"
+  if (linkClosed() && unsettled === key && paidFor(said) === null && said.payment) said = notKnown(said);  // the page asks no more by itself, so it must not say "wait"
   const fresh = !root.childElementCount, paid = paidFor(said);
   if (unsettled === key && paid !== null) {
     remember(null);
