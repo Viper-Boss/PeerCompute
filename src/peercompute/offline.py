@@ -6,7 +6,7 @@ nothing is asked of it that has an effect, and its account signs nothing.
 
 It opens only when the user asks, and only after everything was looked at again: that it is the same chain, that the contracts are
 the right ones, that it is the same wallet, and that every order that was paid is still there with the same end. Nothing is tried again
-by itself, and no payment is ever repeated. An order whose payment is unknown stays unknown until somebody looks at it.
+by itself, and no payment is ever repeated: whatever was begun before the door closed is over, even if it was not finished. An order whose payment is unknown stays unknown until somebody looks at it.
 
 The bill is kept per wallet, chain and contracts. It holds what the bill shows: no question, no answer, no key.
 """
@@ -17,6 +17,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import suppress
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -45,6 +46,8 @@ AGAIN = 10  # seconds between two bills that are kept while somebody only looks
 LINK = "x-peercompute-link"  # on every answer, so that the page notices at once
 WITH_A_FEE = ("market", "node_market", "metered_market", "staged_market")
 CLOSED = "this program is not connected and checked"  # looked for in webui.PHRASES
+# Which opening of the door a request came through. It goes along into the threads of the hall (copy_context). Without it nothing is signed.
+BEGUN: ContextVar[object | None] = ContextVar("begun", default=None)
 
 # Why the door is closed: for the page, in both languages. None of these did anything.
 WHY = {
@@ -200,7 +203,7 @@ class LastBill(Records, Pages):
                 "why": "unreachable", "record": "differs" if len(notes) > 1 else "kept" if note else "unreadable"}
 
 
-def differences(old: list[dict], new: list[dict], known: bool = True) -> list[str]:
+def differences(old: list[dict], new: list[dict]) -> list[str]:
     """Orders that contradict what was read before. An order may go on, but what was paid stays paid and an end is an end."""
     now, found = {row["order"]: row for row in new}, []
     before = {row["order"]: row for row in old}
@@ -223,14 +226,14 @@ class Held:
     """A test key that signs only while the door is open."""
 
     def __init__(self, account, allowed: Callable[[], None]):
-        self._account, self._allowed, self.address = account, allowed, account.address
+        self._account, self.allowed, self.address = account, allowed, account.address
 
     def sign_transaction(self, tx: dict):
-        self._allowed()
+        self.allowed()
         return self._account.sign_transaction(tx)
 
     def sign_message(self, message):
-        self._allowed()
+        self.allowed()
         return self._account.sign_message(message)
 
 
@@ -247,6 +250,7 @@ class Door:
         self._seen: Bill | None = None  # the last one that was read while the door was open
         self._lock, self._checking = threading.RLock(), threading.Lock()
         self._wanted, self._read_at, self._over = threading.Event(), 0.0, False
+        self._opening: object | None = None  # another one each time the door opens
         self.app = self._pages()
 
     # -- the chain ------------------------------------------------------------------------------------------------
@@ -260,8 +264,11 @@ class Door:
             raise Silent from None
 
     def allowed(self) -> None:
+        """For whoever signs. What was begun before the door closed is over, also after it was opened again: nobody pressed anything since."""
         if self.state != "online":
             raise NotSigned(CLOSED + "; nothing was signed")
+        if BEGUN.get() is not self._opening:
+            raise NotSigned("begun before the connection was checked; nothing was signed")
 
     def start(self) -> None:
         """With the chain as ever. Without it only if this folder already has a wallet: nothing is created offline."""
@@ -286,7 +293,7 @@ class Door:
             if self.hall is not hall:
                 self.hall, self._behind = hall, hall_app(hall)
                 threading.Thread(target=self._keeping, name="offline", daemon=True).start()
-            self.state, self.why, self.since = "online", None, int(time.time())
+            self.state, self.why, self.since, self._opening = "online", None, int(time.time()), object()
         self._wanted.set()
 
     def look(self) -> bool:
@@ -353,18 +360,18 @@ class Door:
                 if held["chain_id"] != CHAIN_ID or held["accounts"][held["account"]] != self.address:
                     raise _Not("wallet_moved")
             done.append("wallet")
-            before = self._seen.rows if self._seen else self.last.said["rows"] if self.last and self.last.said else []
+            before = self._seen.rows if self._seen else self.last.said["rows"] if self.last and self.last.said else None
             try:
                 now = hall.history.collect()
             except Problem as problem:
                 raise _Not({"other_chain": "other_chain"}.get(problem.code, self._silent() or "incomplete")) from None
-            if differences(before, now.rows):
+            if before is not None and differences(before, now.rows):  # with nothing to compare it is a first start
                 raise _Not("orders_differ")
             done.append("orders")
             self._open(hall)
             self._keep(now)
             return {"all": len(now.rows), "open": now.all["open"]["orders"], "unknown": now.all["unknown"]["orders"],
-                    "new": len({r["order"] for r in now.rows} - {r["order"] for r in before})}
+                    "new": None if before is None else len({r["order"] for r in now.rows} - {r["order"] for r in before})}
         except BaseException as error:
             if hall is not None and hall is not self.hall:
                 self._end(hall)
@@ -467,10 +474,14 @@ class Door:
 
         if behind is None or path == "/api/link" or path.startswith("/api/link/"):
             return await self.app(scope, receive, marked)
-        looking = scope["method"] in ("GET", "HEAD")
+        looking, opening = scope["method"] in ("GET", "HEAD"), self._opening if self.state == "online" else None
         if not looking and not await run_in_threadpool(self.look):
             return await JSONResponse({"error": "read_only", "message": READ_ONLY, "retry_after_s": None}, 503)(scope, receive, marked)
-        await behind(scope, receive, marked)
+        begun = BEGUN.set(opening)
+        try:
+            await behind(scope, receive, marked)
+        finally:
+            BEGUN.reset(begun)
         if not looking or time.monotonic() - self._read_at > AGAIN:
             self._wanted.set()
 
