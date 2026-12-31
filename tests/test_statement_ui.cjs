@@ -105,6 +105,7 @@ async function main() {
   assert.match(text(box, "money-as-of"), /^截至区块 4321，.*\|Up to block 4321$/);
   assert.equal(figure(box, "authorised"), "0.250199|250199");
   assert.match(box.textContent, /授权：不是付款，不在等式里\|Allowance: not a payment, not in the equation/);
+  assert.match(box.textContent, /现在的授权余额\|Allowance left now\|整个钱包给这个合约的，不只是这一单的\|Of the whole wallet for this contract, not of this order\|0\.000000\|0/);
   assert.doesNotMatch(box.textContent, /待核实|null|undefined|NaN/);
   assert.match(text(box, "money-checks"), /核对 7 项，全部通过\|7 checks, all passed/);
   assert.equal(box.find(n => n.dataset.ok === "true").length, 7);
@@ -140,6 +141,9 @@ async function main() {
   assert.match(box.textContent, /没有成交，不收\|nothing was sold, so none/);
   assert.match(box.textContent, /比这一单多/);
 
+  box = await (w = await open()).look(said("agrees", {amounts: amounts(String(2n ** 256n - 1n), String(2n ** 256n - 1n), "250199", "0", "247698", "2501", "0")}));
+  assert.deepEqual(["authorised", "allowance_left"].map(name => figure(box, name)), ["不限额|no limit", "不限额|no limit"]);
+
   // -- open: words, and no zero for what was not divided yet
   box = await (w = await open()).look(OPEN);
   assert.equal(pill(box), "未结 · |Open");
@@ -171,6 +175,11 @@ async function main() {
   assert.deepEqual([box.find(n => n.className === "money-checks")[0].open, box.find(n => n.dataset.ok === "false").length], [true, 1]);
   assert.match(box.textContent, /核对 7 项，通过 5 项\|5 of 7 checks passed.*✕\|分账符合规则.*没有通过\|.*did not pass.*–\|每一份都已转出.*没有核对到\|.*not reached/);
   advice(box);
+  // The contract stores the order, but its payment is in no event: one step, and nothing else is known.
+  box = await (w = await open()).look(said("differs", {why: "contradiction", gross: null, amounts: amounts(), waiting: null, checks: [{name: "contract", ok: false}], events: []}));
+  assert.match(box.textContent, /核对 1 项，通过 0 项\|0 of 1 checks passed\|✕\|合约里存的和事件一致：没有通过/);
+  assert.deepEqual([box.find(n => n.className === "money-events").length, figure(box, "allowance_left")], [0, UNSURE]);
+  assert.doesNotMatch(box.textContent, /\d\.\d{6}/); advice(box);
   // The page adds up once more itself. What does not add up is never shown as checked.
   for (const wrong of ["1", null]) {
     box = await (w = await open()).look(said("agrees", {amounts: amounts("250199", "0", "250199", "0", "247698", "2501", wrong)}));
@@ -269,6 +278,7 @@ async function main() {
   await settle();
   assert.equal(pill(w.box(3, "streams")), "待核实 · |To be verified");
   assert.match(old.textContent, /连接断开过，还没有重新核对测试链.*Press “Connect and check”/);
+  assert.match(old.textContent, /当时的授权余额\|Allowance left then/);
   assert.match(old.textContent, /全部通过（当时）\|7 checks, all passed as of then/);
   assert.equal(figure(old, "locked"), "0.250199|250199"); advice(old);
   w.orders[0] = card({state: "unknown", payment: {...silent.payment, order: id(1)}});

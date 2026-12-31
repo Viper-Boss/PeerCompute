@@ -4,6 +4,7 @@
 // null means "not known", which is written out and never becomes 0. After the link to the chain was lost, nothing here counts as checked.
 const MONEY_BUTTON = "对账 Reconcile", MONEY_AGAIN = "再核对一次（只读） Check again (read only)", MONEY_TITLE = ["这一单的钱在哪里", "Where the money of this order is"];
 const MONEY_UNSURE = ["待核实", "to be verified"];  // in place of an amount
+const MONEY_ENDLESS = 2n ** 256n - 1n;  // an allowance that never gets smaller, see ENDLESS in statement.py
 const MONEY_VERDICTS = {  // the pill, and what it means
   agrees: ["已核对", "Checked", "green", "合约的记录和" + COIN + " 的实际转账逐笔一致。", "The records of the contract and the transfers of the coin itself agree, one by one."],
   open: ["未结", "Open", "amber", "钱还锁在合约里，还没有分给任何一方。", "The money is still locked in the contract. Nothing has been divided yet."],
@@ -137,6 +138,7 @@ function moneyDraw(one) {
 // -- the figures --------------------------------------------------------------------------------------
 /** With all six places, so that the points stand below each other. */
 function moneySix(units, otherwise) {
+  if (units != null && BigInt(units) === MONEY_ENDLESS) { const words = el("span", "sum"); both(words, ["不限额", "no limit"]); return words; }
   const node = amount(units, otherwise);
   if (units != null) { const [whole, part = ""] = money(units).split("."); node.firstChild.textContent = whole + "." + part.padEnd(6, "0"); }
   return node;
@@ -162,7 +164,8 @@ function moneyBody(body, said, verdict, fresh, unfolded) {
   // -- before the payment. Not a part of the equation
   const allowed = lines(sure ? ["授权：不是付款，不在等式里", "Allowance: not a payment, not in the equation"] : ["授权：不是付款，不在等式里。待核实", "Allowance: not a payment, not in the equation. To be verified"], "money-allowed");
   row(allowed, "", ["预授权", "Allowed before the payment"], a.authorised, sure ? NOT_KNOWN : MONEY_UNSURE, [a.authorised != null && a.locked != null && BigInt(a.locked) && BigInt(a.authorised) > BigInt(a.locked) && ["比这一单多，合约只取走锁款那么多", "More than this order: the contract only took what is locked"]]).dataset.part = "authorised";
-  row(allowed, "", ["授权余额", "Allowance left"], a.allowance_left, sure ? NOT_KNOWN : MONEY_UNSURE).dataset.part = "allowance_left";
+  row(allowed, "", fresh ? ["现在的授权余额", "Allowance left now"] : ["当时的授权余额", "Allowance left then"], a.allowance_left, sure ? NOT_KNOWN : MONEY_UNSURE,
+    [["整个钱包给这个合约的，不只是这一单的", "Of the whole wallet for this contract, not of this order"]]).dataset.part = "allowance_left";
 
   // -- the money itself
   if (verdict !== "differs") {
