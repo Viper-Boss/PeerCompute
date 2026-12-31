@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -39,8 +40,9 @@ def finish(process, tmp_path, seconds, cleaned=True) -> dict:
     whole_run = process.args[1:] == [str(SCRIPT)]
     if whole_run and seconds == WHOLE_RUN and (path := os.environ.get("TWO_NODES_REPORT")):
         Path(path).write_text(out, encoding="utf-8")  # shown by the CI, also after a failure
-    unexpected = len(err)  # only its length: what a program says must not get into the CI log either
-    assert unexpected == 0, "everything there is to say belongs in the report"
+    # What a program says must not get into the CI log either. So only how long it is, and of a traceback the names of functions and errors.
+    unexpected = len(err), re.findall(r"^  File .*, line (\d+), in (\w+)$", err, re.M), re.findall(r"^(?:\w+\.)*(\w*(?:Error|Exception|Warning|Interrupt))\b", err, re.M)
+    assert unexpected == (0, [], []), "everything there is to say belongs in the report"
     report = json.loads(out)
     assert process.returncode == (0 if report["passed"] else 1)
     if cleaned:
@@ -99,7 +101,7 @@ def broken(self, check, new_order):
         two_nodes.CLI[:] = real
 real = list(two_nodes.CLI)
 Run.purchase = broken""", {"scenario": "purchase", "category": "wrong exit code", "step": "buyer buy",
-                           "exit_code": 1, "expected": 0}),
+                           "exit_code": 1, "expected": 0, "reason": "not known"}),
     "cleanup": ("""
 stop_all, Run.run_all = Run.stop_all, Run.set_up
 def broken(self):
@@ -145,7 +147,7 @@ def broken(self):
                         "print({DIAGNOSTIC!r}, file=sys.stderr); sys.exit(7)"]
     self.buyer_orders()
 Run.run_all = broken""", {"scenario": None, "category": "wrong exit code", "step": "buyer orders",
-                          "exit_code": 7, "expected": 0}),
+                          "exit_code": 7, "expected": 0, "reason": "not known"}),
 ], ids=["OSError in run_all", "buyer orders fails"])
 def test_diagnostic_text_is_not_repeated(tmp_path, capfd, change, expected):
     report = changed(tmp_path, change)  # also checks the exit code, an empty stderr and the cleanup
@@ -195,3 +197,48 @@ def test_a_seller_is_ready_once_its_owner_reaches_it(tmp_path, monkeypatch):
         finally:
             later.join()
             run.model.close()
+
+
+@pytest.mark.parametrize(("said", "told"), [
+    ("error: provider unreachable: ReadTimeout", "provider unreachable: ReadTimeout"),
+    ("error: provider is busy; no order was funded", "provider is"),
+    ("error: the listing changed before payment; look again with market quote", "the listing changed before payment; look again with market quote"),
+    (f"error: {DIAGNOSTIC}", "not known"),
+    (f"error: provider unreachable: {DIAGNOSTIC}", "provider unreachable:"),
+    (DIAGNOSTIC, "not known"),
+    ("", "not known"),
+])
+def test_a_refusal_is_told_only_in_words_of_the_program(said, told):
+    assert two_nodes.reason(f"something before\n{said}\n") == told
+
+
+@pytest.mark.parametrize(("said", "record", "started", "bought"), [
+    (["provider unreachable: ReadTimeout"], False, 2, True),  # it was only slow
+    (["provider unreachable: ReadTimeout"] * 5, False, 3, False),
+    (["provider unreachable: ReadTimeout"], True, 1, False),  # there is a record, so perhaps something was paid
+    (["the listing changed before payment;"], False, 1, False),
+])
+def test_a_buyer_in_the_background_orders_again_only_if_nothing_was_paid(tmp_path, monkeypatch, said, record, started, bought):
+    folder, programs = tmp_path / ".peercompute" / "buyer" / "orders", []
+    folder.mkdir(parents=True)
+
+    def start(self, node, *parts):
+        self.logs.append(tmp_path / f"{len(programs)}.log")
+        refused = len(programs) < len(said)
+        self.logs[-1].write_text(f"error: {said[len(programs)]}\n" if refused else "", encoding="utf-8")
+        if record:
+            (folder / f"0x{len(programs):064x}.json").write_text("{}", encoding="utf-8")
+        programs.append(SimpleNamespace(poll=lambda: 1 if refused else None, returncode=1))
+        return programs[-1]
+
+    monkeypatch.setattr(two_nodes.Run, "start", start)
+    run = object.__new__(two_nodes.Run)
+    run.nodes, run.logs, run.results, run.stop_at = {"buyer": tmp_path}, [], [{}], time.monotonic() + 60
+    run.model = SimpleNamespace(entered=SimpleNamespace(is_set=lambda: len(programs) > len(said)))
+    if bought:
+        assert run.start_buying("buyer", "buy") is programs[-1] and run.results == [{"ordered_again": 1}]
+    else:
+        with pytest.raises(two_nodes.Failed) as failed:
+            run.start_buying("buyer", "buy")
+        assert failed.value.details["reason"] == said[0]
+    assert len(programs) == started

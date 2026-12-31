@@ -115,7 +115,7 @@ class ChainLine:
             def on(self, said: bytes, sends: bool) -> bytes:
                 """Passes a request on. Only one that changes nothing is repeated, if the chain has closed the connection meanwhile."""
                 kept = self.near is not None and not sends
-                if sends:
+                if sends or self.near and f"{self.near.host}:{self.near.port}" != line.target:  # `target` may be set to another chain
                     self.leave()
                 try:
                     self.near = self.near or HTTPConnection(line.target, timeout=60)
@@ -193,7 +193,11 @@ class Quiet(BaseHTTPRequestHandler):
     protocol_version, disable_nagle_algorithm = "HTTP/1.1", True
 
     def body(self) -> bytes:
-        return self.rfile.read(int(self.headers.get("content-length") or 0))
+        promised = int(self.headers.get("content-length") or 0)
+        body = self.rfile.read(promised)
+        if len(body) < promised:
+            raise ConnectionResetError("the program at the other end was stopped while it asked")
+        return body
 
     def answer(self, body: bytes, status: int = 200) -> None:
         self.send_response(status)

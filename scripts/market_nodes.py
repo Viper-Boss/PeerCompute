@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 
 from demo import answers, free_port, is_open
-from two_nodes import ANSWER, CONFIG, PROMPT, START, Failed, Run, describe
+from two_nodes import ANSWER, CONFIG, PROMPT, SILENT, START, Failed, Run, describe
 
 from peercompute.chain import Chain, Deployment
 from peercompute.procs import interrupt_on_termination, kill_tree, stop
@@ -90,6 +90,23 @@ class MarketRun(Run):
         return ["market", "buy", self.ref(seller), "--revision", revision, "--max-spend", PRICE,
                 "--prompt-file", "prompt.txt", "--max-tokens", 32, "--yes", *options]
 
+    def cli(self, node: str, *parts, code: int = 0):
+        """As before. But a buyer refuses to pay a seller that is silent for three seconds right before the payment, which on a busy
+        computer happens to one that is well. Then the order is made once more, as a person would, if it is certain that nothing was
+        sent. Every other refusal is an error, and the numbers of payments and transactions are compared as strictly as ever."""
+        if parts[:2] != ("market", "buy") or code:
+            return super().cli(node, *parts, code=code)
+        sent = lambda: self.plain.w3.eth.get_transaction_count(self.parties[node], "pending")  # noqa: E731
+        before = sent()
+        for again in range(3):
+            try:
+                return super().cli(node, *parts)
+            except Failed as failed:
+                if again == 2 or failed.details.get("reason") not in SILENT or sent() != before:
+                    raise
+                if self.results:
+                    self.results[-1]["ordered_again"] = again + 1
+
     # -- measuring ----------------------------------------------------------------------------------
     def measure(self) -> dict:
         eth, last = self.plain.w3.eth, self.plain.height()
@@ -159,8 +176,7 @@ class MarketRun(Run):
     def delivered_without_decision(self, check, seller: str, new_order) -> str:
         """The buyer's program is killed while the model is busy; the result arrives when nobody waits."""
         self.model.hold()
-        buyer = self.start("buyer", *self.order(seller))
-        self.wait_for(buyer, self.model.entered.is_set, "buyer")
+        buyer = self.start_buying("buyer", *self.order(seller))
         kill_tree(buyer)
         self.model.release()
         order_id = new_order()
@@ -208,8 +224,7 @@ class MarketRun(Run):
 
     def seller_killed(self, check, new_order) -> None:
         self.model.hold()
-        buyer = self.start("buyer", *self.order("alice"))
-        self.wait_for(buyer, self.model.entered.is_set, "buyer")
+        buyer = self.start_buying("buyer", *self.order("alice"))
         kill_tree(self.programs["alice"])
         calls = self.model.calls
         self.start_program("alice")

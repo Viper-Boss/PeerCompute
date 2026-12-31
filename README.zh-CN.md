@@ -83,6 +83,7 @@ uv run python scripts/demo.py config/provider.simulated.toml
 | **虚报用量能占多少便宜。** 12 单由独立进程成交，其中有人多报或少认。两个独立程序重新计数并核对收支。不证明用的是哪个模型。 | [虚报用量演练](docs/usage-fraud.zh-CN.md)<br>`uv run python scripts/usage_nodes.py --judge` |
 | **每单损失限额。** 交易前，买卖双方可以各自限制一单在争议中最多亏多少。超过就不付款、不推理，页面写明怎样调整。不证明模型，也不保证质量。 | [每单损失限额](docs/loss-limits.zh-CN.md) |
 | **付款到底成没成。** 付款没有回应时，只查原来那一单，不重复下单、扣款或推理。每单用中英双语写明订单号、实扣、授权余额、下一步和倒计时。两个程序共用一个钱包时排队，排不上就停下并说明原因。只有模拟测试币。 | [付款到底成没成](docs/payment-states.zh-CN.md)<br>`uv run python scripts/retry_nodes.py` |
+| **买家完整账单。** 全部历史分页列出，本页、筛选和全部各有合计。每单写明付出、退回、卖家净得和维护费，未知的不当作 0。只读，只有模拟测试币。 | [买家完整账单](docs/buyer-bill.zh-CN.md)<br>`uv run python scripts/hall_demo.py --history` |
 | **争议中心。** 买卖双方看同一份记录：时间线、倒计时、超时后的退路和双方最坏损失。可核实的违约与质量分歧分开，质量不由程序判定。平台、维护费地址和复核方都不能动款项。 | [争议中心](docs/dispute-centre.zh-CN.md) |
 | **一条命令走完整个交易。** 挂牌、付款、双方违约、断线、退款、争议、恢复和退出，逐步列出买家、卖家和维护费账户的前后余额。回答来自替身程序，只用模拟 USDC，只在一台电脑上。 | [联合验收](docs/acceptance.zh-CN.md) · [从零走一遍](docs/walkthrough.zh-CN.md)<br>`uv run python scripts/acceptance.py` |
 | **故障恢复与对账。** 双方逐单与链上核对，可能已经推理过的订单退款，不再重做。放回整个卖家文件夹后，请先运行 `provider reconcile --restored`。 | [故障恢复与对账](docs/recovery.zh-CN.md) |
