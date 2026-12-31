@@ -196,6 +196,8 @@ async function startSwitch(o) {
   $("f-model").value = said.model || "";
   $("f-budget").value = said.amount ? money(said.amount) : "";
   rows = [];
+  quoteDue = false;
+  quoteNote(null);
   if (draft) await dropQuote(true);
   await show("market");
 }
@@ -219,10 +221,12 @@ async function getQuote(r, haggle) {
   const typed = $("f-budget").value.trim(), budget = typed ? units(typed) : r.price;
   if (!budget) throw new Error("请先把预算改成正确的数字，例如 0.3。");
   if (draft) await dropQuote(true);
+  const due = quoteDue;
+  quoteDue = false;  // what is chosen now counts, unless nothing comes of it
   try {
     draft = await api("quotes", {listing: r.node, revision: r.revision, budget, haggle: Boolean(haggle),
       instead_of: replacing && replacing.order});
-  } catch (error) { return refusedDraft(error); }
+  } catch (error) { quoteDue = due; return refusedDraft(error); }
   showQuote();
   $("quote").scrollIntoView({behavior: "smooth", block: "start"});
 }
@@ -364,6 +368,52 @@ function showQuote() {
   if (!timer.textContent.startsWith("已过期")) quoteTimer = setInterval(tick, 500);
 }
 
+// -- the quote from before the page was opened anew -------------------------------------------------
+// The program still has it. It is due until the program was asked once with success, or until the user chose something else. It is asked for anew
+// before it is shown: it may have ended or been cancelled since. This only shows it: nothing is reserved, signed or paid here.
+let quoteDue = true;
+const quoteTurns = newest(), quoteOpen = d => d.expires_in > 0 && (d.state === "quoted" || d.state === "reserved" && d.held_for > 0);
+async function bringBack(drafts) {
+  const waits = () => quoteDue && !draft && !linkClosed();
+  if (!waits()) return;
+  const mine = quoteTurns.ask(), left = drafts.filter(d => d.state === "quoted" || d.state === "reserved");
+  let ended = false;
+  for (const d of left) {
+    let now;
+    try { now = await api("quotes/" + d.id); } catch (error) {
+      if (!waits() || mine.late()) return;
+      if (error.code === "no_draft") continue;
+      mine.show();
+      return quoteUnread();
+    }
+    if (!waits() || mine.late()) return;
+    if (quoteOpen(now)) { quoteDue = false; draft = now; return showQuote(); }
+    ended ||= now.state === "quoted" || now.state === "reserved";
+  }
+  quoteDue = false;
+  quoteNote(ended ? "上次的报价或预留已过期，没有付款。需要时请重新获取报价。" : null);
+}
+function quoteUnread() {
+  if (!quoteDue || draft || linkClosed()) return;
+  quoteNote("没能读到上次的报价。可能还有一份没付款的报价或预留。读取失败不会取消它，也不会自动付款。", async () => {
+    needLink();
+    $("toast").hidden = true;
+    await loadState();
+    if (quoteDue && !draft) throw new Error("还是没能读到上次的报价，请稍后再试。");
+  });
+}
+/** Where the quote would be, but never in place of a quote or of a refusal. Without a text it goes. */
+function quoteNote(text, again) {
+  const root = $("quote"), old = root.querySelector(".unread");
+  if (!old && root.childElementCount || old && old.said === text) return;
+  root.replaceChildren();
+  if (!text) return;
+  const box = el("div", "panel stack unread", null, root);
+  box.said = text;
+  note(box, text, again && "amber").setAttribute("role", again ? "alert" : "status");
+  if (again) button(el("div", "row", null, box), "重新读取报价", "do", again);
+}
+
 // -- the page ---------------------------------------------------------------------------------------
 // Read with every page and after every payment, and never by itself: an old balance that came last would stay. So it is dropped if a later one is
 // there or if the connection was checked since. An old failure is not told after a later answer of either kind, or its words would take the place of
@@ -372,12 +422,13 @@ const stateTurns = newest(), stateTroubles = newest();
 async function loadState() {
   const mine = stateTurns.ask(), trouble = stateTroubles.ask(), closed = linkClosed();
   let said;
-  try { said = await api("state"); } catch (error) { if (trouble.late()) return null; trouble.show(); throw error; }
+  try { said = await api("state"); } catch (error) { if (trouble.late()) return null; trouble.show(); quoteUnread(); throw error; }
   if (mine.late()) return said;
   mine.show();
   if (!trouble.late()) trouble.show();
   $("who").textContent = "余额 " + usd(said.balance) + " · 我的测试地址 " + brief(said.address);
   if (!closed && linkClosed()) linkTabs();
+  await bringBack(said.drafts);
   return said;
 }
 async function show(name) {
@@ -406,8 +457,4 @@ document.querySelector("nav").addEventListener("keydown", event => {
 });
 for (const id of ["f-model", "f-budget", "f-wait", "f-unmeasured", "f-verified"]) $(id).addEventListener("input", wishChanged);
 button($("again"), "刷新挂牌", "plain", () => loadMarket());
-linkKnown.then(() => show(linkFirst())).then(async () => {
-  if (link === "offline") return;
-  const said = await loadState(), kept = said && said.drafts.find(d => d.state === "reserved" || d.state === "quoted");
-  if (kept && !draft) { draft = kept; showQuote(); }
-}).catch(e => toast(e.message, true));
+linkKnown.then(() => show(linkFirst())).catch(e => toast(e.message, true));

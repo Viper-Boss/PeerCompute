@@ -11,6 +11,7 @@ const read = name => fs.readFileSync(path.join(process.argv[2], name), "utf8"), 
 const code = [/^const DONE = [^;]*;/m, /^let rows = [^;]*;/m].map(line => line.exec(hall)[0]).join("\n") + "\n"
   + ["ui.js", "limit.js", "payment.js", "offline.js", "bill.js", "statement.js", "stream.js", "orders.js"].map(read).join("\n")
   + "\n" + /(?:^const stateTurns = .*\n)?^async function loadState\(\) \{[\s\S]*?^\}/m.exec(hall)[0]
+  + "\nconst bringBack = async () => {}, quoteUnread = () => {};"  // see test_quote_back.cjs
   + "\nObject.assign(this, {api, loadState, checkLink, known: linkKnown, state: () => link});";
 const settle = async () => { for (let i = 0; i < 30; i++) await new Promise(r => setImmediate(r)); };
 const has = balance => ({address: "0x" + "b".repeat(40), balance, drafts: [], now: 1});
