@@ -477,13 +477,18 @@ def test_resume_while_release_incomplete_never_claims_handoff_or_oversells(share
 
     buyer_tx_before = chain.w3.eth.get_transaction_count(env["buyer_key"].address)
     buyer_bal_before = chain.balance(env["buyer_key"].address)
-    alice.resume(guard=True)
+    with pytest.raises(Refused) as err:
+        alice.resume(guard=True)
+    assert err.value.code == "still_paused"
+    assert alice.paused is True
+    assert env["alice_store"].setting("paused") == 1
+    assert alice.open_by_guard is False
     assert alice.handoff_complete is False
     assert alice.releasing_reservations is True
     st = alice.status()
     assert st["capacity"]["inference"]["reserved"] == 1
     assert st["capacity"]["inference"]["pending_releases"] == 1
-    _refused(lambda: buyer.reserve(env["alice_url"], buyer.request_offer(env["alice_url"], PRICE)), "busy")
+    _refused(lambda: buyer.request_offer(env["alice_url"], PRICE), "paused")
     _refused(lambda: buyer.fund(
         env["bob_url"], buyer.request_offer(env["bob_url"], PRICE), "hello", 16, reserve=True
     ), "busy")
@@ -491,6 +496,8 @@ def test_resume_while_release_incomplete_never_claims_handoff_or_oversells(share
     assert chain.balance(env["buyer_key"].address) == buyer_bal_before
 
     monkeypatch.setattr(alice_pool, "_write", real_write)
-    assert alice._slots.flush_cancels() is True
+    alice.resume(guard=True)
+    assert alice.paused is False
+    assert alice._slots.pending_cancels == 0
     assert env["pool"].state()[:2] == (0, 0)
     _buy_and_settle_on_bob(env)

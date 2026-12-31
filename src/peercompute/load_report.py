@@ -70,6 +70,7 @@ class LoadReport:
         self._timeout = timeout  # after which this provider gives up on a run
         self._holds: dict[str, int] = {}  # order -> end of its reservation
         self._pending_cancels: dict[str, int] = {}  # order -> expected expiry still awaiting pool removal
+        self._unverified_until: int | None = None  # latest expiry while pool state could not be fully checked
         self._lock = Lock()
         self._clock, self._wall = clock, wall
         self._active: dict[object, _Run] = {}
@@ -94,28 +95,57 @@ class LoadReport:
     def pending_cancels(self) -> int:
         with self._lock:
             self._prune_pending(self._wall())
-            return len(self._pending_cancels)
+            return len(self._pending_cancels) + (1 if self._unverified_until is not None else 0)
 
     def _prune_pending(self, now: float) -> None:
         """Called under the mutex. Drop pending cancellations once their expiry has passed."""
         for key in [k for k, until in self._pending_cancels.items() if until <= now]:
             del self._pending_cancels[key]
+        if self._unverified_until is not None and self._unverified_until <= now:
+            self._unverified_until = None
+
+    def set_unverified(self, until: int | None) -> None:
+        """Track an upper-bound expiry while shared-pool recovery could not inspect all holds."""
+        with self._lock:
+            now = self._wall()
+            self._prune_pending(now)
+            self._unverified_until = until if (self.pool is not None and until is not None and until > now) else None
+
+    def needs_recovery(self) -> bool:
+        """True while shared-pool recovery still needs to be re-run against the pool."""
+        with self._lock:
+            self._prune_pending(self._wall())
+            return self._unverified_until is not None
 
     def _flush_cancels_locked(self) -> bool:
         """Called under the mutex. Bounded single pass retrying pending pool cancellations."""
         self._prune_pending(self._wall())
         if self.pool is None:
             self._pending_cancels.clear()
+            self._unverified_until = None
             return True
         for key, until in list(self._pending_cancels.items()):
             if self.pool.cancel(key, expected_until=until):
                 self._pending_cancels.pop(key, None)
-        return not self._pending_cancels
+        return not self._pending_cancels and self._unverified_until is None
 
     def flush_cancels(self) -> bool:
         """Retry any pending shared-pool cancellations once. True when none remain."""
         with self._lock:
             return self._flush_cancels_locked()
+
+    def recover_cancel(self, key: str, expected_until: int) -> bool:
+        """Verify an ended hold is absent from the shared pool, or track it as pending without re-reserving."""
+        with self._lock:
+            now = self._wall()
+            self._prune_pending(now)
+            if self.pool is None or expected_until <= now or key in self._holds:
+                return True
+            if self.pool.cancel(key, expected_until=expected_until):
+                self._pending_cancels.pop(key, None)
+                return True
+            self._pending_cancels[key] = expected_until
+            return False
 
     def _reserved(self):
         """Called under the mutex. How many reservations keep a slot right now."""
@@ -123,7 +153,8 @@ class LoadReport:
         for key in [k for k, until in self._holds.items() if until <= now]:
             del self._holds[key]
         self._prune_pending(now)
-        return len(self._holds) + len(self._pending_cancels)
+        count = len(self._holds) + len(self._pending_cancels)
+        return max(count, self.limit) if self._unverified_until is not None else count
 
     def can_start(self) -> bool:
         with self._lock:
@@ -199,6 +230,8 @@ class LoadReport:
         now, ends = self._wall(), []
         if len(self._active) + self._reserved() >= self.limit:
             ends = [*self._holds.values(), *self._pending_cancels.values()]
+            if self._unverified_until is not None:
+                ends.append(self._unverified_until)
             if self._timeout:
                 ends += [now + self._timeout - (self._clock() - run.started) for run in self._active.values()]
         elif self.pool:
