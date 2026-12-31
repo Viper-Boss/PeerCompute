@@ -28,51 +28,63 @@ function amount(units, otherwise = NOT_KNOWN) {
   return node;
 }
 
-// -- the three sums -----------------------------------------------------------------------------------
-const billOrders = n => [n + " 单", n + (n === 1 ? " order" : " orders")];
-/** `scope`: which orders these figures are about, in both languages. */
-function billSum(parent, id, name, scope, s) {
-  const old = $(id), unfolded = old ? old.querySelector("details").open : innerWidth > 760, box = el("section", "panel stack", null, null), title = el("h3", "", null, box);
-  box.id = id;
-  box.setAttribute("aria-label", name.join(" "));
-  both(title, name);
-  both(box, scope, "scope");
-  const paid = el("div", "", null, box);
-  both(paid, ["已结清的订单，你一共付出", "Settled orders: what you paid in all"], "small");
-  el("div", "big num", money(s.settled.cost) + " " + COIN, paid);
-  el("small", "dim num", inUnits(s.settled.cost), paid);
-  const [n, inAll] = billOrders(s.settled.orders);
-  both(paid, [n + "已结清", inAll + " settled"], "small");
-  // What the figure above does not contain. Each line says so by its own words, and stays in sight when there is nothing.
-  const rest = el("dl", "rest", null, box), line = (label, count, value, says, warn) => {
-    both(el("dt", "", null, rest), label);
-    const room = el("dd", "num" + (warn && count ? " warn" : ""), null, rest);
-    both(room, count ? billOrders(count) : ["没有", "none"]);
-    if (count && value) room.append(value);
-    if (count && says) both(room, says, "small");
-  };
-  line(["未结", "Open"], s.open.orders, amount(s.open.locked), ["锁在合约里，还没定给谁，没算进上面", "Locked and not decided yet. Not in the figure above"], true);
-  const least = s.unknown.without_amount, most = s.unknown.at_most;
-  const ceiling = most == null ? null : el("span", "sum");
-  if (ceiling) { both(ceiling, ["最多", "at most"], "small"); ceiling.append(...amount(most).childNodes); }
-  line(["未知", "Unknown"], s.unknown.orders, ceiling, least ? [(most == null ? "" : "另有 ") + least + " 单连上限也不知道。不是 0，也不是已付款，没算进上面", (most == null ? "" : "For ") + least + (most == null ? " without" : " more there is not even") + " an upper bound. Neither zero nor paid. Not in the figure above"]
-    : ["不是 0，也不是已付款，没算进上面", "Neither zero nor paid. Not in the figure above"], true);
-  line(["没有付款", "Not paid"], s.unpaid.orders, null, null);
-  line(["本机记录有缺", "Record missing or damaged"], s.gaps, null, ["已包含在上面各类里，不另外计数", "Already counted in the lines above, not once more"], true);
-  const fold = el("details", "", null, box), inside = el("dl", "", null, (both(el("summary", "", null, fold), ["已结清的钱去了哪里", "Where the settled money went"]), fold));
-  fold.open = unfolded;
-  const part = (label, value, cls) => { both(el("dt", "", null, inside), label); el("dd", "num " + (cls || ""), null, inside).append(amount(value)); };
-  part(["锁入", "Locked"], s.settled.locked);
-  part(["− 退回你的钱包", "− Came back to you"], s.settled.back);
-  if (BigInt(s.settled.kept)) part(["− 在合约里等你领取", "− Kept by the contract for you"], s.settled.kept, "warn");
-  part(["= 你付出", "= You paid"], s.settled.cost, "total");
-  part(["其中卖家净得", "Of that, the sellers' net"], s.settled.seller_net);
-  part(["其中维护费（市场 1%）", "Of that, maintenance (market 1%)"], s.settled.fee);
-  for (const [way, label] of [["market", ["市场", "Market"]], ["direct", ["直连，不收维护费", "Direct, no maintenance"]]]) {
-    const [count, counted] = billOrders(s[way].orders);
-    part([label[0] + "，" + count, label[1] + ", " + counted], s[way].cost);
+// -- the three sums, side by side -------------------------------------------------------------------------
+// One line for each kind of money, one column for each range: whatever is not in the first line is named below it and never added to it.
+const billOrders = n => n ? n + " 单" + (n === 1 ? " order" : " orders") : "没有 none";
+const BILL_LINES = [  // name, what it means, amount, orders. `warn`: money about which something is still open
+  {name: ["你付出", "You paid"], says: ["只算已结清的订单，已扣除退回的钱", "Settled orders only, without what came back"], units: s => s.settled.cost, orders: s => s.settled.orders, main: true},
+  {name: ["未结", "Open"], says: ["锁在合约里，还没定给谁。没有算进“你付出”", "Locked, not decided yet. Not part of “You paid”"], units: s => s.open.locked, orders: s => s.open.orders, warn: true},
+  {name: ["未知", "Unknown"], says: ["付没付、付了多少还不能确定。不是 0，也不算已付款。没有算进“你付出”", "Not certain whether or how much was paid. Neither zero nor paid. Not part of “You paid”"], units: s => s.unknown.at_most, orders: s => s.unknown.orders, warn: true, most: true},
+  {name: ["没有付款", "Not paid"], says: ["确定没有扣钱", "Nothing was taken, that is certain"], orders: s => s.unpaid.orders},
+  {name: ["本机记录有缺", "Record missing or damaged"], says: ["已经在上面各行里，不是另外的订单", "Already in the lines above, no further orders"], orders: s => s.gaps, warn: true}];
+const BILL_PARTS = [  // where the money of the settled orders went
+  {name: ["锁入", "Locked"], units: s => s.settled.locked}, {name: ["− 退回你的钱包", "− Came back to you"], units: s => s.settled.back},
+  {name: ["− 在合约里等你领取", "− Kept by the contract for you"], units: s => s.settled.kept, warn: true}, {name: ["= 你付出", "= You paid"], units: s => s.settled.cost, total: true},
+  {name: ["其中卖家净得", "of that, the sellers' net"], units: s => s.settled.seller_net}, {name: ["其中维护费，市场 1%，直连 0", "of that, maintenance: market 1%, direct 0"], units: s => s.settled.fee},
+  {name: ["市场订单，你付出", "Market orders, you paid"], units: s => s.market.cost, orders: s => s.market.orders}, {name: ["直连订单，你付出", "Direct orders, you paid"], units: s => s.direct.cost, orders: s => s.direct.orders}];
+let billParts = null;  // whether these lines are shown: at first only where there is room
+function billSums(root, columns) {
+  root.replaceChildren();
+  const table = el("table", "sums", null, root), top = el("tr", "", null, el("thead", "", null, table));
+  table.setAttribute("aria-labelledby", "b-title");
+  el("td", "", null, top);
+  for (const c of columns) {
+    const head = el("th", "r", null, top);
+    head.scope = "col"; head.dataset.of = c.id;
+    both(head, c.name); both(head, c.range, "range");
   }
-  parent.append(box);
+  const lines = (list, cls) => {
+    const body = el("tbody", cls, null, table);
+    for (const l of list) {
+      const tr = el("tr", l.main ? "main" : l.total ? "total" : "", null, body), name = el("th", "", null, tr);
+      name.scope = "row";
+      both(name, l.name, "name");
+      if (l.says) both(name, l.says, "says");
+      for (const c of columns) {
+        const td = el("td", "r num", null, tr), n = l.orders ? l.orders(c.sums) : null, units = l.units ? l.units(c.sums) : null;
+        td.dataset.of = c.id;
+        if (l.warn && (n || !l.orders && BigInt(units))) td.classList.add("warn");
+        const count = n == null ? null : el("span", "count", billOrders(n));
+        if (count && l.warn) td.append(count);  // that there are such orders comes first, and then how much it is about
+        if (l.units && !(l.warn && n === 0)) {
+          if (l.most) el("small", "", units == null ? "上限也不知道 no upper bound" : "最多 at most", td);
+          if (units != null) td.append(amount(units));
+          if (l.most && units != null && c.sums.unknown.without_amount) el("small", "", "另 " + c.sums.unknown.without_amount + " 单连上限也不知道 more, no upper bound", td);
+        }
+        if (count && !l.warn) td.append(count);
+      }
+    }
+    return body;
+  };
+  lines(BILL_LINES, "");
+  lines(BILL_PARTS, "parts").id = "b-parts";
+  unfoldParts();
+}
+function unfoldParts() {
+  const more = $("b-more");
+  $("b-parts").hidden = !billParts;
+  more.textContent = billParts ? "收起明细 Hide the details" : "已结清的钱去了哪里 Where the settled money went";
+  more.setAttribute("aria-expanded", String(billParts));
 }
 
 // -- the orders of this page --------------------------------------------------------------------------
@@ -97,7 +109,7 @@ function billRow(body, r) {
   if (says) both(state, says, "small");
   if (BILL_RECORDS[r.record] && !(r.record === "unreadable" && r.why === "unreadable") && !(r.record === "differs" && r.why === "listed_twice")) both(state, BILL_RECORDS[r.record], "small" + (r.record === "older" ? "" : " warn"));
   const none = r.state === "open" ? NOT_YET : NOT_KNOWN;
-  cell(3, "r num").append(amount(r.locked));
+  cell(3, "r num locked").append(amount(r.locked));
   const back = cell(4, "r num");
   back.append(amount(r.back, none));
   if (r.kept != null && BigInt(r.kept)) { const more = el("span", "sum warn", null, back); both(more, ["另在合约里等你领取", "and kept by the contract"], "small"); more.append(...amount(r.kept).childNodes); }
@@ -123,14 +135,14 @@ function billList(root, orders) {
 /** Everything that takes the keyboard is made once and stays: only words and numbers change around it. */
 function billFrame(root) {
   if ($("b-where")) return;
-  const top = el("div", "panel stack", null, root), head = el("div", "row spread", null, top), title = el("div", "", null, head);
+  const head = el("div", "row spread", null, root), title = el("div", "", null, head);
+  head.id = "b-head";
   both(el("h2", "", null, title), ["账单", "Bill"]).parentNode.id = "b-title";
   $("b-title").tabIndex = -1;
   el("p", "dim small num", null, title).id = "b-as-of";
   button(head, BILL_AGAIN, "plain", () => loadBill({page: "1"}, true)).id = "b-again";
-  both(top, ["金额以" + COIN + "计，小字是最小单位的整数，1 个最小单位 = 0.000001。金额来自本机测试链。本页只读，不付款、不授权、不改动订单。",
-    "Amounts are in the simulated coin. The small figures are whole numbers of its smallest unit, 0.000001. They come from the test chain. This page only reads: it pays, allows and changes nothing."], "small");
-  el("div", "", null, root).id = "b-sums";
+  both(title, ["金额以" + COIN + " 计，来自本机测试链；小字是最小单位的整数，1 = 0.000001。本页只读，不会付款。",
+    "Amounts in the simulated coin, from the test chain. Small figures: whole numbers of the smallest unit, 1 = 0.000001. This page only reads and never pays."], "small");
   const wish = el("div", "", null, root);
   wish.id = "b-wish"; wish.setAttribute("role", "group"); wish.setAttribute("aria-label", "筛选 Filter");
   const choose = (name, label, options) => {
@@ -142,6 +154,12 @@ function billFrame(root) {
   };
   for (const [name, label, options] of BILL_PICKS) choose(name, label, Object.entries(options).map(([value, words]) => [value, words.join(" ")]));
   choose("size", ["每页", "Per page"], BILL_SIZES.map(n => [String(n), n + " 单 orders"]));
+  const sums = el("section", "panel", null, root);
+  sums.setAttribute("aria-label", "三种合计 Three sums");
+  el("div", "", null, sums).id = "b-sums";
+  const more = button(sums, "", "link", () => { billParts = !billParts; unfoldParts(); });
+  more.id = "b-more"; more.setAttribute("aria-controls", "b-parts");
+  if (billParts == null) billParts = innerWidth > 760;
   const pager = (above, id) => {
     const row = el("nav", "row pager", null, root);
     row.setAttribute("aria-label", "翻页 Pages"); row.id = id;
@@ -165,12 +183,11 @@ function showBill(said) {
   const {number, pages, from, to} = said.page, f = said.filter, all = said.sums.all, some = said.sums.filter, plain = BILL_PICKS.every(([name]) => f[name] === "all");
   $("b-as-of").textContent = "";
   both($("b-as-of"), ["截至区块 " + said.block + "，" + moment(said.as_of) + "。买家 " + brief(said.address), "Up to block " + said.block + ". What happens later is here after “Load again”"]);
-  const sums = $("b-sums"), old = [...sums.children];
   const picked = i => BILL_PICKS.filter(([name]) => f[name] !== "all").map(([name, , words]) => words[f[name]][i]).join(i ? ", " : "，");
-  billSum(sums, "b-all", ["全部历史", "Everything"], ["全部 " + all.orders + " 单，截至区块 " + said.block, "all " + all.orders + " orders up to block " + said.block], all);
-  billSum(sums, "b-filter", ["当前筛选", "This filter"], plain ? ["没有筛选，和全部历史相同，" + some.orders + " 单", "no filter: the same " + some.orders + " orders"] : [picked(0) + "，" + some.orders + " 单", picked(1) + ", " + some.orders + " of " + all.orders + " orders"], some);
-  billSum(sums, "b-page", ["本页", "This page"], to ? ["只有第 " + from + "–" + to + " 单", "only orders " + from + "–" + to + " of the " + some.orders + " in this filter"] : ["没有订单", "no orders"], said.sums.page);
-  old.forEach(n => n.remove());
+  billSums($("b-sums"), [
+    {id: "all", name: ["全部历史", "Everything"], range: ["共 " + all.orders + " 单，到区块 " + said.block, "all " + all.orders + ", up to block " + said.block], sums: all},
+    {id: "filter", name: ["当前筛选", "This filter"], range: plain ? ["没有筛选，同全部历史", "no filter: everything"] : [picked(0) + "，共 " + some.orders + " 单", picked(1) + ", " + some.orders + " in all"], sums: some},
+    {id: "page", name: ["本页", "This page"], range: to ? ["只有第 " + from + "–" + to + " 单", "only orders " + from + "–" + to] : ["没有订单", "no orders"], sums: said.sums.page}]);
   for (const [name] of BILL_PICKS) $("b-" + name).value = f[name];
   $("b-size").value = String(said.page.size);
   $("b-where").textContent = "";

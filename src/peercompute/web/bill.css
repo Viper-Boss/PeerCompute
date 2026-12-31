@@ -1,16 +1,18 @@
 /* The page 账单 Bill (web/bill.js). Colours and type are those of ui.css. */
 .sum,.sum>* {display:block} .sum small {font-size:12px; line-height:1.4} .sum.unsure>.two {color:var(--warn)} .sum.unsure small,.warn small {color:inherit}
 .warn {color:var(--warn)}
-#bill h2 .two,#bill h3 .two {line-height:1.3} #bill h2 small,#bill h3 small {font-weight:400}
-#b-title:focus {outline:0} #b-as-of {margin-top:6px}
+#b-title:focus {outline:0} #b-title .two>* {display:inline} #b-title small {font-size:15px; font-weight:400; margin-left:8px}
+#b-head {margin-bottom:16px; align-items:flex-start} #b-head>div {flex:1 1 300px} #b-head .small {margin-top:4px}
 
-/* three sums, side by side, each with its own name and range */
-#b-sums {display:grid; grid-template-columns:repeat(3,1fr); gap:16px; margin-bottom:16px; align-items:start}
-#b-sums .panel {margin:0; border-top:3px solid var(--edge)} #b-sums #b-all {border-color:var(--teal)} #b-sums #b-page {border-top-style:dashed}
-#b-sums .scope {color:var(--teal); font-size:14px} #b-sums #b-filter .scope,#b-sums #b-page .scope {color:var(--ink)}
-#b-sums .big {margin-top:2px} #b-sums .big+small {display:block; margin-bottom:6px}
-#b-sums dt {padding-right:12px} #b-sums dd .sum,#b-sums dd .two {margin-left:auto} #b-sums .rest .small {max-width:19em; font-size:12.5px}
-#b-sums .total {font-weight:600; font-size:15px}
+/* three sums, side by side, each below its own name and range */
+.sums {table-layout:fixed} .sums :is(th,td):first-child {width:34%} .sums :is(th,td) {padding:10px 14px}
+.sums thead th {color:var(--ink); font-size:15px; font-weight:600; border-bottom:2px solid var(--edge)} .sums thead th small {font-weight:400}
+.sums .range {margin-top:4px; font-size:13px; font-weight:400} .sums [data-of=all] {background:#1a2838} .sums thead [data-of=all] {border-radius:8px 8px 0 0}
+.sums tbody th .name {color:var(--ink); font-size:14.5px; font-weight:600} .sums .name>* {display:inline} .sums .name small {font-weight:400; margin-left:7px}
+.sums .says,.sums .says small {font-weight:400} .sums .says {font-size:12.5px; margin-top:2px; line-height:1.45} .sums td>small,.count {display:block; font-size:12.5px; line-height:1.4}
+.sums .sum:not(.unsure) {display:flex; flex-flow:row-reverse wrap; align-items:baseline; justify-content:flex-start; gap:0 8px}
+.sums .main .sum>span {font-size:21px; font-weight:600; line-height:1.25} .sums .parts :is(th,td) {padding-block:5px} .sums .parts .name {font-weight:400; font-size:14px} .sums .total :is(.name,.sum) {font-weight:600}
+#b-more {margin-top:10px; font-size:14px; min-height:36px}
 
 #b-wish {display:grid; grid-template-columns:1.4fr 1.2fr 1.2fr 1fr; gap:12px 14px; margin-bottom:12px} #b-wish label .two>* {display:inline} #b-wish label small {margin-left:5px}
 .pager {margin-block:12px; gap:8px 10px} #b-pages {scroll-margin-top:44px} #bill .pager {display:flex; overflow:visible; padding:0; margin-inline:0; order:0; align-self:auto} #b-where {margin-right:auto; font-weight:600} #b-where small {font-weight:400}
@@ -25,16 +27,21 @@ table.bill {background:var(--face); border-radius:10px; border-collapse:separate
 .bill .r .sum+.sum {margin-top:6px} .bill .paid .sum:first-child>span:first-child {font-size:16px; font-weight:600}
 .bill tr:is([data-state=open],[data-state=unknown])>:first-child {box-shadow:inset 3px 0 0 var(--warn)}
 
-@media (max-width:1100px) {#b-sums {grid-template-columns:1fr}}
 @media (max-width:760px) {
+  /* the name of a line goes above its three figures */
+  #b-sums .sums {display:block} #b-sums .sums thead {position:static; width:auto; height:auto; overflow:visible; clip-path:none; display:block}
+  #b-sums .sums tbody:not([hidden]) {display:block} #b-sums .sums tr {display:grid; grid-template-columns:repeat(3,1fr); padding:0; border-bottom:1px solid var(--line)}
+  #b-sums .sums :is(th,td) {display:block; width:auto; border:0; padding:4px 6px 10px; text-align:right} #b-sums .sums td::before {display:none} #b-sums .sums thead td {display:none}
+  #b-sums .sums tbody th {grid-column:1/-1; text-align:left; padding:10px 0 0} #b-sums .sums .main .sum>span {font-size:17px} #b-sums .sums thead {border-bottom:2px solid var(--edge)} #b-sums .sums .range {font-size:12px}
+  #b-more {min-height:44px}
   #b-wish {grid-template-columns:1fr 1fr} #b-wish select {min-height:44px}
   #bill .pager {display:grid; grid-template-columns:1fr 1fr} #bill .pager button {min-height:44px} #b-where {grid-column:1/-1}
   #bill table.bill {display:block; background:none} #bill .bill tbody {display:block}
-  #bill .bill tbody tr {display:grid; grid-template-columns:repeat(4,1fr); gap:12px 10px; background:var(--face); border:0; border-radius:10px; padding:14px 16px; margin-bottom:12px}
+  #bill .bill tbody tr {display:grid; grid-template-columns:repeat(6,1fr); gap:12px 10px; background:var(--face); border:0; border-radius:10px; padding:14px 16px; margin-bottom:12px}
   #bill .bill tbody :is(th,td) {display:block; padding:0; border:0; text-align:left; max-width:none}
   #bill .bill tbody td::before {content:attr(data-k); display:block; font-size:12px; line-height:1.35; color:var(--dim)}
-  #bill .bill .what {grid-column:1/-1; order:-4} #bill .bill .how {grid-column:span 2; order:-3} #bill .bill .when {grid-column:span 2; order:-2; white-space:normal}
-  #bill .bill .paid {grid-column:span 2; order:-1} #bill .bill .r {grid-column:span 2}
+  #bill .bill .what {grid-column:1/-1; order:-4} #bill .bill .how {grid-column:span 3; order:-3} #bill .bill .when {grid-column:span 3; order:-2; white-space:normal}
+  #bill .bill .r {grid-column:span 2} #bill .bill .paid,#bill .bill .locked {grid-column:span 3; order:-1}
   #bill .bill tr>:first-child {box-shadow:none} #bill .bill tr:is([data-state=open],[data-state=unknown]) {box-shadow:inset 3px 0 0 var(--warn)}
   .bill .what .link {min-height:36px}
 }
