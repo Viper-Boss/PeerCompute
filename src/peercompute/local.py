@@ -49,7 +49,7 @@ def _restrict_windows_acl(path: str) -> None:
 
 
 def _patiently(action):
-    """Windows refuses to open or replace a file at the very moment another program uses it; then try again."""
+    """Windows refuses to open, replace or remove a file at the very moment another program uses it; then try again."""
     stop = time.monotonic() + 5
     while True:
         try:
@@ -76,6 +76,11 @@ def write_private(path: Path, text: str, exclusive: bool = False) -> None:
     temporary = path.with_name(f".{path.name}.{secrets.token_hex(4)}")
     write_private(temporary, text, exclusive=True)
     _patiently(lambda: os.replace(temporary, path))
+
+
+def remove_private(path: Path) -> None:
+    """Also while somebody reads it, as a page does all the time. Nothing to remove is fine, too."""
+    _patiently(lambda: path.unlink(missing_ok=True))
 
 
 def hold_lock(path: Path, wait: float = 0, *, strict: bool = False, pause: float = 0.05) -> int:

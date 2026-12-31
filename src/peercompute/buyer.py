@@ -16,7 +16,7 @@ from . import exposure, losslimit, payment, recovery
 from .backends import is_loopback
 from .chain import UNREACHABLE, Chain, ChainError, NotSigned, Order, Refused, Unsure
 from .fleet import SeatProof, check_proof
-from .local import file_lock, read_private, write_private
+from .local import file_lock, read_private, remove_private, write_private
 from .protocol import (
     CHAIN_ID,
     NOWHERE,
@@ -475,7 +475,7 @@ class BuyerService:
                         # The slot is given back and this quote gets no other. Nothing is left to resume, unless an
                         # authorisation got no answer: then the record stays, so that nobody forgets about it.
                         if not (payment.allowing(self.home, self.chain, purchase.order_id, recorded) if first else self.chain.sending()):
-                            (self.orders / f"{purchase.order_id}.json").unlink(missing_ok=True)
+                            remove_private(self.orders / f"{purchase.order_id}.json")
                 raise
         else:
             purchase.fund_tx = self.chain.find_fund_tx(purchase.order_id)
@@ -494,7 +494,7 @@ class BuyerService:
         purchase.payment_sent = False
         self._write(purchase)
         if reserved:
-            (self.orders / f"{purchase.order_id}.json").unlink(missing_ok=True)
+            remove_private(self.orders / f"{purchase.order_id}.json")
             with suppress(BuyerError, ChainError, ConnectionError, *UNREACHABLE):
                 self.release(purchase.url, purchase.order_id)
 

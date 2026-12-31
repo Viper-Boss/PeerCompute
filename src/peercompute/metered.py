@@ -34,7 +34,7 @@ from .buyer import (
 from .chain import UNREACHABLE, ChainError, MeteredChain, NotSigned, Refused, Unsure
 from .compat import Incompatible, agree
 from .fleet import SeatProof, check_proof
-from .local import file_lock, read_private, write_private
+from .local import file_lock, read_private, remove_private, write_private
 from .protocol import (
     CHAIN_ID,
     FINISH,
@@ -479,7 +479,7 @@ class MeteredBuyer:
         """Certainly nothing was paid: the slot goes back and no record is left."""
         with suppress(BuyerError, ConnectionError, ChainError, *UNREACHABLE):
             self.stop(stream)
-        (self.orders / f"{stream.order_id}.json").unlink(missing_ok=True)
+        remove_private(self.orders / f"{stream.order_id}.json")
 
     def _check_seat(self, stream: Stream, seats: str) -> None:
         fetch = ResultFetch(orderId=stream.order_id, issuedAt=self.chain.now())

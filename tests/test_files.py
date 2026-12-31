@@ -3,10 +3,14 @@
 import os
 import subprocess
 import sys
+import threading
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from peercompute.local import LockedError, file_lock, load_or_create_key, load_or_create_token, write_private
+from peercompute import local
+from peercompute.local import LockedError, file_lock, load_or_create_key, load_or_create_token, read_private, remove_private, write_private
 from peercompute.store import Store
 
 WINDOWS = os.name == "nt"
@@ -107,3 +111,53 @@ def test_lock_between_programs_ends_with_its_holder(tmp_path):
         holder.communicate()
     with file_lock(path, 5):
         pass
+
+
+def test_a_record_is_removed_although_somebody_reads_it(tmp_path):
+    """Windows refuses that for a moment. An order that was certainly not paid was then reported as an unreachable chain."""
+    path, over, found = tmp_path / "0x1.json", threading.Event(), []
+
+    def look():
+        while not over.is_set():
+            try:
+                found.append(read_private(path))
+            except FileNotFoundError:
+                pass
+
+    readers = [threading.Thread(target=look) for _ in range(3)]
+    for reader in readers:
+        reader.start()
+    try:
+        for _ in range(200):
+            write_private(path, "a record")
+            remove_private(path)
+            assert not path.exists()
+    finally:
+        over.set()
+        for reader in readers:
+            reader.join(10)
+    assert set(found) <= {"a record"}
+    remove_private(path)  # nothing there is fine
+
+
+@pytest.mark.parametrize("system", ["nt", "posix"])
+def test_only_windows_is_asked_again(monkeypatch, system):
+    asked = []
+
+    def busy(missing_ok):
+        asked.append(missing_ok)
+        if len(asked) < 3:
+            raise PermissionError("another program has it")
+
+    monkeypatch.setattr(local, "os", SimpleNamespace(name=system))
+    if system == "nt":
+        remove_private(SimpleNamespace(unlink=busy))
+        assert asked == [True] * 3
+    else:
+        with pytest.raises(PermissionError):
+            remove_private(SimpleNamespace(unlink=busy))
+
+
+@pytest.mark.parametrize("name", ["buyer", "metered", "losslimit"])
+def test_no_private_record_is_removed_in_another_way(name):
+    assert ".unlink(" not in (Path(local.__file__).parent / f"{name}.py").read_text(encoding="utf-8")
