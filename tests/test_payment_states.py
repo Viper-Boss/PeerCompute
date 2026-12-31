@@ -409,7 +409,8 @@ def test_fixed_price_without_a_record_says_the_same(fair, monkeypatch):  # noqa:
     try:
         monkeypatch.setattr(fair.chain, "approve", lambda amount: (real(amount), losslimit.save(fair.home, BuyerLimit(0, False)))[0])
         order = page.post(f"quotes/{page.quote()['id']}/pay", page.wanted())["order"]
-        view = page.wait(order, "failed")
+        page.wait(order, "failed")
+        view = page.get("orders/" + order)  # again: the look before may have read the record just before it was removed, and says "None" then
         paid = view["payment"]
         assert (view["state"], paid["state"], paid["allowance"], paid["code"], paid["final"]) == (
             "unpaid", "authorised_unpaid", str(PRICE), "over_loss_limit", True)
