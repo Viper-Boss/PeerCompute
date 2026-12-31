@@ -53,6 +53,10 @@ LIST_MISSING = ("本机的请求清单（requests.sqlite）不见了，而这个
                 "所以现在不接新单，也不重发请求。这次没有签名，也没有付款；这个请求以前是否付过款无法判断，请在订单列表里核对。"
                 "旧订单仍可查看、确认、争议和退款。请保留这个文件夹，不要删除任何东西；关闭使用它的程序，把同一时期备份里的 requests.sqlite "
                 "放回去，再重新启动。较早的备份会漏掉之后的订单。")
+LIST_BEHIND = ("本机的请求清单（requests.sqlite）不完整：有按量订单已经付款或可能已付款，清单里却没有对应的请求。可能是放回了较早的备份，或旧版程序新建了空清单。"
+               "同一个请求可能会再付一次款，也算不出总额度用了多少，所以现在不接新单，也不重发请求。这次没有签名，也没有付款；"
+               "这个请求以前是否付过款，请在订单列表里核对。旧订单仍可查看、确认、争议和退款。程序不会改写或重建清单。请保留这个文件夹，不要删除任何东西；"
+               "关闭使用它的程序，先另存现在的 requests.sqlite，再放回与订单文件同一时期的备份，然后重新启动。")
 
 
 @dataclass(frozen=True)
@@ -135,7 +139,7 @@ class Requests:
         self.buyers = {kind.name: kind(contract, home, client) for kind, contract in kinds if contract}
         self._lock, self._order_locks = threading.RLock(), {}
         self._pool = ThreadPoolExecutor(workers, thread_name_prefix="api")
-        self._only, self._shown = None, Shown()
+        self._only, self._shown, self._agreed = None, Shown(), set()
         home.mkdir(parents=True, exist_ok=True)
         # `market api` writes its key after this list, so where the key is there was a list. An empty one in its place would look like a
         # folder in which nothing was paid yet. Then nothing is written, and nothing new is ordered. The key is not read here.
@@ -156,6 +160,31 @@ class Requests:
         """Before anything new, and before a figure or an answer that only the list could give."""
         if self.missing:
             raise Problem("list_missing", LIST_MISSING, 409)
+        if self._left_out():
+            raise Problem("list_behind", LIST_BEHIND, 409)
+
+    def _left_out(self) -> bool:
+        """Whether an order was paid for a request that is not on the list. Then it is an older one, or was begun anew.
+
+        The record of an order paid by use names the request that led to it, if one did, and the list had both before that record was
+        written. So the records are looked for first. An order with a fixed price does not say where it came from: nothing is guessed."""
+        there = [(buyer, path.stem) for buyer in self.buyers.values() for path in payment.records(self.home, buyer.folder) or ()
+                 if path.stem not in self._agreed]
+        listed = there and set(self._sql("SELECT key, order_id FROM requests"))
+        for buyer, order_id in there:
+            try:
+                stream = buyer.record(order_id)
+            except BuyerError:  # damaged, or of another market: it says nothing about this list
+                continue
+            if stream is None:
+                continue
+            if stream.key is None or (stream.key, order_id) in listed:
+                self._agreed.add(order_id)  # the key in a record never changes, so it need not be read again
+                continue
+            if buyer.chain.order(order_id).state != "None" or stream.payment_sent and not failover.passed(
+                    stream.offer.quote.expiresAt, buyer.chain.block_time()):
+                return True
+        return False
 
     def _alone(self, then: str) -> None:
         """Only one program at a time may order from this folder, or two of them could pay for the same key. It keeps the folder until it
@@ -556,8 +585,8 @@ class Requests:
                 found.append({"order": order_id, "state": "unknown", "actions": [], "trouble": explain(error).message,
                               "payment": payment.cannot_be_asked(order_id, code=explain(error).code)})
         used = None
-        with suppress(ChainError, *UNREACHABLE):  # the orders are named all the same
-            used = self.used() if self.buyers and not self.missing else None
+        with suppress(ChainError, Problem, *UNREACHABLE):  # the orders are named all the same
+            used = self.used() if self.buyers else None
         return {"offered": bool(self.buyers), "orders": found, "total": len(newest) - gone, "used": used,
                 "gas": self._gas() if self.buyers else None, "allowances": look.allowances(self.chain)}
 
@@ -583,13 +612,13 @@ class Requests:
         """Of a request made a moment ago, with the text so far. For the page of its owner."""
         job = self.jobs.get(self._named(key))
         if job is None:
-            self.require_list()  # the page takes "no record" for "not paid"
             for kind, order_id in self._sql("SELECT kind, order_id FROM requests WHERE key=?", self._named(key)):
                 if kind in self.buyers and (stream := self.buyers[kind].record(order_id)):  # from before a restart
                     view, paid = self._looked_at(order_id, int(stream.offer.cap))
                     words, code = of_payment(paid, None) if view else (UNREACHED, "unreachable")
                     return {"order": order_id, "text": stream.text, "over": True, "trouble": words, **({"code": code} if code else {}),
                             "view": view, "payment": paid}
+            self.require_list()  # the page takes "no record" for "not paid"
             raise Problem("no_record", "本机没有这个请求的记录。", 404)
         over, order = job.over, job.order if job.stream or job.over and job.kind in self.buyers else None
         view, paid = self._looked_at(order, job.asked) if order else (None, self._unpaid(job, over))
