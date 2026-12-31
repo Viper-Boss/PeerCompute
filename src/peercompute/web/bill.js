@@ -12,7 +12,7 @@ const BILL_WHY = {maybe_paid: ["付款已经发出，还不知道有没有成功
   unreadable: ["本机记录已损坏，测试链上也查不到", "The record here is damaged, and the test chain does not know the order"], other_contract: ["属于这条测试链以外的合约", "It belongs to a contract outside this test chain"],
   unreachable: ["测试链没有回应", "The test chain did not answer"], does_not_add_up: ["链上的金额互相对不上", "The amounts on the chain contradict each other"], listed_twice: ["本机有两份不同的记录", "There are two different records of it here"]};
 const BILL_RECORDS = {missing: ["本机没有这一单的记录，金额来自测试链", "No record here. The amounts come from the test chain"], unreadable: ["本机记录已损坏", "The record here is damaged"],
-  older: ["较早版本的记录", "Record of an earlier version"], differs: ["本机有两份不同的记录，金额来自测试链", "Two different records here. The amounts come from the test chain"]};
+  older: ["本机记录比测试链旧，金额以测试链为准", "The record here is behind the test chain. The amounts come from the chain"], differs: ["本机有两份不同的记录，金额来自测试链", "Two different records here. The amounts come from the test chain"]};
 const NOT_KNOWN = ["未知", "unknown"], NOT_YET = ["未结", "open"];
 const BILL_AGAIN = "重新载入 Load again";
 // What is on the page, what was asked for last, and the number of that question: an answer to an earlier one comes too late.
