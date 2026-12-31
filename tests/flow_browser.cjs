@@ -1,5 +1,5 @@
 // One buyer and one page all the way through, in one width: pays with the simulated wallet, loses the answer to a payment, has the hall killed and
-// started without the chain, connects by hand, agrees too late to a question from before the break, and confirms anew. After every step the line
+// started without the chain, connects by hand, loses two orders for which the wallet was still asking when the line broke, and confirms anew. After every step the line
 // to the chain says how many transactions were sent, and the bill on the page has to fit. The single cases are in payment, retry, shared, wallet
 // and offline_browser.cjs. scripts/browser_acceptance.py starts this in both widths and reads the chain by itself. Not part of CI: needs Playwright.
 //   uv run python scripts/hall_demo.py --wallet --line --json urls.json
@@ -97,6 +97,14 @@ async function main() {
     await page.getByRole("button", {name: "核对并锁款"}).click();
     await agree(page, twice);
   }
+  async function pressByUse(question) {
+    await tab("找算力");
+    await offer("0.25").getByRole("button", {name: "流式提问（按量）"}).click();
+    await page.locator("#s-text").fill(question);
+    await page.locator("#s-most").fill("40");
+    await page.getByRole("button", {name: "核对并开始"}).click();
+    await agree(page);
+  }
   const value = name => wallet.getByText(name, {exact: true}).locator("xpath=following-sibling::*[1]").innerText();
   const question = async price => {  // what the wallet asks before a payment
     await wallet.getByText("模拟钱包：确认付款").waitFor({timeout: 30000});
@@ -118,12 +126,7 @@ async function main() {
   const coins = async () => BigInt((await api("state")).balance), before = await coins();
 
   await step("paid once with the simulated wallet", true, async () => {
-    await tab("找算力");
-    await offer("0.25").getByRole("button", {name: "流式提问（按量）"}).click();
-    await page.locator("#s-text").fill("示例问题：什么是哈希？");
-    await page.locator("#s-most").fill("40");
-    await page.getByRole("button", {name: "核对并开始"}).click();
-    await agree(page);
+    await pressByUse("示例问题：什么是哈希？");
     await question();
     await fine("the question of the wallet");
     if (folder) await masked(page, wallet, path.join(folder, "flow-wallet-" + look + ".png"));
@@ -230,34 +233,53 @@ async function main() {
   });
 
   const later = "示例问题：什么是签名？";
-  await step("an agreement from before the break pays nothing", false, async () => {
-    await press("0.25", later);
-    await question("0.25");
-    const plan = await pending();
+  /** The line breaks while the wallet asks. The question is over then, for good: it does not come up again, and no answer to it counts. */
+  async function broken(price) {
+    await question(price);
+    const plan = await pending(), old = {id: plan.id, mark: plan.mark, agreed: true};
     await line("cut");
     await is("lost");
     await wallet.waitFor({state: "detached", timeout: 30000});
-    assert.deepEqual(await past("wallet/decide", {id: plan.id, mark: plan.mark, agreed: true}), [503, "lost", "read_only"]);
+    assert.deepEqual(await past("wallet/decide", old), [503, "lost", "read_only"]);
     await refused("lost");
     await sent("lost");
     await line("mend");
     asked = [];
     await nothing("mended, and not checked");
+    let shown = 0;
     await connect(page);
-    // The wallet still has its question, and the page shows it again. Whoever agrees now, agrees too late
-    await question("0.25");
-    assert.deepEqual([(await pending()).id, (await pending()).order], [plan.id, plan.order], "the same question as before");
-    if (folder) await masked(page, wallet, path.join(folder, "flow-too-late-" + look + ".png"));
-    await sent("asked again");
-    await sign(page);
-    const card = order(plan.order).locator(".payment");
-    await card.getByText("这一步是断开前开始的，已经停止，重连后不会自动继续").waitFor({timeout: 30000});
-    assert.match(await card.innerText(), /没有付款[\s\S]*begun before the connection was lost[\s\S]*Nothing was paid/);
-    const {payment} = await api("orders/" + plan.order);
-    assert.deepEqual([payment.code, payment.charged, payment.allowance, payment.next], ["interrupted", "0", "0", "order_again"]);
+    for (const end = Date.now() + QUIET; Date.now() < end; await pause(100)) shown += await wallet.count();  // the page asks the wallet every 0.7 s
+    assert.deepEqual([shown, await pending()], [0, null], "the old question comes up again");
+    assert.deepEqual(await past("wallet/decide", old), [409, "online", "wallet_over"], "the old question takes an answer");
     asked = [];
     await nothing("agreed too late");
-    assert.equal(await pending(), null, "the wallet asks no more");
+    return plan.order;
+  }
+  const over = ({code, charged, allowance, next}) => assert.deepEqual([code, charged, allowance, next], ["interrupted", "0", "0", "order_again"]);
+  const STOPPED = "这一步是断开前开始的，已经停止，重连后不会自动继续";
+  await step("what the wallet asked before the break is over", false, async () => {
+    // By use. The page may have put the question whether it was paid in sight, which only looks
+    await pressByUse("示例问题：什么是区块？");
+    const key = await page.waitForFunction(() => unsettled).then(h => h.jsonValue());
+    await broken();
+    const said = await api("streams/request/" + key), live = page.locator("#s-live .payment").getByText(STOPPED), doubt = page.locator(".doubt");
+    assert.equal(said.over, true);
+    over(said.payment);
+    await live.or(doubt).first().waitFor({timeout: 30000});
+    if (await doubt.count()) {
+      await doubt.getByRole("button", {name: "去核实"}).click();
+      await told.getByText(/没有生效[\s\S]*没有付款/).waitFor({timeout: 30000});
+    }
+    assert.equal(await doubt.count(), 0);
+    await sent("by use");
+    await picture("interrupted-by-use");
+
+    // At a fixed price
+    await press("0.25", later);
+    const id = await broken("0.25"), card = order(id).locator(".payment");
+    await card.getByText(STOPPED).waitFor({timeout: 30000});
+    assert.match(await card.innerText(), /没有付款[\s\S]*begun before the connection was lost[\s\S]*Nothing was paid/);
+    over((await api("orders/" + id)).payment);
     await fine("interrupted");
     await picture("interrupted");
   });

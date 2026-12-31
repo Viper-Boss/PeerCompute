@@ -40,10 +40,10 @@ One buyer and one page go through six steps in order. After each step the number
 | 2. The answer to a payment is lost | Press "look up this order" several times, then send the same question to another seller | First "payment unknown" with the order number. Looking up sends no transaction, the second order is refused, and in the end the one payment is found |
 | 3. Start offline | Cut the test chain, kill the hall and start it again | Read only. The kept bill shows its time, and the amounts are as before. Requests past the page, straight to the program, are refused, too |
 | 4. Connect by hand | Check while it is still cut, then again once it is mended | The first check fails. Once it is mended, nothing happens until somebody presses the button. Nothing goes on by itself after it passed |
-| 5. The old intention counts no more | Cut the chain while the wallet asks, mend it, check, and only then agree to that old question | The order has stopped: no transaction, no payment |
+| 5. The old intention counts no more | Cut the chain while the wallet asks, mend it and check. Then agree past the page, with the number of the old question. Once by use and once at a fixed price | The old question does not come up after the check, and the late agreement is refused. Both orders have stopped: no transaction, no payment, no allowance left |
 | 6. Confirm anew | Order again, with a double click on every button that can take one | The wallet asks anew, and it is paid once |
 
-In step 5 the old question of the wallet appears again after the check, because the wallet still waits for an answer. Its window does not say that the question is out of date, and still says that agreeing signs two transactions. In fact agreeing sends nothing, and the page then says that this step was begun before the connection was lost and has stopped.
+For the orders that stopped in step 5, the page says that they were begun before the connection was lost, have stopped, and can be ordered again.
 
 Step 6 uses another seller. The first one keeps the place of the stopped order for a while and does not give the same buyer a second one meanwhile.
 
