@@ -110,6 +110,7 @@ class ProviderService:
         self._service = service_of(config.terms.hash(), config.offer.delivery_window, config.offer.review_window)
         self.desk = Desk(self)
         self._pausing = threading.Lock()
+        self._releasing = 0
         # "open", "paused" or, for a moment while resuming, "switching". A pause survives a restart.
         self._mode = "paused" if store.setting("paused") else "open"
         self.owner_reachable: Callable[[], bool] = lambda: True  # whether the owner could pause this program right now
@@ -201,20 +202,44 @@ class ProviderService:
     def open_by_guard(self) -> bool:
         return self.guard is not None and self._mode == "open"
 
-    def close_for_owner(self) -> None:
-        """Stop at once, without the chain. Unpaid reservations end; `sweep` refunds what was paid and not started;
-        a running answer is finished and delivered."""
-        if self.paused:
-            return
+    @property
+    def releasing_reservations(self) -> bool:
         with self._pausing:
-            if not self.paused:
-                self.store.put("paused_by_guard", 1)
-                self.paused = True
+            active = self._releasing > 0
+        return active or self._slots.pending_cancels > 0
+
+    @property
+    def handoff_complete(self) -> bool:
+        return self.paused and not self.releasing_reservations and self._slots.reserved == 0
+
+    def _needs_handoff_release(self) -> bool:
+        return bool(self._slots.reserved or self._slots.pending_cancels)
+
+    def _release_unpaid_reservations(self) -> None:
         with self._reserving:
+            self._slots.flush_cancels()
             for order_id in self.store.end_all_reservations(int(time.time())):
                 self._slots.cancel(order_id)
                 self._leave_seat(order_id)
-        self._slots.leave()
+
+    def close_for_owner(self, *, retry: bool = True) -> None:
+        """Stop at once, without the chain. Unpaid reservations end; `sweep` refunds what was paid and not started;
+        a running answer is finished and delivered."""
+        with self._pausing:
+            if not self.paused:
+                self._releasing += 1
+                self.store.put("paused_by_guard", 1)
+                self.paused = True
+            elif retry and self._releasing == 0 and self._needs_handoff_release():
+                self._releasing += 1
+            else:
+                return
+        try:
+            self._release_unpaid_reservations()
+            self._slots.leave()
+        finally:
+            with self._pausing:
+                self._releasing -= 1
 
     def open_for_guard(self) -> bool:
         """False if the owner has paused it, or if the end of the pause cannot be settled with the chain."""
@@ -264,6 +289,8 @@ class ProviderService:
             if self.guard is not None and not guard:  # the owner allows it again; the guard decides when
                 self.store.put("paused_by_guard", 1)
                 return
+            if self._releasing > 0:
+                raise Refused(503, "still_paused", "closing previous reservations; retry")
             try:
                 for order_id in self.store.quoted_ids():  # the slow part, still paused
                     if self.chain.order(order_id).state == "Funded":
@@ -275,6 +302,7 @@ class ProviderService:
                 self._mode = "paused"
                 log.warning("still paused: cannot check paid orders: %s", type(error).__name__)
                 raise Refused(503, "still_paused", "cannot check paid orders on the test chain; retry") from None
+            self._slots.flush_cancels()
             self._slots.back()
             self._mode = "open"
             log.info("taking orders again, for payments after block %s", block)
@@ -590,6 +618,7 @@ class ProviderService:
                     "limit": self._slots.limit,
                     "used": slots,
                     "reserved": reserved,
+                    "pending_releases": self._slots.pending_cancels,
                     "free": max(0, self._slots.limit - slots - reserved),
                     "timeout_seconds": offer.inference_timeout,
                     "note": SLOTS_NOTE,
@@ -851,6 +880,7 @@ class ProviderService:
         """
         if self.guard is not None:
             self.guard.ready()
+        self._slots.flush_cancels()
         now = self.chain.block_time()
         self.recovery.tick()
         self._notice_payments()

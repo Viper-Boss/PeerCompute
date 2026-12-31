@@ -195,10 +195,18 @@ class Pool:
         except UNREADABLE:
             return False
 
-    def cancel(self, key: str) -> None:
-        with suppress(*UNREADABLE), self._look() as (_, holds, runs):
-            if holds.pop(key, None):
+    def cancel(self, key: str, expected_until: int | None = None) -> bool:
+        """Remove this hold from the shared pool. True once confirmed absent or superseded; False if unreadable."""
+        try:
+            with self._look() as (_, holds, runs):
+                current = holds.get(key)
+                if current is None or (expected_until is not None and current != expected_until):
+                    return True
+                holds.pop(key)
                 self._write(holds, runs)
+                return True
+        except UNREADABLE:
+            return False
 
     def acquire(self, key: str | None = None, until: int | None = None) -> int | None:
         """A slot to compute in now, using up the reservation of `key` if there is one."""

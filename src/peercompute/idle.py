@@ -152,7 +152,7 @@ class IdleGuard:
         return obstacles(self.rules, read_signals(self.rules.signals_file), self._wall(), self._minute(),
                          is_open=self.service.open_by_guard)
 
-    def ready(self) -> bool:
+    def ready(self, *, retry_release: bool = False) -> bool:
         """May anything be promised or started right now? Closes the provider if not."""
         with self._lock:
             self.reasons = self._look()
@@ -162,13 +162,13 @@ class IdleGuard:
             if self.service.open_by_guard:
                 log.info("closed: this computer is needed or its state is unknown")  # no details, not even here
                 self._closed_since = self._clock()
-            self.service.close_for_owner()
-            return False
+        self.service.close_for_owner(retry=retry_release)
+        return False
 
     def tick(self) -> None:
         """Once a second, from one thread. The chain may be slow, so it is never waited for under the lock: others
         must be able to close the provider meanwhile."""
-        if self.ready() and not self.service.open_by_guard and self._steady():
+        if self.ready(retry_release=True) and not self.service.open_by_guard and self._steady():
             if not self.service.pool_free():
                 self.reasons = ["the shared hardware is in use"]
             elif not self.service.open_for_guard():
@@ -242,5 +242,6 @@ class IdleGuard:
         """For the owner only, on this computer."""
         until = self.service.store.setting("idle_listed_until") or 0
         return {"open": self.service.open_by_guard, "reasons": self.reasons, "simulated_signals": True,
+                "releasing": self.service.releasing_reservations, "handoff_complete": self.service.handoff_complete,
                 "listed_until": until if until > self._wall() else None,
                 "listing_changes_today": self.service.store.setting("idle_changes") or 0}
