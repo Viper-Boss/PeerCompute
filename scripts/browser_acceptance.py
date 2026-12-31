@@ -104,11 +104,23 @@ def everybody() -> dict[int, tuple[int, str]] | None:
         return found
     if WINDOWS:
         return None
-    done = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,state=,lstart="], capture_output=True, encoding="utf-8", errors="replace")
+    ps = shutil.which("ps") or next((p for p in ("/bin/ps", "/usr/bin/ps") if os.access(p, os.X_OK)), None)
+    if ps is None:
+        return None
+    try:
+        done = subprocess.run([ps, "-A", "-o", "pid=,ppid=,state=,lstart="], capture_output=True, encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    if done.returncode != 0:
+        return None
     for line in done.stdout.splitlines():
-        pid, parent, state, *when = line.split()
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        pid, parent, state, *when = parts
         if state[0] != "Z":
-            found[int(pid)] = int(parent), " ".join(when)
+            with suppress(ValueError):
+                found[int(pid)] = int(parent), " ".join(when)
     return found
 
 
