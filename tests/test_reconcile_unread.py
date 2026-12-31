@@ -226,12 +226,13 @@ def test_a_lock_cannot_be_had(world, said, one_missing, which, trouble, monkeypa
 
 @pytest.mark.parametrize("error", [local.LockedError("the wallet is busy"), PermissionError(errno.EACCES, "the disk"), ValueError("damaged")])
 def test_trouble_under_the_locks_keeps_its_own_words(world, one_missing, error, monkeypatch):
-    """Of the same kinds as those of a lock, but from the work itself. The locks are given back all the same."""
-    def write(*_, **__):
+    """Of the same kinds as those of a lock, but from the work itself. The locks are given back all the same. An OSError of the very last
+    write is told in other words, see test_accept_again.py."""
+    def fail(*_, **__):
         raise error
 
     with monkeypatch.context() as change:
-        change.setattr(reconcile, "write_private", write)
+        change.setattr(reconcile, "paid" if isinstance(error, OSError) else "write_private", fail)
         with pytest.raises(type(error)) as said:
             reconcile.accept_buyer(world.buyer_home, world.chain)
     assert said.value is error
