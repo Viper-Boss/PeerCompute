@@ -355,20 +355,21 @@ def test_console_genuine_409_locked_preserved_without_unsure(
 
 
 @pytest.mark.parametrize(
-    "status,body,expected_status,expected_error,expected_unsure",
+    "endpoint,status,body,expected_status,expected_error,expected_unsure",
     [
-        (503, {"json": {"error": "still_paused"}}, 409, "still_paused", False),
-        (409, {"json": {"error": "settings_changed"}}, 409, "settings_changed", False),
-        (418, {"json": {"error": "not known here"}}, 409, "refused", False),
-        (422, {"json": {"error": "invalid"}}, 422, "bad_settings", False),
-        (500, {"json": {"error": "invalid"}}, 502, "provider_failed", True),
-        (503, {"json": {"error": "chain_unavailable"}}, 503, "chain_unavailable", True),
-        (500, {"text": "Internal Server Error"}, 502, "provider_failed", True),
-        (200, {"json": {"ok": True}}, 200, None, False),
+        ("/api/resume", 503, {"json": {"error": "still_paused"}}, 409, "still_paused", False),
+        ("/api/pause", 409, {"json": {"error": "settings_changed"}}, 409, "settings_changed", False),
+        ("/api/pause", 418, {"json": {"error": "not known here"}}, 409, "refused", False),
+        ("/api/pause", 422, {"json": {"error": "invalid"}}, 422, "bad_settings", False),
+        ("/api/pause", 500, {"json": {"error": "invalid"}}, 502, "provider_failed", True),
+        ("/api/pause", 503, {"json": {"error": "chain_unavailable"}}, 503, "chain_unavailable", True),
+        ("/api/pause", 500, {"text": "Internal Server Error"}, 502, "provider_failed", True),
+        ("/api/pause", 200, {"json": {"ok": True}}, 200, None, False),
     ],
 )
 def test_console_known_refusals_and_normal_ok_preserved(
     monkeypatch: pytest.MonkeyPatch,
+    endpoint: str,
     status: int,
     body: dict,
     expected_status: int,
@@ -383,7 +384,7 @@ def test_console_known_refusals_and_normal_ok_preserved(
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as backend:
         client = _make_console_client(monkeypatch, backend)
-        response = client.post("/api/pause", json={})
+        response = client.post(endpoint, json={})
 
     assert len(calls) == 1
     assert response.status_code == expected_status

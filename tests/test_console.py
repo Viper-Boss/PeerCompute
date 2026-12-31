@@ -310,9 +310,9 @@ def test_seller_program_that_broke_is_not_a_refusal(desk):
     def answers(status, **body):
         return httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(status, **body)))
 
-    for status, body, code, shown in ((500, {"text": "Internal Server Error"}, "provider_failed", 502),
-                                      (503, {"json": {"error": "still_paused"}}, "still_paused", 409),
-                                      (409, {"json": {"error": "settings_changed"}}, "settings_changed", 409),
-                                      (418, {"json": {"error": "not known here"}}, "refused", 409)):
+    for endpoint, status, body, code, shown in (("pause", 500, {"text": "Internal Server Error"}, "provider_failed", 502),
+                                                ("resume", 503, {"json": {"error": "still_paused"}}, "still_paused", 409),
+                                                ("pause", 409, {"json": {"error": "settings_changed"}}, "settings_changed", 409),
+                                                ("pause", 418, {"json": {"error": "not known here"}}, "refused", 409)):
         desk.console._http = answers(status, **body)
-        assert desk.post("pause", {}, shown)["error"] == code
+        assert desk.post(endpoint, {}, shown)["error"] == code

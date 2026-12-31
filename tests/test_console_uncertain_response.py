@@ -174,19 +174,71 @@ def test_unexpected_non_4xx_non_503_status_fails_closed(
     _assert_no_leak(response.text)
 
 
+def test_genuine_503_still_paused_on_resume_preserved(monkeypatch: pytest.MonkeyPatch):
+    payload = {"error": "still_paused", "message": f"{SECRET_SENTINEL} {RAW_PATH_SENTINEL}"}
+    response, calls = _call(monkeypatch, "POST", "/api/resume", {}, 503, {"json": payload})
+    assert calls == [("POST", "/resume")]
+    assert response.status_code == 409
+    data = response.json()
+    assert data["error"] == "still_paused"
+    assert data["message"] == REFUSALS["still_paused"]
+    assert not data.get("unsure")
+    _assert_no_leak(response.text)
+
+
 @pytest.mark.parametrize("method,endpoint,body", ALL_ENDPOINTS)
-@pytest.mark.parametrize("code", ["still_paused", "paused", "busy", "inference_failed", "unconfirmed", "no_price"])
-def test_genuine_503_refusals_preserved(
+def test_503_still_paused_on_wrong_route_or_method_is_uncertain(
+    monkeypatch: pytest.MonkeyPatch, method: str, endpoint: str, body: dict | None
+):
+    payload = {"error": "still_paused", "message": f"{SECRET_SENTINEL} {RAW_PATH_SENTINEL}"}
+    response, calls = _call(monkeypatch, method, endpoint, body, 503, {"json": payload})
+    assert len(calls) == 1
+    assert response.status_code == 502
+    data = response.json()
+    assert data["error"] == "provider_failed"
+    if method == "POST":
+        assert data["unsure"] is True
+    else:
+        assert not data.get("unsure")
+    _assert_no_leak(response.text)
+
+
+@pytest.mark.parametrize(
+    "method,endpoint,body",
+    [*WRITE_ENDPOINTS, ("POST", "/api/resume", {}), *READ_ENDPOINTS],
+)
+@pytest.mark.parametrize(
+    "code",
+    [
+        "settings_changed",
+        "bad_settings",
+        "still_kept",
+        "still_blocked",
+        "listing_moved",
+        "dispute_already_entered",
+        "erased",
+        "paused",
+        "busy",
+        "inference_failed",
+        "unconfirmed",
+        "no_price",
+        "expired",
+        "order_used",
+    ],
+)
+def test_503_non_admin_503_codes_are_uncertain(
     monkeypatch: pytest.MonkeyPatch, method: str, endpoint: str, body: dict | None, code: str
 ):
     payload = {"error": code, "message": f"{SECRET_SENTINEL} {RAW_PATH_SENTINEL}"}
     response, calls = _call(monkeypatch, method, endpoint, body, 503, {"json": payload})
     assert len(calls) == 1
-    assert response.status_code == 409
+    assert response.status_code == 502
     data = response.json()
-    assert data["error"] == code
-    assert data["message"] == REFUSALS[code]
-    assert not data.get("unsure")
+    assert data["error"] == "provider_failed"
+    if method == "POST":
+        assert data["unsure"] is True
+    else:
+        assert not data.get("unsure")
     _assert_no_leak(response.text)
 
 

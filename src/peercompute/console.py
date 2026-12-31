@@ -57,7 +57,7 @@ class Console:
             raise Problem("bad_settings", REFUSALS["bad_settings"], 422)
         if code == "chain_unavailable":
             raise Problem("chain_unavailable", "卖家程序暂时没有得到测试链的回应" + ("，" + UNSURE if asked else "。请稍后刷新。"), 503, unsure=asked)
-        if response.status_code == 503 and code in REFUSALS and code != "locked":
+        if response.status_code == 503 and (method, path, code) == ("POST", "/resume", "still_paused"):
             raise Problem(code, REFUSALS[code], 409)
         if not (400 <= response.status_code < 500):
             # No refusal: something may have been done before it broke.
