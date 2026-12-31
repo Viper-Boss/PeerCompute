@@ -371,7 +371,7 @@ async function loadState() {
 }
 async function show(name) {
   $("toast").hidden = true;
-  for (const tab of ["market", "orders", "streams", "fees", "checks"]) {
+  for (const tab of ["market", "orders", "streams", "bill", "fees", "checks"]) {
     $(tab).hidden = tab !== name;
     $("tab-" + tab).setAttribute("aria-selected", String(tab === name));
     $("tab-" + tab).tabIndex = tab === name ? 0 : -1;
@@ -379,10 +379,10 @@ async function show(name) {
   clearTimeout(orderTimer);
   clearTimeout(streamTimer);
   $("own").hidden = !["market", "streams"].includes(name);
-  await Promise.all([loadState(), $("own").hidden || loadOwn(), {market: async () => rows.length ? showMarket() : loadMarket(), orders: () => loadOrders(true), streams: loadStreams, fees: loadFees, checks: loadChecks}[name]()]);
+  await Promise.all([loadState(), $("own").hidden || loadOwn(), {market: async () => rows.length ? showMarket() : loadMarket(), orders: () => loadOrders(true), streams: loadStreams, bill: () => loadBill({page: "1"}, true), fees: loadFees, checks: loadChecks}[name]()]);
 }
 $("limits").textContent = LIMITS;
-for (const tab of ["market", "orders", "streams", "fees", "checks"]) $("tab-" + tab).addEventListener("click", () => show(tab).catch(e => toast(e.message, true)));
+for (const tab of ["market", "orders", "streams", "bill", "fees", "checks"]) $("tab-" + tab).addEventListener("click", () => show(tab).catch(e => toast(e.message, true)));
 document.querySelector("nav").addEventListener("keydown", event => {
   const all = [...event.currentTarget.children], at = all.indexOf(document.activeElement);
   const to = {ArrowRight: (at + 1) % all.length, ArrowLeft: (at + all.length - 1) % all.length, Home: 0, End: all.length - 1}[event.key];
