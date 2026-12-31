@@ -398,12 +398,20 @@ class MeteredBuyer:
             raise BuyerError("the question is empty or longer than quoted")
         if not whole(prompt):
             raise BuyerError("the question contains half of a character")
-        self.orders.mkdir(parents=True, exist_ok=True)
+        try:
+            self.orders.mkdir(parents=True, exist_ok=True)
+        except FileExistsError:  # something else stands in its place
+            self.decline(url, offer)
+            raise Blocked("records_unread") from None
         with file_lock(self.orders / ".lock", wait=60):
             stream = self.record(order_id)
             recorded = stream is not None
             if stream is None:
-                require_all_known(self.chain, self.orders.parent, self.address)
+                try:
+                    require_all_known(self.chain, self.orders.parent, self.address)
+                except Blocked:
+                    self.decline(url, offer)
+                    raise
                 salt = new_salt()
                 request = StreamRequest(orderId=order_id, promptDigest=salted_digest(salt, prompt),
                                         temperatureMilli=temperature_milli, seed=seed)

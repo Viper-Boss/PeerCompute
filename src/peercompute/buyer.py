@@ -365,6 +365,8 @@ class BuyerService:
         if not 0 < max_tokens <= offer.terms.max_output_tokens:
             raise BuyerError(f"output length must be 1 to {offer.terms.max_output_tokens} tokens")
         order_id = digest(offer.quote, self.escrow)
+        if self.orders.exists() and not self.orders.is_dir():
+            raise Blocked("records_unread")
         with self._locked():
             purchase = self._read(order_id)
             recorded = purchase is not None

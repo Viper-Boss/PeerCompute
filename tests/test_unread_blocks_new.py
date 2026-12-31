@@ -16,9 +16,9 @@ from test_stream_snapshot import signed  # noqa: F401
 from test_streaming import until
 from test_streams_unread import broken
 
-from peercompute import payment, wallet
+from peercompute import payment, recovery, wallet
 from peercompute.api import ANY_STEP, Wish
-from peercompute.buyer import Blocked, BuyerError, UnusableRecord, require_all_known
+from peercompute.buyer import Blocked, BuyerError, BuyerService, UnusableRecord, require_all_known
 from peercompute.provider import ProviderService
 from peercompute.streaming import Streams
 from peercompute.webui import Problem
@@ -159,21 +159,46 @@ def test_an_unknown_payment_that_cannot_be_seen(new, kind, fault, again, signed,
 
 
 @faults
-@pytest.mark.parametrize("which", ["staged", "streams", "orders"])
+@pytest.mark.parametrize("by_use", ["staged", "metered"], indirect=True)
+def test_the_other_kind_of_order(new, fault, signed, silent, monkeypatch):  # noqa: F811
+    """A payment by use is unknown, and the next order has a fixed price. That is another contract, so nothing else would stop it: neither
+    the turn of the wallet nor the chain, which knows no lost order."""
+    one = new("use")
+    old_record(folder_of(one))
+    with silent(one.chain):
+        one.yes(ONE)
+        until(lambda: count(one.chain, one.who, "pending") == 1)
+        mine(one.chain)
+        until(lambda: count(one.chain, one.who, "pending") == 2)
+        over(one)
+        before = everything(one, signed)
+        assert recovery.lost(one.hall.chain, one.home, one.who) == {}
+        with unread(monkeypatch, folder_of(one), fault):
+            row = {"listing": one.row["node"], "revision": 1, "budget": str(PRICE)}
+            assert one.said("POST", "quotes", row, 409)["error"] == UNREAD
+            service = BuyerService(one.hall.chain, one.home, client=one.hall.client)
+            with pytest.raises(Blocked):
+                service.fund(one.w.url, service.request_offer(one.w.url, PRICE), "other", 32, reserve=True)
+        assert everything(one, signed) == before and signed == ["approve", "fund"]
+
+
+@faults
 @each
-def test_one_that_is_confirmed(new, kind, which, fault, signed, monkeypatch):  # noqa: F811
+def test_one_that_is_confirmed(new, kind, fault, signed, monkeypatch):  # noqa: F811
     """The chain knows the only order, and so does its folder: the next one may be made, as long as every folder can be read."""
     one = new(kind)
     one.yes(ONE)
     until(lambda: one.chain.order(one.order).state == "Delivered")
     over(one)
-    old_record(one.home / which)
+    for which in payment.FOLDERS:
+        old_record(one.home / which)
     before = everything(one, signed)
-    with unread(monkeypatch, one.home / which, fault):
-        refused(one)
-        with pytest.raises(Blocked) as no:  # it is not called lost: that advice would end the protection
-            require_all_known(one.hall.chain, one.home, one.who)
-        assert no.value.code == UNREAD
+    for which in payment.FOLDERS:
+        with unread(monkeypatch, one.home / which, fault):
+            refused(one)
+            with pytest.raises(Blocked) as no:  # it is not called lost: that advice would end the protection
+                require_all_known(one.hall.chain, one.home, one.who)
+            assert no.value.code == UNREAD
     assert everything(one, signed) == before
     require_all_known(one.hall.chain, one.home, one.who)
     one.yes(TWO, prompt="other")
@@ -239,6 +264,29 @@ def test_right_after_it_was_certain(new, kind, fault, signed, monkeypatch):  # n
             paid = {"amount": str(PRICE), "prompt": "hello", "max_tokens": 32, "agreed": True}
             assert one.said("POST", f"quotes/{draft['id']}/pay", paid, 409)["error"] == UNREAD
     assert signed == [] and one.quiet() and one.funded() == 0 and one.runs == []
+
+
+@faults
+@each
+def test_without_the_page(new, kind, fault, signed, monkeypatch):  # noqa: F811
+    """As a command does it: the buyer itself refuses, and gives the seller the place back."""
+    one = new(kind)
+    for which in payment.FOLDERS:
+        old_record(one.home / which)
+    w, service = one.w, BuyerService(one.hall.chain, one.home, client=one.hall.client)
+
+    def pay():
+        if kind == "use":
+            return one.buyer.buy(w.url, one.buyer.quote(w.url, w.seller, 5, 100, int(SPEND)), "hello")
+        return service.fund(w.url, service.request_offer(w.url, PRICE), "hello", 32, reserve=True)
+
+    before = everything(one, signed)
+    for which in payment.FOLDERS:
+        with unread(monkeypatch, one.home / which, fault):
+            with pytest.raises(Blocked) as no:
+                pay()
+            assert no.value.code == UNREAD and str(one.home) not in str(no.value)
+    assert everything(one, signed) == before and signed == []
 
 
 @pytest.mark.parametrize("by_use", ["staged", "metered"], indirect=True)
