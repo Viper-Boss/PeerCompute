@@ -1,6 +1,7 @@
 "use strict";
 // The buyer's own orders: what waits for a decision, how far each one is, and the way to an objection.
 const PHASES = {paying: "正在提交付款，请勿重复下单。", working: "正在等卖家返回结果。可以关闭页面，稍后再取回。"};
+const UNREAD = "unknown";  // the chain did not say anything about it
 const ENDED = ["Settled", "Rejected", "Refunded", "unpaid"];
 const unclear = o => Boolean(o.payment) && o.payment.state === "unknown";  // nobody can say yet whether it was paid
 const ended = o => (ENDED.includes(o.state) || Boolean(o.payment) && o.payment.final) && !unclear(o);
@@ -18,7 +19,7 @@ async function loadOrders(force) {
     recovered(root);
     if (force || text !== lastOrders) redraw(root, () => showOrders(said, streams));
     lastOrders = text;
-    if (!linkClosed() && said.orders.some(o => o.state === "unknown")) await readLink().catch(() => {});  // was it the connection?
+    if (!linkClosed() && said.orders.some(o => o.state === UNREAD)) await readLink().catch(() => {});  // was it the connection?
     if (said.orders.some(o => PHASES[o.phase] || unclear(o))) pace = 1500;
   } catch (error) {
     failed(root, error, () => loadOrders(true));
@@ -100,12 +101,12 @@ function spentBar(parent, v) {
 function buyerFigures(root, orders, total, streams) {
   const sum = (list, of) => list.reduce((n, o) => n + BigInt(of(o)), 0n), decide = orders.filter(GROUPS.decide[1]), used = streams && streams.used;
   const kept = orders.filter(o => ["Funded", "Delivered"].includes(o.state)), way = {Settled: "confirm", Rejected: "reject"}, gone = orders.filter(o => way[o.state]);
-  const unread = orders.filter(o => o.state === "unknown").length, blind = unread + " 单读不到，不是 0";  // the chain was silent: no figure can be told
+  const unread = orders.filter(o => o.state === UNREAD).length, blind = unread + " 单读不到，不是 0";  // the chain was silent: no figure can be told
   const soonest = decide.reduce((least, o) => least == null || o.review_in < least ? o.review_in : least, null), known = total <= orders.length;
   const box = tiles(root, [
     ["等你决定", unread ? "未知" : String(decide.length), unread ? blind : decide.length ? "最早的还剩 " + span(soonest) + "，过后卖家可自行收款" : "没有要处理的固定价订单"],
     ["固定价锁定中", unread ? "未知" : money(sum(kept, o => o.amount)), unread ? blind : COIN + "，" + kept.length + " 单"],
-    ["按量最多还会花", used ? money(used.held) : "未知", used ? COIN + (BigInt(used.held) ? "，未结订单" : "，没有未结订单") : "暂时读不到"],
+    ["按量最多还会花", used && !unread ? money(used.held) : "未知", unread ? blind : used ? COIN + (BigInt(used.held) ? "，未结订单" : "，没有未结订单") : "暂时读不到"],
     ["已付出", unread ? "未知" : used || !gone.length ? money(sum(gone, o => BigInt(o.amount) - BigInt(o.outcomes[way[o.state]].back)) + BigInt(used ? used.spent : 0)) : "未知", unread ? blind : COIN + (known ? "，已扣除退款" : "，固定价只计最近 " + orders.length + " 单")]]);
   box.id = "o-figures";
   if (used && BigInt(used.held)) button(box.children[2], "去看或停止", "link", () => show("streams"));
@@ -129,7 +130,7 @@ function showOrders({orders, total, allowances}, streams) {
   bar.setAttribute("role", "group");
   bar.setAttribute("aria-label", "只看");
   for (const [name, [text, fits]] of Object.entries(GROUPS)) {
-    const pick = button(bar, text + " " + orders.filter(fits).length, "chip", () => { group = name; redraw(root, () => showOrders({orders, total, allowances}, streams)); });
+    const pick = button(bar, text + " " + (name !== "all" && orders.some(o => o.state === UNREAD) ? "未知" : orders.filter(fits).length), "chip", () => { group = name; redraw(root, () => showOrders({orders, total, allowances}, streams)); });
     pick.id = "o-" + name;
     pick.setAttribute("aria-pressed", String(group === name));
   }

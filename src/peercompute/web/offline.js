@@ -8,7 +8,7 @@ const LINK_ENDS = [["通过", "passed", "✓"], ["没有通过", "did not pass",
 const LINK_OLD = {fresh: ["10 分钟内", "Recent", "green"], stale: ["已过期", "Out of date", "amber"], unclear: ["时间不清楚", "Age unclear", "amber"]};
 const LINK_WORDS = {
   kept: ["下面是最后一次读到的账单，之后的变化这里看不到。未知就是未知，不是 0。", "Below is the last bill that was read here. Later changes are not in it. Unknown means unknown, not 0."],
-  lost: ["页面上是断开前读到的内容，可能已经变了。未知就是未知，不是 0。", "The page shows what was read before that. It may have changed. Unknown means unknown, not 0."],
+  lost: ["页面上的内容可能已经变了。读不到的写“未知”，不是 0。", "What the page shows may have changed. What cannot be read is called unknown, not 0."],
   closed: ["现在不能下单、付款、签名或改动订单，也不会自动重连或重试。", "No order, payment, signature or change now. Nothing connects or tries again by itself."],
   nothing: ["没有重复付款，没有签名，也没有自动重试任何操作。", "Nothing was paid again, signed or tried again."],
   unknown: ["付款未知的订单要按订单号逐单核对。弄清之前，不要重新下单。", "Look up the unknown ones by their order numbers. Do not order again before that is clear."]};
@@ -82,7 +82,7 @@ function showLink() {
     fact(["缓存保存于", "Kept at"], linkKeptAt(cache), LINK_OLD[cache.old]);
     fact(["内容截至", "Read up to"], ["区块 " + cache.block + "，链上时间 " + moment(cache.as_of), "block " + cache.block + ", by the clock of the chain"]);
     fact(["只属于", "Only for"], ["钱包 " + brief(said.address) + "，链 " + brief(cache.chain), "this wallet, this chain and its contracts"]);
-  } else if (link === "lost" && linkSaid) fact(["断开于", "Lost at"], [moment(said.since), "since then nothing new was read as certain"]);
+  } else if (link === "lost" && linkSaid) fact(["断开于", "Lost at"], [moment(said.since) + " 发现", "when it was noticed"]);
 
   // -- each step of the last check
   if ((failed || state === "opened" && checked) && !linkBusy) for (const s of checked.steps) {
