@@ -110,8 +110,7 @@ class AcceptanceRun(NoCenterRun):
     def paid_and_gone(self, check, new_order) -> None:
         """The seller took the order and is never heard of again. Nobody else is needed for the refund."""
         self.model.hold()
-        buying = self.start("dora", *self.order("bob", 3))
-        self.wait_for(buying, self.model.entered.is_set, "buyer")
+        buying = self.start_buying("dora", *self.order("bob", 3))
         for process in (self.programs["bob"], buying):
             kill_tree(process)
         self.model.release()
@@ -130,8 +129,7 @@ class AcceptanceRun(NoCenterRun):
     def left_open(self, seller: str, new_order, revision: int = 1) -> str:
         """The buyer's program is killed while the model is busy. The answer comes when nobody waits for it."""
         self.model.hold()
-        buying = self.start(self.who, *self.order(seller, revision))
-        self.wait_for(buying, self.model.entered.is_set, "buyer")
+        buying = self.start_buying(self.who, *self.order(seller, revision))
         kill_tree(buying)
         self.model.release()
         order = new_order()

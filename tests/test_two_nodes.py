@@ -209,4 +209,36 @@ def test_a_seller_is_ready_once_its_owner_reaches_it(tmp_path, monkeypatch):
     ("", "not known"),
 ])
 def test_a_refusal_is_told_only_in_words_of_the_program(said, told):
-    assert two_nodes.reason(SimpleNamespace(stderr=f"something before\n{said}\n")) == told
+    assert two_nodes.reason(f"something before\n{said}\n") == told
+
+
+@pytest.mark.parametrize(("said", "record", "started", "bought"), [
+    (["provider unreachable: ReadTimeout"], False, 2, True),  # it was only slow
+    (["provider unreachable: ReadTimeout"] * 5, False, 3, False),
+    (["provider unreachable: ReadTimeout"], True, 1, False),  # there is a record, so perhaps something was paid
+    (["the listing changed before payment;"], False, 1, False),
+])
+def test_a_buyer_in_the_background_orders_again_only_if_nothing_was_paid(tmp_path, monkeypatch, said, record, started, bought):
+    folder, programs = tmp_path / ".peercompute" / "buyer" / "orders", []
+    folder.mkdir(parents=True)
+
+    def start(self, node, *parts):
+        self.logs.append(tmp_path / f"{len(programs)}.log")
+        refused = len(programs) < len(said)
+        self.logs[-1].write_text(f"error: {said[len(programs)]}\n" if refused else "", encoding="utf-8")
+        if record:
+            (folder / f"0x{len(programs):064x}.json").write_text("{}", encoding="utf-8")
+        programs.append(SimpleNamespace(poll=lambda: 1 if refused else None, returncode=1))
+        return programs[-1]
+
+    monkeypatch.setattr(two_nodes.Run, "start", start)
+    run = object.__new__(two_nodes.Run)
+    run.nodes, run.logs, run.results, run.stop_at = {"buyer": tmp_path}, [], [{}], time.monotonic() + 60
+    run.model = SimpleNamespace(entered=SimpleNamespace(is_set=lambda: len(programs) > len(said)))
+    if bought:
+        assert run.start_buying("buyer", "buy") is programs[-1] and run.results == [{"ordered_again": 1}]
+    else:
+        with pytest.raises(two_nodes.Failed) as failed:
+            run.start_buying("buyer", "buy")
+        assert failed.value.details["reason"] == said[0]
+    assert len(programs) == started
