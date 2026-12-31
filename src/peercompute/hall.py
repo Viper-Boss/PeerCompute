@@ -33,6 +33,7 @@ from .performance import summary
 from .protocol import NOT_PROOF, Offer, PricedOffer, digest, fee_on
 from .rebuild import Rebuild
 from .relay import Relay
+from .statement import Statements
 from .tape import Tape
 from .webui import BLOCKED, UNDER_WAY, UNREACHED, Problem, Yes, explain, label, new_app, of_payment, unpaid
 
@@ -206,6 +207,7 @@ class Hall:
         self.wallet = chain.account if isinstance(chain.account, wallet.WalletAccount) else None
         self.fees = Rebuild(chain)
         self.history = History(chain, self.address, home)
+        self.statements = Statements(chain, self.history, home)
         self.jobs: dict[str, Job] = {}
         self._drafts: dict[str, Draft] = {}
         self._lock, self._order_locks = threading.Lock(), {}
@@ -784,11 +786,23 @@ class Hall:
         return self.order(order_id) | {"already": False}
 
 
+    def money(self, order_id: str) -> dict:
+        """Where the money of one order is, checked against the chain. Only reads, see statement.py."""
+        def about() -> tuple[str, dict] | None:
+            job = self.jobs.get(order_id)
+            return (job.phase, job.about) if job and job.about else None
+
+        if (said := self.statements.of(order_id, about)) is None:
+            raise Problem("no_record", "本机和测试链上都没有这个钱包的这一单。", 404)
+        return said
+
+
 PAGES = {"/": "hall.html", "/static/ui.css": "ui.css", "/static/ui.js": "ui.js", "/static/hall.js": "hall.js",
          "/static/fees.js": "fees.js", "/static/checks.js": "checks.js", "/static/stream.js": "stream.js",
          "/static/market.js": "market.js", "/static/wallet.js": "wallet.js", "/static/orders.js": "orders.js",
          "/static/case.js": "case.js", "/static/limit.js": "limit.js", "/static/payment.js": "payment.js",
-         "/static/bill.js": "bill.js", "/static/bill.css": "bill.css", "/static/offline.js": "offline.js", "/static/offline.css": "offline.css"}
+         "/static/bill.js": "bill.js", "/static/bill.css": "bill.css", "/static/statement.js": "statement.js", "/static/statement.css": "statement.css",
+         "/static/offline.js": "offline.js", "/static/offline.css": "offline.css"}
 
 
 def hall_app(hall: Hall) -> FastAPI:
@@ -893,6 +907,10 @@ def hall_app(hall: Hall) -> FastAPI:
     @app.get("/api/orders/{order}")
     def order_(order: OrderId):
         return hall.order(order)
+
+    @app.get("/api/orders/{order}/money")
+    def money(order: OrderId):
+        return hall.money(order)
 
     @app.get("/api/orders/{order}/answer")
     def answer(order: OrderId):

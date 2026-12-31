@@ -99,6 +99,7 @@ function billRow(body, r) {
   const what = cell(1, "what");
   el("span", "said", r.model || "没有记下模型", what);
   orderNumber(what, r.order);
+  moneyPart(what.lastChild, "bill", r.order, [r.state, r.chain, r.kept, r.why], tr);
   const kind = BILL_KINDS[r.kind] || ["计价未知", "price unknown"], way = BY[r.way] || ["渠道未知", "way unknown"];  // a damaged record cannot tell
   both(what, [way[0] + "，" + kind[0], way[1] + ", " + kind[1]], "small");
   const state = cell(2, "how"), look = {open: billIsKept() ? ["当时未结", "Open then", "amber"] : ["未结", "Open", "amber"], unpaid: ["没有付款", "Not paid", ""], settled: BILL_PILLS[r.chain] || BILL_PILLS.Settled}[r.state] || ["未知", "Unknown", "amber"];

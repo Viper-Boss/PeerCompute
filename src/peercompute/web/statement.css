@@ -1,0 +1,52 @@
+/* The statement of one order (web/statement.js), in a card or below a row of the bill. Every rule names .money-…, so that it touches nothing else. */
+.money-toggle::after {content:" ▾"; font-size:1.1em; line-height:1} .money-toggle[aria-expanded=true]::after {content:" ▴"}
+.money-box {border:1px solid var(--line); border-left:3px solid var(--edge); border-radius:8px; padding:16px 18px; font-size:14px; background:var(--field); text-align:left; scroll-margin-top:44px}
+.money-box[data-verdict=agrees] {border-left-color:var(--teal)} .money-box[data-verdict=differs] {border-left-color:var(--red)} .money-box:is([data-verdict=open],[data-verdict=unknown],[data-verdict=unverified]) {border-left-color:var(--warn)}
+.money-box h4 {margin:0; font-size:15px; font-weight:600} .money-box h4 .two>* {display:inline} .money-box h4 small {margin-left:8px; font-weight:400}
+.money-says {margin-top:10px} .money-says>p {margin-top:6px; max-width:80ch} .money-box .pill {white-space:normal}
+.money-warn,.money-warn small,.money-box .sum.unsure :is(span,small) {color:var(--warn)} .money-advice {font-weight:600} .money-advice small {font-weight:400}
+.money-body:empty {display:none} .money-body {margin-top:14px} .money-body>*+* {margin-top:14px}
+.money-about {display:flex; flex-wrap:wrap; gap:0 14px; color:var(--dim); font-size:13px} .money-about .two>* {display:inline} .money-about small {margin-left:6px} .money-about:empty {display:none}
+
+/* two short lists: the points of the amounts stand below each other */
+.money-sheet {display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:14px 36px; align-items:start}
+.money-caption {font-size:13px} .money-caption:not(.money-warn) {color:var(--dim)} .money-caption .two>* {display:inline} .money-caption small {margin-left:6px; font-size:12.5px} .money-lines+.money-caption {margin-top:16px}
+.money-box .money-lines {grid-template-columns:minmax(0,1fr) auto; margin-top:4px; border-top:1px solid var(--edge)}
+.money-box .money-lines :is(dt,dd) {padding:7px 0} .money-box .money-lines dt {display:flex; gap:0 6px; color:var(--ink); padding-right:14px} .money-box .money-lines dt>div>.two:first-child>* {display:inline} .money-box .money-lines dt>div>.two:first-child small {margin-left:6px}
+.money-parts .money-sign {flex:none; width:1em; color:var(--dim)} .money-allowed .money-sign {display:none}
+.money-note {font-size:13px; color:var(--dim); margin-top:2px} .money-note small {font-size:12.5px}
+.money-box .sum>* {display:block; text-align:right} .money-box .sum>span {font-size:16px; line-height:1.35} .money-box .sum small {font-size:12px; line-height:1.4}
+.money-parts :is(dt,dd):nth-last-of-type(1) {border-top-color:var(--edge); font-weight:600} .money-parts dt:nth-last-of-type(1) :is(small,.money-note),.money-parts dd:nth-last-of-type(1) small {font-weight:400}
+.money-side {font-size:13.5px} .money-side>*+* {margin-top:12px} .money-body .money-checks {font-size:14px}
+.money-equation {background:var(--raised); border-radius:8px; padding:12px 14px} .money-equation>p+p {margin-top:8px} .money-equation .money-words {font-weight:600} .money-words small {font-weight:400}
+.money-numbers>span,.money-units>span {white-space:nowrap} .money-numbers {font-size:15px} .money-equation>.money-units {margin-top:2px; font-size:12px; color:var(--dim)}
+
+/* what it rests on */
+.money-body details {border-top:1px solid var(--line); padding-top:10px} .money-body summary .two,.money-body summary .two>* {display:inline} .money-body summary small {margin-left:8px; font-weight:400}
+.money-body ol {list-style:none; margin-block:8px 0; padding:0}
+.money-checks ol {display:grid; gap:7px} .money-checks li {display:flex; gap:9px; line-height:1.45}
+.money-checks i {flex:none; width:20px; height:20px; border-radius:50%; font:700 12px/20px system-ui,sans-serif; text-align:center; background:var(--raised); color:var(--dim)}
+.money-checks [data-ok=true] i {background:var(--teal-bg); color:var(--teal)} .money-checks [data-ok=false] i {background:var(--red-bg); color:var(--red)} .money-checks [data-ok=false] .two>:first-child {color:var(--red)}
+.money-events li {display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.25fr) minmax(0,1fr); gap:2px 32px; padding:7px 0; border-top:1px solid var(--line)} .money-events li:first-child {border-top:0}
+.money-events li>div:first-child>.two:first-child>*,.money-moved .two>* {display:inline} .money-events li>div:first-child>.two:first-child small,.money-moved .two small {margin-left:6px}
+.money-moved {display:grid; gap:2px; align-content:start} .money-moved>div {display:flex; justify-content:space-between; gap:0 14px} .money-moved .sum>span {font-size:14px}
+.money-where {font-size:13px; color:var(--dim)} .money-where>span {display:block} .money-where .row {gap:0 12px} .money-where .link {padding-block:0; font-size:13px}
+.money-foot {margin-top:14px}
+
+@media (min-width:761px) {
+  /* the whole units in a column of their own, which saves a line for each amount; the button beside the title */
+  .money-box .money-lines {grid-template-columns:minmax(0,1fr) auto auto} .money-box .money-lines :is(dd,.sum) {display:grid; grid-template-columns:subgrid; grid-column:2/4; column-gap:18px; align-items:baseline; align-content:start} .money-box .money-lines .sum {grid-column:1/3}
+  .money-box .money-lines .sum:not(.unsure) small {grid-area:1/1; font-size:13px} .money-box .money-lines .sum:not(.unsure)>span {grid-area:1/2} .money-box .money-lines .sum>.two {grid-column:1/3}
+  .money-box .sum>.two>* {display:inline} .money-box .sum>.two small {margin-left:6px}
+  .money-moved .sum {display:flex; flex-direction:row-reverse; gap:12px; align-items:baseline} .money-moved .sum>span {min-width:4.6em}
+  .money-box {position:relative} .money-foot {position:absolute; top:12px; right:18px; margin:0} .money-foot button {min-height:36px; padding-block:4px; font-size:13.5px} .money-top {padding-right:310px}
+}
+
+/* below a row of the bill, as a part of it */
+.bill tbody tr:has(+.money-line)>* {border-bottom:0} .bill .money-line>td:first-child {padding:0 18px 16px}
+@media (max-width:760px) {
+  .money-box {padding:14px} .money-sheet {grid-template-columns:minmax(0,1fr)} .money-foot button {flex:1 1 100%}
+  .money-events li {grid-template-columns:minmax(0,1fr)} .money-box .money-where .link {min-height:36px} .money-body summary {padding-block:8px}
+  #bill .bill tbody tr:has(+.money-line) {margin-bottom:0; border-radius:10px 10px 0 0} #bill .bill tbody .money-line {display:block; border-radius:0 0 10px 10px; padding:0 10px 12px}
+  #bill .bill tbody .money-line>td {padding:0} #bill .bill tbody .money-line>td::before {display:none}
+}

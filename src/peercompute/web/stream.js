@@ -315,9 +315,11 @@ function showStreamList({offered, orders, total, used, allowances}) {
     top.append(pill(...(v.writing ? ["正在接收", "amber"] : v.payment && v.payment.state === "unknown" ? DONE.unknown : DONE[v.state] || DONE.unknown)));
     const look = v.payment && v.payment.next === "look" && !v.writing ? parent => button(parent, "查询原单 Look up this order", "do", () => checkOrder(v)) : () => {};
     paymentCard(card, v.payment);
+    const reconcile = row => moneyPart(row, "streams", v.order, [v.state, v.writing, v.payment && v.payment.state], card);
     if (!v.counted) {  // the card says it already if it is only the chain that does not answer
       if (!v.payment || v.payment.code !== "unreachable") note(card, v.trouble, "red");
       look(card);
+      reconcile(el("div", "row", null, card));
       continue;
     }
     const track = steps(card, streamSteps(v));
@@ -348,6 +350,7 @@ function showStreamList({offered, orders, total, used, allowances}) {
       button(v.state === "Rejected" ? track.end : row, "争议中心", "plain", () => openCases.has(v.order) ? closed() : showCase(v, box));
       if (openCases.has(v.order)) showCase(v, box).catch(e => toast(e.message, true));
     }
+    reconcile(row);
     if (v.writing) { if (!watching && v.actions.includes("stop")) button(row, "停止，只付已写出的部分", "danger", () => decide(v, "stop")); continue; }
     const names = {fetch: ["接着读取（不再付款）", "do"], confirm: ["验收并付款", v.count_differs ? "plain" : "do"], dispute: ["按本机计数结算", "do"], reject: ["拒收", "danger"], stop: ["取消", "danger"], refund: ["全额退款", "do"]};
     for (const a of v.actions) if (names[a]) button(row, ...names[a], () => decide(v, a));

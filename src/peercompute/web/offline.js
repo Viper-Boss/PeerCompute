@@ -47,6 +47,7 @@ function linkFrame() {
 }
 function showLink() {
   linkFrame();
+  if (linkMoved) linkMoved();
   const closed = linkClosed(), state = closed ? link : linkOpened ? "opened" : "", said = linkSaid || {}, cache = linkKept() ? linkCache() : null;
   const checked = said.checked, orders = checked && checked.orders, box = $("link-box"), title = $("link-title"), words = $("link-words"), facts = $("link-facts"), notes = $("link-notes"), list = $("link-steps");
   const line = (where, text, cls) => both(el("p", cls || "", null, where), text);

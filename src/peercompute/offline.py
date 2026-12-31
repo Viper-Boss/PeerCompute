@@ -27,10 +27,10 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 from web3 import HTTPProvider, Web3
 
-from . import bill
+from . import bill, statement
 from .advice import passed
 from .chain import UNREACHABLE, Chain, ChainError, Deployment, NotSigned
-from .hall import PAGES, Body, Hall, hall_app
+from .hall import PAGES, Body, Hall, OrderId, hall_app
 from .history import AMOUNTS, DAMAGED, LATEST, SIZES, Bill, Pages, Records
 from .local import existing_address, load_or_create_key, read_private, write_private
 from .protocol import CHAIN_ID, STATES
@@ -456,6 +456,12 @@ class Door:
                  size: Annotated[int, Query(ge=SIZES[0], le=SIZES[1])] = 25, page: Annotated[int, Query(ge=1, le=10**9)] = 1,
                  snapshot: Annotated[str | None, Query(max_length=64)] = None):
             return self.last.open(state, way, by, size, page, snapshot)
+
+        @app.get("/api/orders/{order}/money")
+        def money(order: OrderId):
+            if (said := statement.kept(self.last, order)) is None:
+                raise Problem("no_record", "缓存的账单和本机记录里都没有这一单。连上测试链才能核对，这不表示没有付款。", 404)
+            return said
 
         @app.api_route("/api/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
         def closed(request: Request, rest: str):
