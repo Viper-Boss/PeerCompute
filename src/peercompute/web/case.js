@@ -133,16 +133,40 @@ const WORDS = {
   answer: {title: "回应卖家的申诉", write: "你的说明（只留在本机）", yes: "登记说明", agree: "公开这次登记的摘要。", extra: "把收到的结果一起存进本机文件，便于以后交给复核方", warn: "每单只能登记一次。不回应也不等于承认。"},
   "rejection-withdrawal": {title: "更正拒收", write: "更正原因（只留在本机）", yes: "确认更正", danger: true, agree: "我确认当时的拒收是误操作。", warn: "更正不能撤回，款项也不会重新分配。原来的拒收记录会保留。"}};
 const PRESS = {appeal: ["申诉", "plain"], "appeal-withdrawal": ["撤回申诉", "danger"], answer: ["登记我的说明", "plain"], "rejection-withdrawal": ["更正：我拒收错了", "danger"]};
+const caseInFlight = new Set();
+const caseInFlightKey = (order, entry) => JSON.stringify([String(order), String(entry)]);
+function syncCaseButtons(inflightKey, busy) {
+  if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
+  for (const btn of document.querySelectorAll("button")) {
+    if (btn.dataset && btn.dataset.caseKey === inflightKey) btn.disabled = busy;
+  }
+}
+function caseButton(parent, order, entry, label, cls, act) {
+  const inflightKey = caseInFlightKey(order, entry);
+  const btn = button(parent, label, cls, act);
+  if (btn.dataset) btn.dataset.caseKey = inflightKey;
+  if (caseInFlight.has(inflightKey)) btn.disabled = true;
+  return btn;
+}
 async function enterCase(order, entry, holds) {
-  const words = {...WORDS[entry]};
-  if (!holds.answer) delete words.extra;
-  const said = await ask({...words, lines: [["订单号", brief(order)], ["款项", "不变"]]});
-  if (!said) return false;
-  // Sent again with the same words it is found, and not entered twice.
-  const done = await change(caseApi.path(order), caseApi.wrap(order, {entry, text: said.text, with_answer: said.extra, agreed: true}), {
-    name: words.yes, about: order + entry, happened: async () => { const now = await caseApi.view(order); return now.timeline.some(e => e.what === entry) || (now.sending ? null : false); }, again: () => SELLER_SIDE ? loadCases() : null});
-  toast(done.already ? "之前已经登记过，没有重复登记。" : "已登记。正文只保存在本机。");
-  return true;
+  const inflightKey = caseInFlightKey(order, entry);
+  if (caseInFlight.has(inflightKey)) return false;
+  caseInFlight.add(inflightKey);
+  syncCaseButtons(inflightKey, true);
+  try {
+    const words = {...WORDS[entry]};
+    if (!holds.answer) delete words.extra;
+    const said = await ask({...words, lines: [["订单号", brief(order)], ["款项", "不变"]]});
+    if (!said) return false;
+    // Sent again with the same words it is found, and not entered twice.
+    const done = await change(caseApi.path(order), caseApi.wrap(order, {entry, text: said.text, with_answer: said.extra, agreed: true}), {
+      name: words.yes, about: order + entry, happened: async () => { const now = await caseApi.view(order); return now.timeline.some(e => e.what === entry) || (now.sending ? null : false); }, again: () => SELLER_SIDE ? loadCases() : null});
+    toast(done.already ? "之前已经登记过，没有重复登记。" : "已登记。正文只保存在本机。");
+    return true;
+  } finally {
+    caseInFlight.delete(inflightKey);
+    syncCaseButtons(inflightKey, false);
+  }
 }
 const caseViewSeq = new WeakMap();
 async function showCase(o, root) {
@@ -198,7 +222,7 @@ async function showCase(o, root) {
   for (const w of c.ways) {
     const item = el("li", w.open ? "" : "dim", null, list);
     item.append(pill(w.open ? "现在可以" : "现在不行", w.open ? "green" : ""), (WHO[w.who] || w.who) + "：" + NEXT_STEP[w.do] + (!w.open && w.from ? "，" + moment(w.from) + " 起" : w.until ? "，截止 " + moment(w.until) : ""));
-    if (w.open && w.who === mine && PRESS[w.do]) button(row, ...PRESS[w.do], async () => { if (await enterCase(o.order, w.do, c.holds)) await (SELLER_SIDE ? loadCases() : showCase(o, root)); });  // drawn once: twice would shut what one opens in between
+    if (w.open && w.who === mine && PRESS[w.do]) caseButton(row, o.order, w.do, ...PRESS[w.do], async () => { if (await enterCase(o.order, w.do, c.holds)) await (SELLER_SIDE ? loadCases() : showCase(o, root)); });  // drawn once: twice would shut what one opens in between
   }
   if (!c.ways.length) el("li", "dim", "没有需要处理的操作。", list);
   if (c.register === false) note(root, "这一单按旧规则或旧测试链成交，不能登记申诉和说明。款项不受影响。");
@@ -249,8 +273,8 @@ function showCases(found) {
     table(box, [{name: "订单"}, {name: "金额", right: true}, {name: "状态"}, {name: "登记"}, {name: "操作"}], found.orders.map(o => {
       const row = look(o.order), has = kind => o.entries.some(e => e.entry === kind);
       const act = entry => async () => { if (await enterCase(o.order, entry, {answer: true})) await loadCases(); };
-      if (o.status === "no appeal") button(row, "申诉", "plain", act("appeal"));
-      else if (has("appeal") && !has("appeal-withdrawal")) button(row, "撤回申诉", "danger", act("appeal-withdrawal"));
+      if (o.status === "no appeal") caseButton(row, o.order, "appeal", "申诉", "plain", act("appeal"));
+      else if (has("appeal") && !has("appeal-withdrawal")) caseButton(row, o.order, "appeal-withdrawal", "撤回申诉", "danger", act("appeal-withdrawal"));
       return [brief(o.order) + (o.by_use ? " · 按量，已确认 " + o.by_use.confirmed + " / 上报 " + o.by_use.reported + " 字符" : ""), money(o.amount), pill(...STATUS[o.status]), o.entries.map(e => ENTRIES[e.entry]).join("、") || "—", row];
     }));
     if (found.total > found.orders.length) el("p", "dim small", "只显示最近 " + found.orders.length + " 单，共 " + found.total + " 单。", box);
