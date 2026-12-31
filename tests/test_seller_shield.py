@@ -50,6 +50,28 @@ def mine(chain, blocks=1):
         ask(chain, "evm_mine")
 
 
+_CAUGHT_KINDS = frozenset({"none", "provider_refused", "buyer_error", "connection_error"})
+_REFUSED_CODES = frozenset({
+    "busy", "too_late", "chain_unavailable", "rate_limited", "running", "not_funded", "stale", "unknown_order",
+    "bad_signature", "bad_prompt", "refunded", "inference_failed", "cancelled", "expired", "order_used",
+    "not_started", "erased", "paused", "none",
+})
+_DB_STATES = frozenset({
+    "quoted", "reserved", "paid", "running", "done", "failed", "refunded", "cancelled", "expired", "closed", "none",
+})
+_CHAIN_STATES = frozenset({
+    "None", "Funded", "Delivered", "Settled", "Refunded", "Rejected", "none",
+})
+
+
+def _allow(value, allowed: frozenset[str], default: str = "none") -> str:
+    if value is None:
+        return default
+    if isinstance(value, str) and value in allowed:
+        return value
+    return "other"
+
+
 def reading(buyer, stream):
     def read():
         try:
@@ -59,6 +81,80 @@ def reading(buyer, stream):
     thread = threading.Thread(target=read, daemon=True)
     thread.start()
     return thread
+
+
+def _reading_with_diag(buyer, stream):
+    diag = {"caught_kind": "none", "refused_code": "none"}
+
+    def read():
+        try:
+            buyer.run(stream, wait=40)
+        except ProviderRefused as exc:
+            diag["refused_code"] = _allow(getattr(exc, "code", None), _REFUSED_CODES)
+            diag["caught_kind"] = "provider_refused"
+        except BuyerError:
+            diag["refused_code"] = "none"
+            diag["caught_kind"] = "buyer_error"
+        except ConnectionError:
+            diag["refused_code"] = "none"
+            diag["caught_kind"] = "connection_error"
+    thread = threading.Thread(target=read, daemon=True)
+    thread.start()
+    return thread, diag
+
+
+def _format_shield_diag(w, buyer, stream, reader, diag):
+    raw_problems = getattr(stream, "problems", None)
+    if isinstance(raw_problems, (list, tuple, set)):
+        problems_count = len(raw_problems)
+    elif raw_problems:
+        problems_count = 1
+    else:
+        problems_count = 0
+    raw_text = getattr(stream, "text", None)
+    text_len = len(raw_text) if isinstance(raw_text, str) else 0
+    try:
+        delivery_count = int(deliveries(w))
+    except Exception:
+        delivery_count = -1
+    try:
+        backend_calls = int(getattr(w.backend, "calls", -1))
+    except Exception:
+        backend_calls = -1
+    try:
+        height = w.streams.chain.height()
+        paid_in = w.streams.chain.paid_in(stream.order_id)
+        depth = 0 if paid_in is None else int(height - paid_in + 1)
+    except Exception:
+        depth = None
+    try:
+        raw_db_state = state(w, stream.order_id)
+    except Exception:
+        raw_db_state = None
+    try:
+        order = buyer.chain.order(stream.order_id)
+        raw_chain_state = None if order is None else getattr(order, "state", None)
+    except Exception:
+        raw_chain_state = None
+    caught_kind = _allow(diag.get("caught_kind"), _CAUGHT_KINDS)
+    refused_code = _allow(diag.get("refused_code"), _REFUSED_CODES) if caught_kind == "provider_refused" else "none"
+    summary = {
+        "reader_alive": bool(reader.is_alive()),
+        "caught_kind": caught_kind,
+        "refused_code": refused_code,
+        "has_problems": problems_count > 0,
+        "problems_count": problems_count,
+        "stream_started": bool(getattr(stream, "started", False)),
+        "text_len": text_len,
+        "expected_text_len": len(TEXT),
+        "text_matches": raw_text == TEXT,
+        "backend_calls": backend_calls,
+        "deliveries": delivery_count,
+        "depth": depth,
+        "db_state": _allow(raw_db_state, _DB_STATES),
+        "chain_state": _allow(raw_chain_state, _CHAIN_STATES),
+    }
+    return "shield diagnostic: " + " ".join(f"{key}={value}" for key, value in summary.items())
 
 
 def deliveries(w):
@@ -78,12 +174,25 @@ def test_model_waits_until_the_payment_is_deep_enough(staged):
         assert state(w, stream.order_id) == "quoted" and w.service._slots.reserved == 1  # and its slot is still kept
         if depth == 1:
             mine(buyer.chain)
-    reader = reading(buyer, stream)
+    reader, diag = _reading_with_diag(buyer, stream)
     time.sleep(1.5)
     assert w.backend.calls == 0
     mine(buyer.chain)
     reader.join(30)
-    assert stream.text == TEXT and w.backend.calls == 1 and buyer.chain.order(stream.order_id).state == "Delivered"
+    try:
+        order = buyer.chain.order(stream.order_id)
+        order_state = None if order is None else order.state
+    except Exception:
+        order_state = None
+    if (
+        reader.is_alive()
+        or diag["caught_kind"] != "none"
+        or bool(stream.problems)
+        or stream.text != TEXT
+        or w.backend.calls != 1
+        or order_state != "Delivered"
+    ):
+        raise AssertionError(_format_shield_diag(w, buyer, stream, reader, diag))
 
 
 def test_payment_taken_back_before_the_start_is_not_worked_for(staged):
