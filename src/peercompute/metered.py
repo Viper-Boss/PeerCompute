@@ -306,8 +306,12 @@ class MeteredBuyer:
 
     def dated(self) -> list[tuple[float, str]]:
         """The orders on record, each with the time of its last change."""
-        found = self.orders.glob("0x*.json") if self.orders.exists() else ()
-        return [(p.stat().st_mtime, p.stem) for p in found if re.fullmatch(ORDER_ID, p.stem)]
+        found = []
+        for path in self.orders.glob("0x*.json") if self.orders.exists() else ():
+            with suppress(FileNotFoundError):  # removed at this moment, because nothing was paid
+                if re.fullmatch(ORDER_ID, path.stem):
+                    found.append((path.stat().st_mtime, path.stem))
+        return found
 
     def ids(self) -> list[str]:
         """Newest first."""

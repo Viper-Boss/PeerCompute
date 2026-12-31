@@ -492,15 +492,25 @@ class Requests:
                 return buyer, stream
         raise Problem("no_record", "本机没有这笔订单的记录。", 404)
 
-    def view(self, order_id: str, look: payment.Look | None = None) -> dict:
-        buyer, stream = self._stream(order_id)
-        order, now, quote = buyer.chain.order(order_id), buyer.chain.block_time(), stream.offer.quote
-        said, look = buyer.view(stream, (order, now)), look or payment.Look(self.home)
+    def _work(self, order_id: str) -> tuple[bool, Problem | None]:
+        """Whether this program is working on it, and what stopped it. The job itself goes on meanwhile, so nobody should keep that."""
         job = next((j for j in list(self.jobs.values()) if j.order == order_id), None)
-        writing, trouble = bool(job and not job.over), job.trouble if job else None
+        over = job is None or job.over  # first: nothing about it changes any more after that
+        return not over, job.trouble if job and over else None
+
+    def view(self, order_id: str, look: payment.Look | None = None) -> dict:
+        """In this order: the work, the chain, and the record. A payment is noted before it is sent and before the work on it is over.
+        Read the other way round, an old record next to new work looks like an order that was never paid."""
+        writing, trouble = self._work(order_id)
+        buyer, stream = self._stream(order_id)
+        # The time first: only if the chain does not know the order after the last moment to pay, it never will.
+        now, order, quote = buyer.chain.block_time(), buyer.chain.order(order_id), stream.offer.quote
         code, under_way = trouble and trouble.code, False
+        said, look = buyer.view(stream, (order, now)), look or payment.Look(self.home)
         if order.state == "None":
-            paid = payment.before(look, order_id, stream.offer.cap, contract=buyer.chain, payment_sent=stream.payment_sent,
+            if (kept := buyer.record(order_id)) is None:  # anew: the first look only told which chain to ask
+                raise Problem("no_record", "本机没有这笔订单的记录。", 404)
+            paid = payment.before(look, order_id, stream.offer.cap, contract=buyer.chain, payment_sent=kept.payment_sent,
                                   expires_at=quote.expiresAt, now=now, record=True, working=writing, code=code)
             if paid["state"] == "unknown" and not writing:
                 said["under_way"] = True
@@ -514,18 +524,22 @@ class Requests:
         return {**said, "model": label(said["model"]), "writing": writing, "trouble": words, "payment": paid}
 
     def streams(self) -> dict:
-        found, look = [], payment.Look(self.home)
+        found, gone, look = [], 0, payment.Look(self.home)
         newest = sorted((pair for buyer in self.buyers.values() for pair in buyer.dated()), reverse=True)
         for _, order_id in newest[:50]:
             try:
                 found.append(self.view(order_id, look))
+            except Problem as error:
+                if error.code != "no_record":
+                    raise
+                gone += 1  # since the folder was read: nothing was paid for it
             except (BuyerError, ChainError, *UNREACHABLE) as error:
                 found.append({"order": order_id, "state": "unknown", "actions": [], "trouble": explain(error).message,
                               "payment": payment.cannot_be_asked(order_id, code=explain(error).code)})
         used = None
         with suppress(ChainError, *UNREACHABLE):  # the orders are named all the same
             used = self.used() if self.buyers else None
-        return {"offered": bool(self.buyers), "orders": found, "total": len(newest), "used": used,
+        return {"offered": bool(self.buyers), "orders": found, "total": len(newest) - gone, "used": used,
                 "gas": self._gas() if self.buyers else None, "allowances": look.allowances(self.chain)}
 
     def _gas(self) -> dict | None:
@@ -579,7 +593,7 @@ class Requests:
             return payment.before(look, None, job.asked, working=not over, code=code)
         contract, order_id, until = job.tried
         try:
-            order, now = contract.order(order_id), contract.block_time()
+            now, order = contract.block_time(), contract.order(order_id)  # as in `view`
             if order.state != "None":  # paid at this very moment, or in a block that replaced another one
                 cost = order.amount - (recovery.closed(contract, order_id)[0] if order.state in OVER else 0)  # the kind is not known any more
                 return payment.after(look, contract, order_id, order, now, charged=cost, read=False, working=not over, code=code)
