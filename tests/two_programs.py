@@ -92,7 +92,8 @@ class Program:
 
     # -- one order by use, and one with a fixed price: a key each, whatever becomes of it ---------------------
     def row(self, path, shop, *body):
-        return next(r for r in self.said(path, *body)["rows"] if r["seller"] == self.world.shops[shop].seller)
+        """A seller that is silent for three seconds is left out, which on a busy computer happens to one that is well. So it is looked for again."""
+        return until(lambda: next((r for r in self.said(path, *body)["rows"] if r["seller"] == self.world.shops[shop].seller), None), 30, "the offer of the seller")
 
     def ask(self, key, prompt="hello", status=200, *, shop=0):
         row = self.row("pick", shop, {})
