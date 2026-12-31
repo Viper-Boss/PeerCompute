@@ -177,13 +177,13 @@ def test_payments_that_the_coin_refused(world):
         assert world.has() == has | {who: has[who] + sum(there.values())}
         assert waiting() == before | {who: dict.fromkeys(there, 0)}, "nobody else got anything"
 
-    again = run(world, "market", "disputed", blocked=("pause",))
+    again = run(world, "market", "disputed", blocked=("pause",), amount=500)  # less than before, so nobody can take one collection for the other
     compare(world, again, blocked=("pause",))
     seen = with_the_books(world, [*done, again])
     assert all(says(seen[o.number])["in_escrow"] == 0 for o in done), "what was collected before did not come back"
     for who in SIDES:
         settlement.collect(stranger, world.address[who])
-    assert says(world.see.of(again.number))["in_escrow"] == 0 == world.held("market")["in_escrow"]
+    assert {says(found)["in_escrow"] for found in with_the_books(world, [*done, again]).values()} == {0} == {world.held("market")["in_escrow"]}
 
 
 def test_equal_orders_in_one_block_gifts_and_orders_of_others(past, tmp_path):
@@ -348,6 +348,9 @@ def test_what_only_one_check_can_see(world, monkeypatch):
     def twice(sender):
         return lambda moves: [*moves, *(replace(m, index=m.index + 1000) for m in moves if m.args["from"] == sender)]
 
+    # A payment is missing, at the end of the order or when it was collected: then the sum is short as well.
+    for order, who in ((first, "buyer"), (last, "buyer"), (first, "seller"), (first, "maintenance")):
+        noticed(order, "paid_out", "whole", "bill", moves=lambda moves, who=who: [m for m in moves if m.args["to"] != world.address[who]])
     for order, waits in ((first, 0), (second, 0), (last, last.due["seller"]), (opened, opened.locked)):
         assert says(seen(order), "open" if order is opened else "agrees")["in_escrow"] == waits
         noticed(order, "permitted", approval=lambda e: None, verdict="unknown")
@@ -361,6 +364,8 @@ def test_what_only_one_check_can_see(world, monkeypatch):
             noticed(order, "contract", kept_all=lambda all_: all_[:-1])
         if waits:
             noticed(order, *(("whole",) if order is opened else ()), "contract", held=lambda now, waits=waits: waits - 1)
+    fee = {"maintenance": world.maintenance, "gross": 100, "fee": 1}
+    noticed(opened, "rules", "paid_out", events=lambda all_: [*all_, replace(all_[0], index=1000, kind="FeePaid", args=fee)])  # before the end
     whole = world.see.history.collect()
     for name in ("locked", "back", "kept", "seller_net", "fee"):
         rows = [row | ({name: str(int(row[name]) + 1)} if row["order"] == first.number else {}) for row in whole.rows]
@@ -402,7 +407,7 @@ def test_coins_that_left_without_an_order(past):
 
 
 # -- looking ---------------------------------------------------------------------------------------------
-def test_looking_pays_nothing_and_replaced_blocks_are_read_again(past):
+def test_looking_pays_nothing_and_replaced_blocks_are_read_again(past, monkeypatch):
     kept, changing = past.order(amount=1001), past.order("escrow", "deliver", amount=2001)
     everybody = (past.address, past.seller.address, past.deployment.maintenance, *(c.deployment.escrow for c in past.chain.settlement_contracts()))
 
@@ -418,8 +423,11 @@ def test_looking_pays_nothing_and_replaced_blocks_are_read_again(past):
     assert seen == look(past.see) == look(reader(past.chain, past.home)) and state() == before
     assert (says(seen[0])["fee"], says(seen[1], "open")["in_escrow"]) == (10, 2001)
 
-    mark, there = past.ask("evm_snapshot"), contract_of(past.chain, "escrow").escrow.functions
-    past.send(past.key, there.confirm(changing))
+    mark, there, real = past.ask("evm_snapshot"), contract_of(past.chain, "escrow").escrow.functions, Statements._hash
+    ending = [lambda: past.send(past.key, there.confirm(changing))]
+    with monkeypatch.context() as change:  # it ends just between the bill and the look at the order: all of it is still said of one block
+        change.setattr(Statements, "_hash", lambda self, number: (ending and ending.pop()(), real(self, number))[1])
+        assert says(past.see.of(changing), "open")["in_escrow"] == 2001 and not ending
     gone = past.order(amount=3001)
     assert says(past.see.of(changing))["seller_net"] == 2001 and says(past.see.of(gone))["fee"] == 30
     assert past.ask("evm_revert", mark)
