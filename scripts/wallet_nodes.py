@@ -523,6 +523,7 @@ class InTurn(WalletRun):
         first.press()
         check("pressed again it is still unknown", first.end()["state"] == "unknown" and not ben.way.log)
         ben.way.mend()
+        ben.page.connect()
         first.press()
         check("then its payment is found", (now := first.end())["state"] == "confirmed" and now["order"] == first.id)
         self.complete(check, result, "both", [first, second], before)
