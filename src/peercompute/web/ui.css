@@ -240,3 +240,14 @@ dialog::backdrop {background:#05090fcc}
   .legend {gap:0 12px; margin:10px 0 8px}
 }
 @media (prefers-reduced-motion:reduce) {* {animation:none!important; transition:none!important; scroll-behavior:auto!important}}
+
+/* seller income snapshot wrapping and narrow-screen layout */
+#income .row.spread > span.small.dim {max-width:100%; overflow-wrap:anywhere}
+#income .tiles .tile {min-width:0}
+#income .tile .big {overflow-wrap:anywhere; word-break:break-word}
+#income .tile small {overflow-wrap:anywhere}
+#income #export-income {max-width:100%; white-space:normal}
+#income #income-stale-banner {overflow-wrap:anywhere}
+@media (max-width:480px) {
+  #income .tile .big {font-size:21px}
+}

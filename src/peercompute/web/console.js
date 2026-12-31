@@ -151,7 +151,12 @@ const INCOME_SUMMARY_FORMAT = "peercompute.seller_income_summary";
 const INCOME_SUMMARY_VERSION = 1;
 const INCOME_DECIMALS = 6;
 const MAX_UNIX_SECONDS = 8640000000000;
-let incomeSummary = null, incomeStale = false;
+const INCOME_HEADING = "收益与待结算 · Earnings & Pending";
+const INCOME_UNAVAILABLE_TEXT = "收益快照暂不可用（离线或加载失败），未知不以零替代 / Income snapshot unavailable (offline or load failed); unknown is not shown as 0.";
+const INCOME_STALE_TEXT = "旧快照（离线或刷新失败）：当前数据可能已过期，已停用下载 / Stale snapshot (offline or refresh failed): data may be outdated; export disabled.";
+const INCOME_EMPTY_TEXT = "暂无已结算收益记录 / No settled earnings yet";
+const INCOME_FEE_RULE_TEXT = "市场单按 1% 向下取整扣维护费，直连免费 / Market 1% fee (floored per order), Direct 0% fee";
+let incomeSummary = null, incomeStale = false, incomeHasSnapshot = false;
 
 function readIncomeSummary(raw) {
   const own = (obj, k) => Object.prototype.hasOwnProperty.call(obj, k);
@@ -206,14 +211,49 @@ function readIncomeSummary(raw) {
     },
   };
 }
+function renderIncomeHeader(box, summary) {
+  const top = el("div", "row spread", null, box), head = el("div", "row", null, top);
+  el("h2", "", INCOME_HEADING, head);
+  const exportBtn = el("button", "plain", "下载收益摘要", head);
+  exportBtn.type = "button";
+  exportBtn.id = "export-income";
+  exportBtn.disabled = !summary;
+  exportBtn.addEventListener("click", downloadIncomeSummary);
+  el("span", "small dim", summary ? "截至区块 #" + summary.snapshot.block + " · " + moment(summary.snapshot.as_of_unix) + " / As of block #" + summary.snapshot.block : "", top);
+}
+function renderIncomeUnavailable(root, bannerText, noteText) {
+  incomeSummary = null;
+  incomeHasSnapshot = false;
+  root.replaceChildren();
+  const box = el("div", "panel stack", null, root);
+  renderIncomeHeader(box, null);
+  note(box, bannerText, "amber").setAttribute("role", "status");
+  el("p", "small dim", noteText || "暂无有效收益快照，暂不可下载收益摘要。 / No valid income snapshot; export disabled.", box).id = "export-income-note";
+  return box;
+}
 function markIncomeStale() {
   incomeSummary = null;
   incomeStale = true;
   incomeText = "";
+  const root = $("income");
+  if (!incomeHasSnapshot) {
+    if (root) renderIncomeUnavailable(root, INCOME_UNAVAILABLE_TEXT);
+    return;
+  }
   const btn = $("export-income");
   if (btn) btn.disabled = true;
   const noteNode = $("export-income-note");
-  if (noteNode) noteNode.textContent = "连接已断开，当前显示的是旧快照，已停用下载以避免导出失效数据。恢复连接并刷新后再试。";
+  if (noteNode) noteNode.textContent = "连接已断开，当前显示的是旧快照，已停用下载以避免导出失效数据。恢复连接并刷新后再试。 / Disconnected: showing stale snapshot; export disabled.";
+  if (root) {
+    const target = root.firstElementChild || root;
+    const first = target.firstElementChild;
+    if (!first || first.id !== "income-stale-banner") {
+      const banner = el("p", "note amber", INCOME_STALE_TEXT);
+      banner.id = "income-stale-banner";
+      banner.setAttribute("role", "status");
+      target.prepend(banner);
+    }
+  }
 }
 function downloadIncomeSummary() {
   if (incomeStale || !incomeSummary) return;
@@ -234,29 +274,31 @@ function downloadIncomeSummary() {
 function showIncome(s, o) {
   const root = $("income"), raw = o.income, summary = incomeStale ? null : readIncomeSummary(raw);
   incomeSummary = summary;
-  root.replaceChildren();
-  const box = el("div", "panel stack", null, root), top = el("div", "row spread", null, box), head = el("div", "row", null, top);
-  el("h2", "", "收益与待结算", head);
-  const exportBtn = el("button", "plain", "下载收益摘要", head);
-  exportBtn.type = "button";
-  exportBtn.id = "export-income";
-  exportBtn.disabled = !summary;
-  exportBtn.addEventListener("click", downloadIncomeSummary);
-  el("span", "small dim", summary ? "按测试链记录统计，截至 " + moment(summary.snapshot.as_of_unix) : "", top);
-  if (raw == null) {
-    note(box, "暂时读不到测试链上的收益记录。订单不受影响，会自动重试。", "amber").setAttribute("role", "status");
-    el("p", "small dim", "暂无有效收益快照，暂不可下载收益摘要。", box).id = "export-income-note";
+  let box;
+  if (incomeStale) {
+    box = renderIncomeUnavailable(root, INCOME_STALE_TEXT, "连接已断开，当前显示的是旧快照，已停用下载以避免导出失效数据。恢复连接并刷新后再试。 / Disconnected: showing stale snapshot; export disabled.");
+  } else if (raw == null) {
+    box = renderIncomeUnavailable(root, "暂时读不到测试链上的收益记录。订单不受影响，会自动重试。 " + INCOME_UNAVAILABLE_TEXT);
   } else if (!summary) {
-    note(box, "收益快照字段异常，暂不展示或下载，避免误报为零。请稍后刷新核对。", "amber").setAttribute("role", "status");
-    el("p", "small dim", "当前快照字段异常，已停用收益摘要下载，不以零替代。", box).id = "export-income-note";
+    box = renderIncomeUnavailable(root, "收益快照字段异常，暂不展示或下载，避免误报为零。请稍后刷新核对。 " + INCOME_UNAVAILABLE_TEXT, "当前快照字段异常，已停用收益摘要下载，不以零替代。 / Malformed snapshot; export disabled.");
   } else {
+    incomeHasSnapshot = true;
+    root.replaceChildren();
+    box = el("div", "panel stack", null, root);
+    renderIncomeHeader(box, summary);
     const e = summary.earned, w = summary.waiting, k = summary.working;
+    const isEmpty = e.settled_orders === 0 && e.rejected_orders === 0 && e.refunded_orders === 0
+      && w.orders === 0 && k.orders === 0
+      && e.net_micro === "0" && e.last_day_micro === "0" && e.fee_micro === "0" && e.kept_owed_micro === "0"
+      && w.net_micro === "0" && k.at_most_micro === "0";
+    if (isEmpty) note(box, INCOME_EMPTY_TEXT).setAttribute("role", "status");
     tiles(box, [
-      ["已到账（净得）", money(e.net_micro), COIN + "，已扣维护费 " + money(e.fee_micro)],
-      ["近 24 小时到账", money(e.last_day_micro), COIN],
-      ["待结算", money(w.net_micro), COIN + "，" + w.orders + " 单等买家决定" + (w.claim_from_unix !== null ? "；最早 " + moment(w.claim_from_unix) + " 后可自行收款" : "")],
-      ["处理中，最多可得", money(k.at_most_micro), COIN + "，" + k.orders + " 单"]]);
+      ["累计净收益 · Cumulative net", money(e.net_micro), COIN + "，已扣维护费 " + money(e.fee_micro)],
+      ["最近 24 小时净收益 · Last 24h net", money(e.last_day_micro), COIN],
+      ["待结算 · Pending", money(w.net_micro), COIN + "，" + w.orders + " 单等买家决定" + (w.claim_from_unix !== null ? "；最早 " + moment(w.claim_from_unix) + " 后可自行收款" : "")],
+      ["处理中，最多可得 · In progress (max)", money(k.at_most_micro), COIN + "，" + k.orders + " 单"]]);
     const line = el("p", "small dim", "已结算 " + e.settled_orders + " 单 · 被拒收 " + e.rejected_orders + " 单 · 已退款 " + e.refunded_orders + " 单。待结算和处理中都不是收入：买家仍可能拒收，没交付会全额退款。", box);
+    el("p", "small dim", INCOME_FEE_RULE_TEXT, box).id = "income-fee-rule";
     if (BigInt(e.kept_owed_micro)) {
       note(box, "有 " + usd(e.kept_owed_micro) + " 没能转给你（可能当时币被暂停，或账户被冻结），没有算进已到账。款项由合约替你留着，只能转到你的地址。", "amber");
       button(el("div", "row", null, box), "领取待领款项", "do", async () => { const said = await send("collect"); toast(said.collected.length ? "已领取。" : "没有待领款项，可能已经领取过。"); await refresh(); }).id = "collect";
