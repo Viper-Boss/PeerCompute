@@ -56,6 +56,7 @@ When you open it, the program reads the whole history at one block and keeps tha
 - To see newer orders, press "重新载入 Load again".
 - The program keeps only the last few bills. When yours is gone, the page says so and asks you to load it again. It never replaces it silently.
 - If the test chain does not answer, the page shows no partial figures. What was read before stays, with the reason above it and a button to try again.
+- If the test chain cannot be reached at the start, the bill is the last one that was read, with its age, see [the trading hall offline](offline-hall.en.md).
 
 ## 4. Try it
 

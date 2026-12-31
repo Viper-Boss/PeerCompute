@@ -10,6 +10,7 @@ import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -531,7 +532,7 @@ class Hall:
                 draft.state, draft.question = "paying", wanted.prompt
             self.jobs[draft.order_id] = Job("paying", about={
                 "amount": str(quote.amount), "seller": quote.seller, "model": label(terms.model)}, offer=(draft.service.chain, quote.expiresAt))
-        self._pool.submit(self._run, draft, wanted)
+        self._pool.submit(copy_context().run, self._run, draft, wanted)  # with the context, see offline.py: BEGUN
         return {"order": draft.order_id, "already": False}
 
     def _run(self, draft: Draft, wanted: PayWanted) -> None:
@@ -745,7 +746,7 @@ class Hall:
                 if service.order(order_id).state == "None":
                     raise Problem("not_funded", "测试链上没有这一单的付款，没有结果可取。")
                 self.jobs[order_id] = Job("working")
-                self._pool.submit(self._collect, service, purchase)
+                self._pool.submit(copy_context().run, self._collect, service, purchase)
         return self.order(order_id)
 
     def answer(self, order_id: str) -> dict:
@@ -783,12 +784,15 @@ class Hall:
         return self.order(order_id) | {"already": False}
 
 
+PAGES = {"/": "hall.html", "/static/ui.css": "ui.css", "/static/ui.js": "ui.js", "/static/hall.js": "hall.js",
+         "/static/fees.js": "fees.js", "/static/checks.js": "checks.js", "/static/stream.js": "stream.js",
+         "/static/market.js": "market.js", "/static/wallet.js": "wallet.js", "/static/orders.js": "orders.js",
+         "/static/case.js": "case.js", "/static/limit.js": "limit.js", "/static/payment.js": "payment.js",
+         "/static/bill.js": "bill.js", "/static/bill.css": "bill.css", "/static/offline.js": "offline.js", "/static/offline.css": "offline.css"}
+
+
 def hall_app(hall: Hall) -> FastAPI:
-    app = new_app({"/": "hall.html", "/static/ui.css": "ui.css", "/static/ui.js": "ui.js", "/static/hall.js": "hall.js",
-                   "/static/fees.js": "fees.js", "/static/checks.js": "checks.js", "/static/stream.js": "stream.js",
-                   "/static/market.js": "market.js", "/static/wallet.js": "wallet.js", "/static/orders.js": "orders.js",
-                   "/static/case.js": "case.js", "/static/limit.js": "limit.js", "/static/payment.js": "payment.js",
-                   "/static/bill.js": "bill.js", "/static/bill.css": "bill.css"})
+    app = new_app(PAGES)
 
     @app.get("/api/state")
     def state():

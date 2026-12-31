@@ -13,7 +13,8 @@ const BILL_WHY = {maybe_paid: ["付款已经发出，还不知道有没有成功
   unreachable: ["测试链没有回应", "The test chain did not answer"], does_not_add_up: ["链上的金额互相对不上", "The amounts on the chain contradict each other"], listed_twice: ["本机有两份不同的记录", "There are two different records of it here"]};
 const BILL_RECORDS = {missing: ["本机没有这一单的记录，金额来自测试链", "No record here. The amounts come from the test chain"], unreadable: ["本机记录已损坏", "The record here is damaged"],
   older: ["本机记录比测试链旧，金额以测试链为准", "The record here is behind the test chain. The amounts come from the chain"], differs: ["本机有两份不同的记录，金额来自测试链", "Two different records here. The amounts come from the test chain"]};
-const NOT_KNOWN = ["未知", "unknown"], NOT_YET = ["未结", "open"];
+const NOT_KNOWN = ["未知", "unknown"], NOT_YET = ["未结", "open"], OPEN_THEN = ["当时未结", "open then"];  // then: when a kept bill was read, see offline.js
+const billIsKept = () => link === "offline";
 const BILL_AGAIN = "重新载入 Load again";
 // What is on the page, what was asked for last, and the number of that question: an answer to an earlier one comes too late.
 let bill = null, billWanted = {state: "all", way: "all", by: "all", size: "25", page: "1"}, billAsked = 0;
@@ -33,7 +34,7 @@ function amount(units, otherwise = NOT_KNOWN) {
 const billOrders = n => n ? n + " 单" + (n === 1 ? " order" : " orders") : "没有 none";
 const BILL_LINES = [  // name, what it means, amount, orders. `warn`: money about which something is still open
   {name: ["你付出", "You paid"], says: ["只算已结清的订单，已扣除退回的钱", "Settled orders only, without what came back"], units: s => s.settled.cost, orders: s => s.settled.orders, main: true},
-  {name: ["未结", "Open"], says: ["锁在合约里，还没定给谁。没有算进“你付出”", "Locked, not decided yet. Not part of “You paid”"], units: s => s.open.locked, orders: s => s.open.orders, warn: true},
+  {name: ["未结", "Open"], says: ["锁在合约里，还没定给谁。没有算进“你付出”", "Locked, not decided yet. Not part of “You paid”"], then: ["缓存时锁在合约里，之后可能变了。没有算进“你付出”", "Locked as of then. It may have changed. Not part of “You paid”"], units: s => s.open.locked, orders: s => s.open.orders, warn: true},
   {name: ["未知", "Unknown"], says: ["付没付、付了多少还不能确定。不是 0，也不算已付款。没有算进“你付出”", "Not certain whether or how much was paid. Neither zero nor paid. Not part of “You paid”"], units: s => s.unknown.at_most, orders: s => s.unknown.orders, warn: true, most: true},
   {name: ["没有付款", "Not paid"], says: ["确定没有扣钱", "Nothing was taken, that is certain"], orders: s => s.unpaid.orders},
   {name: ["本机记录有缺", "Record missing or damaged"], says: ["已经在上面各行里，不是另外的订单", "Already in the lines above, no further orders"], orders: s => s.gaps, warn: true}];
@@ -59,7 +60,7 @@ function billSums(root, columns) {
       const tr = el("tr", l.main ? "main" : l.total ? "total" : "", null, body), name = el("th", "", null, tr);
       name.scope = "row";
       both(name, l.name, "name");
-      if (l.says) both(name, l.says, "says");
+      if (l.says) both(name, l.then && billIsKept() ? l.then : l.says, "says");
       for (const c of columns) {
         const td = el("td", "r num", null, tr), n = l.orders ? l.orders(c.sums) : c.sums.settled.orders ? null : 0, units = l.units ? l.units(c.sums) : null;
         td.dataset.of = c.id;
@@ -100,15 +101,15 @@ function billRow(body, r) {
   orderNumber(what, r.order);
   const kind = BILL_KINDS[r.kind] || ["计价未知", "price unknown"], way = BY[r.way] || ["渠道未知", "way unknown"];  // a damaged record cannot tell
   both(what, [way[0] + "，" + kind[0], way[1] + ", " + kind[1]], "small");
-  const state = cell(2, "how"), look = {open: ["未结", "Open", "amber"], unpaid: ["没有付款", "Not paid", ""], settled: BILL_PILLS[r.chain] || BILL_PILLS.Settled}[r.state] || ["未知", "Unknown", "amber"];
+  const state = cell(2, "how"), look = {open: billIsKept() ? ["当时未结", "Open then", "amber"] : ["未结", "Open", "amber"], unpaid: ["没有付款", "Not paid", ""], settled: BILL_PILLS[r.chain] || BILL_PILLS.Settled}[r.state] || ["未知", "Unknown", "amber"];
   const mark = pill("", look[2]);
   mark.append(look[0] + " · ", el("span", "", look[1]));
   mark.lastChild.lang = "en";
   state.append(mark);
   const says = r.state === "open" ? BILL_WAITS[r.chain] : BILL_WHY[r.why];
-  if (says) both(state, says, "small");
+  if (says) both(state, r.state === "open" && billIsKept() ? ["缓存时" + says[0] + "，之后可能变了", says[1] + " as of then. It may have changed"] : says, "small");
   if (BILL_RECORDS[r.record] && !(r.record === "unreadable" && r.why === "unreadable") && !(r.record === "differs" && r.why === "listed_twice")) both(state, BILL_RECORDS[r.record], "small" + (r.record === "older" ? "" : " warn"));
-  const none = r.state === "open" ? NOT_YET : NOT_KNOWN;
+  const none = r.state === "open" ? billIsKept() ? OPEN_THEN : NOT_YET : NOT_KNOWN;
   cell(3, "r num locked").append(amount(r.locked));
   const back = cell(4, "r num");
   back.append(amount(r.back, none));
@@ -184,13 +185,14 @@ function showBill(said) {
   bill = said;
   const {number, pages, from, to} = said.page, f = said.filter, all = said.sums.all, some = said.sums.filter, plain = BILL_PICKS.every(([name]) => f[name] === "all");
   $("b-as-of").textContent = "";
-  both($("b-as-of"), ["截至区块 " + said.block + "，" + moment(said.as_of) + "。买家 " + brief(said.address), "Up to block " + said.block + ". What happens later is here after “Load again”"]);
+  $("b-as-of").className = "small num " + (billIsKept() ? "warn" : "dim");
+  both($("b-as-of"), billIsKept() ? ["缓存的账单，截至区块 " + said.block + "，" + moment(said.as_of) + "。买家 " + brief(said.address), "A kept bill, up to block " + said.block + ". What happened later is only here after “Connect and check”"] : ["截至区块 " + said.block + "，" + moment(said.as_of) + "。买家 " + brief(said.address), "Up to block " + said.block + ". What happens later is here after “Load again”"]);
   const picked = i => BILL_PICKS.filter(([name]) => f[name] !== "all").map(([name, , words]) => words[f[name]][i]).join(i ? ", " : "，");
   $("b-others").hidden = !said.other_wallets;
   $("b-others").textContent = "";
   if (said.other_wallets) both($("b-others"), ["本机文件夹里另有 " + said.other_wallets + " 单属于别的钱包地址，不在这份账单里，也没有计入任何合计。", said.other_wallets + (said.other_wallets === 1 ? " more order" : " more orders") + " in this folder belong to another wallet address. They are not in this bill and in none of its sums."]);
   billSums($("b-sums"), [
-    {id: "all", name: ["全部历史", "Everything"], range: ["共 " + all.orders + " 单，到区块 " + said.block, "all " + all.orders + ", up to block " + said.block], sums: all},
+    {id: "all", name: ["全部历史", "Everything"], range: billIsKept() ? ["缓存：共 " + all.orders + " 单，到区块 " + said.block, "kept bill: all " + all.orders + ", up to block " + said.block] : ["共 " + all.orders + " 单，到区块 " + said.block, "all " + all.orders + ", up to block " + said.block], sums: all},
     {id: "filter", name: ["当前筛选", "This filter"], range: plain ? ["没有筛选，同全部历史", "no filter: everything"] : [picked(0) + "，共 " + some.orders + " 单", picked(1) + ", " + some.orders + " in all"], sums: some},
     {id: "page", name: ["本页", "This page"], range: to ? ["只有第 " + from + "–" + to + " 单", "only orders " + from + "–" + to] : ["没有订单", "no orders"], sums: said.sums.page}]);
   for (const [name] of BILL_PICKS) $("b-" + name).value = f[name];
@@ -221,6 +223,7 @@ async function loadBill(change, fresh) {
     if (inBox) $("b-title").focus({preventScroll: true});
   } catch (error) {
     if (over()) return;
+    if (error.code === "no_cache") { bill = null; noBill(root); return; }
     const gone = error.code === "snapshot_over", again = {...billWanted}, inBox = held && held.closest && held.closest(".failed");
     if (bill) {  // the fields say what is shown, not what was asked for. Trying again asks for that once more
       billWanted = {...bill.filter, size: String(bill.page.size), page: String(bill.page.number)};

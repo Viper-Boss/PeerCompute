@@ -11,7 +11,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const {DatabaseSync} = require("node:sqlite");
 const {chromium} = require("playwright");
-const {contrast} = require("./browser_help.cjs");
+const {contrast, connect} = require("./browser_help.cjs");
 const oldButton = process.argv.includes("--old-button"), [file, folder] = process.argv.slice(2).filter(a => !a.startsWith("--")), only = process.env.ONLY;  // a part of the name of one case
 const urls = JSON.parse(fs.readFileSync(file, "utf8")), PRICE = 0.25;  // of the seller who is paid by use as well
 const START = "核对并开始";
@@ -30,6 +30,9 @@ async function main() {
     const page = await (await browser.newContext({viewport: {width, height: 900}, deviceScaleFactor: 2, locale: "zh-CN"})).newPage();
     page.on("pageerror", e => errors.push("error " + e.message));
     page.on("request", r => { if (!r.url().startsWith("http://127.0.0.1:")) errors.push("outside " + r.url()); });
+    page.reading = new Set();  // what the page has asked for and has no answer to yet
+    page.on("request", r => page.reading.add(r));
+    for (const end of ["requestfinished", "requestfailed"]) page.on(end, r => page.reading.delete(r));
     page.asked = [];  // whatever has an effect
     page.on("request", r => { if (r.method() === "POST" && !/\/(pick|exposure)$/.test(r.url())) page.asked.push(new URL(r.url()).pathname); });
     if (oldButton) await page.route("**/static/stream.js", async route => {
@@ -186,6 +189,7 @@ async function main() {
       assert.doesNotMatch(await page.evaluate(() => JSON.stringify({...sessionStorage})), /示例/, "the question is not kept");
       await since(before, 2, 1, 0, "cut after the payment");
       await line("mend");
+      await connect(page);
       await page.getByRole("tab", {name: "流式按量"}).click();
       assert.match(await look(page), /已经生效，没有重复操作/);
       await live(page).getByText("没有重复付款").waitFor({timeout: 20000});
@@ -219,6 +223,7 @@ async function main() {
       const now = await since(before, 1, 0, 0, "allowance");
       assert.ok(now.allowed > 0n, "it is there, but nothing was paid");
       await line("mend");
+      await connect(page);
       const words = await look(page);
       assert.match(words, /没有生效。.*没有付款/);
       await page.locator("#s-list .allowances").waitFor({timeout: 20000});
@@ -258,6 +263,7 @@ async function main() {
         await line("lose", {cut: true});
         await buy(page, await books(), undefined, "待核实");
         await line("mend");
+        await connect(page);
         await look(page);
       }
       await later(page);
@@ -305,6 +311,7 @@ async function main() {
       await page.getByRole("button", {name: START}).click();
       await pause(3000);
       await line("mend");
+      await connect(page);
       await since(before, 0, 0, 0, "cut");
       await page.context().close();
     },
@@ -316,6 +323,7 @@ async function main() {
       await buy(one, before, question, "待核实");
       await unknown(one);
       await line("mend");
+      await connect(one);
       await rpc("evm_mine");  // the payment is in a block, and the first window has not looked. Else the answer is that it is unknown
       await press(two, question);
       await told(two).getByText(/待核实|原单/).waitFor({timeout: 20000});
@@ -329,6 +337,7 @@ async function main() {
     },
     async "the list could not be read"() {
       const page = await open(), before = await books(), where = u => u.pathname === "/api/streams", cut = route => route.abort();
+      for (let quiet = 0; quiet < 5; await pause(100)) quiet = page.reading.size ? 0 : quiet + 1;  // else an answer from before the cut may still come, and mend the list
       await page.route(where, cut);
       await page.getByRole("tab", {name: "我的订单"}).click();
       await page.getByRole("tab", {name: "流式按量"}).click();

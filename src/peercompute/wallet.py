@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -181,6 +182,9 @@ def fingerprint(tx: dict) -> str:
 class WalletAccount:
     """What a program that has no key uses in place of one. Everything is asked of the wallet, see simwallet.py."""
 
+    # Set by a program that may not sign at all times, see offline.py: raises NotSigned if this is not the moment.
+    allowed: Callable[[], None] = staticmethod(lambda: None)
+
     def __init__(self, process: subprocess.Popen, rpc: str):
         self._process = process
         self._lock = threading.Lock()
@@ -223,25 +227,30 @@ class WalletAccount:
     def _decision(self, plan: str) -> None:
         """Waits for the person in front of the wallet. No answer is a no: the wallet forgets the question after a while."""
         while (state := self._ask("status", id=plan)["state"]) in ("waiting", "changed"):
+            self.allowed()  # nobody has to answer what is over
             time.sleep(0.15)
+        self.allowed()
         if state != "agreed":
             raise WalletError("refused in the wallet" if state == "refused" else "nobody answered in the wallet in time")
 
     # -- in place of a key --------------------------------------------------------------------------
     def agree(self, offer, patience: float | None = None) -> None:
         """Have the payment of this order agreed to, before anything is prepared for it."""
+        self.allowed()
         self._decision(self._ask("pay", offer=offer.model_dump(), patience=patience)["plan"])
 
     def drop(self, order: str) -> None:
         self._ask("drop", order=order)
 
     def sign_transaction(self, tx: dict) -> SimpleNamespace:
+        self.allowed()
         said = self._ask("sign_transaction", tx=dict(tx))
         if "plan" in said:
             raise Undecided(lambda: self._decision(said["plan"]))
         return SimpleNamespace(raw_transaction=bytes.fromhex(said["raw"][2:]))
 
     def sign_typed(self, message, escrow: str) -> str:
+        self.allowed()
         return self._ask("sign_message", name=type(message).__name__, fields=message.model_dump(), escrow=escrow)["signature"]
 
     # -- for the page -------------------------------------------------------------------------------
@@ -249,6 +258,7 @@ class WalletAccount:
         return self._ask("view")
 
     def decide(self, id: str, mark: str, agreed: bool) -> None:
+        self.allowed()
         self._ask("decide", id=id, mark=mark, agreed=agreed)
 
     def switch(self, account: int | None = None, chain: int | None = None) -> None:
@@ -256,6 +266,12 @@ class WalletAccount:
 
     def again(self, id: str) -> None:
         self._ask("again", id=id)
+
+    def forget(self) -> None:
+        """Whatever was asked before, or agreed to and not used, counts no more and is not shown again."""
+        self._ask("switch")  # to where it is, which ends every agreement
+        while asked := self._ask("view")["pending"]:
+            self._ask("decide", id=asked["id"], mark=asked["mark"], agreed=False)
 
 
 def agree(chain: Chain, offer, lock: Path, patience: float | None = None) -> None:

@@ -1,0 +1,27 @@
+/* The banner of web/offline.js. Colours and type are those of ui.css. Everything here is named link-…, so that it touches no other page. */
+#link-box.panel {margin:16px 0 0; border-left:3px solid var(--warn); padding:18px 22px}
+#link-box[data-state=opened] {border-color:var(--teal)}
+#link-title:focus {outline:0} #link-title small {font-size:14px; font-weight:400; margin-top:2px}
+#link-words p {margin-top:8px; max-width:78ch} #link-words .link-why {color:var(--warn)} #link-words .link-count {font-weight:600}
+#link-words small {margin-top:1px} #link-words .link-why small {color:inherit}
+#link-more .row {margin-top:14px}
+#link-facts {display:grid; grid-template-columns:repeat(3,auto); grid-auto-flow:column; grid-template-rows:auto auto; justify-content:start; gap:0 40px; margin-top:16px}
+#link-facts:empty,#link-steps:empty {display:none}
+#link-facts :is(dt,dd) {border:0; padding:0; text-align:left} #link-facts dt .two>* {display:inline} #link-facts dt small {margin-left:6px} #link-facts .pill {margin-top:4px}
+#link-steps {display:grid; grid-template-columns:repeat(4,1fr); gap:10px 24px; list-style:none; margin:16px 0 0; padding:0; font-size:14px}
+#link-steps li {display:flex; gap:9px} #link-steps i {flex:none; width:20px; height:20px; border-radius:50%; font:700 12px/20px system-ui,sans-serif; text-align:center; background:var(--raised); color:var(--dim)}
+#link-steps [data-ok=true] i {background:var(--teal-bg); color:var(--teal)} #link-steps [data-ok=false] i {background:var(--red-bg); color:var(--red)} #link-steps [data-ok=false] .two>:first-child {color:var(--red)}
+#link-notes p {margin-top:8px; font-size:13.5px} #link-notes .amber small {color:inherit}
+.link-shut,.link-shut:hover {color:var(--dim); text-decoration:line-through; cursor:not-allowed}
+
+@media (min-width:1000px) {
+  #link-box.panel {display:grid; grid-template-columns:minmax(0,1.7fr) minmax(0,1fr); gap:0 40px} #link-more {display:contents}
+  #link-facts {grid-area:1/2/3/3; grid-template-columns:auto 1fr; grid-auto-flow:row; grid-template-rows:none; gap:10px 16px; align-content:start; margin:0; border-left:1px solid var(--line); padding-left:24px}
+  #link-facts dt .two>* {display:block} #link-facts dt small {margin:0} #link-more .row {grid-column:1} #link-box :is(#link-steps,#link-notes) {grid-column:1/-1}
+}
+@media (max-width:760px) {
+  #link-box.panel {padding:16px}
+  #link-facts {grid-auto-flow:row; grid-template-columns:auto 1fr; grid-template-rows:none; gap:10px 14px} #link-facts dt .two>* {display:block} #link-facts dt small {margin:0}
+  #link-steps {grid-template-columns:1fr 1fr}
+  #link-more .row button {flex:1 1 100%; min-height:44px}
+}

@@ -230,4 +230,4 @@ async function main() {
   console.log("ok");
 }
 if (require.main === module) main().catch(error => { console.error(error); process.exit(1); });
-else module.exports = {history, answer};  // for a look at the page without a program
+else module.exports = {history, answer, Element};  // for test_offline_ui.cjs, and for a look at the page without a program

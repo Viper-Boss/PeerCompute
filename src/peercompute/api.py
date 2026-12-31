@@ -20,6 +20,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -248,7 +249,7 @@ class Requests:
                 raise Problem("budget", f"总额度只剩 {left} 个基本单位，不够这次请求的最高支出。没有付款。", 402)
             self._sql("INSERT INTO requests (key, body, cap, at) VALUES (?,?,?,?)", named, body, wish.max_spend, int(time.time()))
             job = self.jobs[named] = Job(named, asked=wish.max_spend, prompt=wish.prompt, answered=before)
-            self._pool.submit(self._guarded, job, lambda: self._new(job, wish))
+            self._pool.submit(copy_context().run, self._guarded, job, lambda: self._new(job, wish))
             return job
 
     def require_certain(self) -> None:
@@ -289,7 +290,7 @@ class Requests:
             service = BuyerService(self.chain.settling(purchase.offer.escrow), self.home, client=self.client)
             work = lambda: self._collect(job, service, purchase)  # noqa: E731
         self.jobs[named] = job
-        self._pool.submit(self._guarded, job, work)
+        self._pool.submit(copy_context().run, self._guarded, job, work)
         return job
 
     def _require_unpaid(self, kind: str, order_id: str) -> None:

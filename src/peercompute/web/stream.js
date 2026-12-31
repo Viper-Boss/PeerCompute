@@ -32,6 +32,8 @@ async function settled() {
 const doubtful = () => doubt({name: START, about: "streams", happened: settled, again: now => now ? show("streams") : loadStreamList()});
 // After a reload: goes on with what is still running, and puts the question back in sight if nobody knows the answer yet.
 async function recall() {
+  await linkKnown;
+  if (link === "offline") return;
   const id = unsettled;
   if (!id || watching || doubts.has("streams")) return;
   const said = await lookUp(id).catch(() => null);
@@ -76,6 +78,12 @@ async function loadStreams() {
 async function loadSellers() {
   const root = $("s-form");
   let found = rows;
+  root.querySelectorAll(":scope>.away").forEach(n => n.remove());
+  if (linkClosed()) {  // the sellers are asked after the check. A question that was begun stays
+    recovered(root);
+    if (!root.childElementCount) both(el("div", "note away", null, root), ["连上测试链并核对之后，才能下新单。", "New orders only once the test chain is connected and checked."]);
+    return;
+  }
   if (!rows.some(r => r.metered)) try { found = (await api("pick", {fresh: false})).rows; } catch (error) { failed(root, error, loadStreams); return; }
   recovered(root);
   showStreamForm(found.filter(r => r.metered));
@@ -182,18 +190,20 @@ function meters(parent, v) {
     el("small", "dim", name, t); el("div", "big num", value, t); el("small", "dim", hint, t);
   }
 }
+const notKnown = said => ({...said, over: false, payment: {...said.payment, state: "unknown", about: null, allowance: null, charged: null, final: false, next: "look", until: null}});
 async function watch(key) {
   clearTimeout(streamTimer);
   if (watching !== key || $("streams").hidden) return;
-  const again = pause => { streamTimer = setTimeout(() => watch(key).catch(e => toast(e.message, true)), pause); };
+  const again = pause => { if (!linkClosed()) streamTimer = setTimeout(() => watch(key).catch(e => toast(e.message, true)), pause); };
   const root = $("s-live");
   let said, lost = null;
   try { said = root.said = await api("streams/request/" + key); } catch (error) {
     if (error.code === "no_record") watching = null; else again(3000);
     if (error.code === "no_record" || !root.childElementCount || unsettled !== key) throw error;
     lost = error;  // what was heard last may be wrong by now
-    said = {...root.said, over: false, payment: {...root.said.payment, state: "unknown", about: null, allowance: null, charged: null, final: false, next: "look", until: null}};
+    said = notKnown(root.said);
   }
+  if (linkClosed() && unsettled === key && paidFor(said) === null && said.payment) said = notKnown(said);  // the page asks no more by itself, so it must not say "wait"
   const fresh = !root.childElementCount, paid = paidFor(said);
   if (unsettled === key && paid !== null) {
     remember(null);
@@ -247,7 +257,7 @@ async function watch(key) {
   } else if (ALSO[said.code]) stopped(box, {code: said.code, message: said.trouble});
   else if (said.trouble && !(said.payment && SHARED[said.payment.code])) note(box, said.trouble, "amber");
   if (unread) note(box, "付款已经确认，没有重复付款。回答还没有读完：请在下面的订单点“接着读取”，不再付款。", "amber");
-  if ((said.over || lost) && unsettled) doubtful();
+  if ((said.over || lost || linkClosed()) && unsettled) doubtful();
   if (lost) throw lost;
   if (said.over) { watching = null; await Promise.all([loadStreamList(), loadState()]); return; }
   again(400);
@@ -277,8 +287,9 @@ async function decide(v, action) {
 async function loadStreamList() {
   const said = await api("streams");
   redraw($("s-list"), () => showStreamList(said));
+  if (linkHeard && !linkClosed() && said.offered && !said.used) await readLink().catch(() => {});  // was it the connection?
   // Started before this page was opened, so nothing above tells how far it is.
-  if (!watching && said.orders.some(v => v.writing) && !$("streams").hidden) { clearTimeout(streamTimer); streamTimer = setTimeout(() => loadStreamList().catch(e => toast(e.message, true)), 2000); }
+  if (!watching && said.orders.some(v => v.writing) && !$("streams").hidden && !linkClosed()) { clearTimeout(streamTimer); streamTimer = setTimeout(() => loadStreamList().catch(e => toast(e.message, true)), 2000); }
 }
 // The order there is, once more. Nothing is ordered, allowed or paid by it.
 async function checkOrder(v) {

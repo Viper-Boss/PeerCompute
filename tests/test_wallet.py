@@ -13,7 +13,7 @@ from test_hall import BASE, KEY, PORT, Page
 from test_market import fair  # noqa: F401
 
 from peercompute import devchain, disputes, wallet, webui
-from peercompute.chain import Chain, Undecided
+from peercompute.chain import Chain, NotSigned, Undecided
 from peercompute.hall import Hall, hall_app
 from peercompute.local import load_or_create_key
 from peercompute.protocol import Progress, ResultFetch, digest, sign
@@ -392,3 +392,35 @@ def test_an_old_allowance_goes_before_the_next_order(shop):
     shop.decide()
     shop.wait(draft["order"])
     assert pays.allowance() == 0
+
+
+def test_a_question_from_before_a_break_is_over(shop):
+    """As offline.py does it: nobody may sign any more, and the check has the wallet forget before it opens the door again."""
+    def closed():
+        raise NotSigned("begun before the connection was checked; nothing was signed")
+
+    draft = shop.begin()
+    old = shop.asked()
+    shop.held.allowed = closed
+    assert shop.over(draft)["trouble"]["error"] == "interrupted", "it does not wait until nobody can answer any more"
+    shop.held.forget()
+    del shop.held.allowed
+    assert shop.get("wallet")["wallet"]["pending"] is None
+    assert "error" in shop.post("wallet/decide", {"id": old["id"], "mark": old["mark"], "agreed": True}, 409)
+    shop.untouched()
+
+
+def test_an_agreement_from_before_a_break_counts_no_more(shop):
+    draft = shop.begin()
+    shop.decide()
+    shop.wait(draft["order"])
+    tx = wallet.build(shop.hall.chain, "confirm", draft["order"])
+    with pytest.raises(Undecided):
+        shop.held.sign_transaction(tx)
+    shop.decide()  # and the line breaks before it is signed
+    shop.held.forget()
+    assert shop.get("wallet")["wallet"]["pending"] is None
+    with pytest.raises(Undecided):
+        shop.held.sign_transaction(tx)  # asked anew
+    shop.decide()
+    assert shop.held.sign_transaction(tx).raw_transaction, "after a new yes"

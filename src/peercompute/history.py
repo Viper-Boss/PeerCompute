@@ -11,6 +11,7 @@ import secrets
 import stat
 import threading
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -83,16 +84,103 @@ class Bill:
     all: dict
 
 
-class History(FeeIndex):
-    def __init__(self, chain: Chain, buyer: str, home: Path):
-        super().__init__(chain)
-        self.buyer, self.home = buyer, Path(home)
-        self._found: list[tuple[str, Chain]] = []
-        # What cannot change: the time of a block, by its hash, and what a file says as long as it is the same one.
-        self._times: dict[str, int] = {}
+class Records:
+    """What the bill needs of the records in the folder, read once as long as a file is the same."""
+
+    def __init__(self, home: Path):
+        self.home = Path(home)
         self._notes: dict[tuple[str, str], tuple[tuple, Note | str]] = {}
         self._unread: dict[tuple[str, str], tuple] = {}  # files that could not be read, for this one bill only
-        self._shelf, self._snapshots = threading.Lock(), OrderedDict()
+
+    def _look_up(self, kind: str, order_id: str) -> Note | str | None:
+        try:
+            now = (self.home / WHERE[kind] / f"{order_id}.json").stat()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return DAMAGED
+        if not stat.S_ISREG(now.st_mode):
+            return DAMAGED
+        mark = now.st_ino, now.st_mtime_ns, now.st_size  # before it is read: what is written meanwhile is read next time
+        # `read_private` waits for seconds for a file that Windows does not give out. Once is enough: else no look at the folder is
+        # over before the next block comes, and one such file hides the whole bill.
+        if self._unread.get((kind, order_id)) == mark:
+            return DAMAGED
+        if (known := self._notes.get((kind, order_id))) and known[0] == mark:
+            return known[1]
+        try:
+            note = _note(self.home, kind, order_id)
+        except UnusableRecord as error:
+            if isinstance(error.__context__, OSError):  # perhaps only for a moment, so the next bill tries again
+                self._unread[kind, order_id] = mark
+                return DAMAGED
+            note = DAMAGED
+        if note is not None:
+            self._notes[kind, order_id] = mark, note
+        return note
+
+    def _records(self) -> dict[str, dict[str, Note | str]]:
+        """By number and kind. A file that is gone since the folder was listed counts as none."""
+        try:
+            names = {(kind, order_id) for kind, ids in on_record(self.home).items() for order_id in ids}
+        except OSError:
+            raise Problem("no_records", "本机的订单文件夹读不了，所以没有列出账单。订单和款项没有改动。请检查文件夹后重新载入。", 503) from None
+        self._notes = {name: said for name, said in self._notes.items() if name in names}
+        found = {}
+        for kind, order_id in sorted(names):
+            if (note := self._look_up(kind, order_id)) is not None:
+                found.setdefault(order_id, {})[kind] = note
+        return found
+
+
+class Pages:
+    """Hands a bill out in pages. `collect` makes it."""
+
+    def __init__(self, buyer: str):
+        self.buyer, self._shelf, self._snapshots = buyer, threading.Lock(), OrderedDict()
+
+    def collect(self) -> Bill:
+        raise NotImplementedError
+
+    def _snapshot(self, name: str | None) -> tuple[str, Bill]:
+        if not name:
+            name, found = secrets.token_urlsafe(12), self.collect()
+            with self._shelf:
+                self._snapshots[name] = found
+                while len(self._snapshots) > SNAPSHOTS:
+                    self._snapshots.popitem(last=False)
+            return name, found
+        with self._shelf:
+            if name not in self._snapshots:
+                raise Problem("snapshot_over", "账单已经更新，请重新载入。", 410)
+            self._snapshots.move_to_end(name)  # whoever still turns its pages keeps it
+            return name, self._snapshots[name]
+
+    def open(self, state: str = "all", way: str = "all", by: str = "all", size: int = 25, page: int = 1, snapshot: str | None = None) -> dict:
+        if not SIZES[0] <= size <= SIZES[1] or page < 1:
+            raise ValueError("no such page")
+        name, whole = self._snapshot(snapshot)
+        chosen = [row for row in whole.rows if bill.fits(row, state, way, by)]
+        pages = max(1, -(-len(chosen) // size))
+        page = min(page, pages)
+        start = (page - 1) * size
+        shown = chosen[start:start + size]
+        return {"snapshot": name, "block": whole.block, "as_of": whole.as_of, "address": self.buyer, "other_wallets": whole.others,
+                "filter": {"state": state, "way": way, "by": by},
+                "page": {"number": page, "pages": pages, "size": size, "from": start + 1 if shown else 0, "to": start + len(shown)},
+                "sums": {"page": bill.sums(shown), "filter": bill.sums(chosen), "all": whole.all}, "orders": shown}
+
+
+class History(Records, Pages, FeeIndex):
+    # Whoever keeps the newest bill for a time without the chain, see offline.py, sets this. It is called with every one.
+    keep: Callable[["Bill"], None] | None = None
+
+    def __init__(self, chain: Chain, buyer: str, home: Path):
+        FeeIndex.__init__(self, chain)
+        Records.__init__(self, home)
+        Pages.__init__(self, buyer)
+        self._found: list[tuple[str, Chain]] = []
+        self._times: dict[str, int] = {}  # of a block, by its hash: that cannot change
 
     # -- the chain ----------------------------------------------------------------------------------
     def _read(self, first: int, last: int) -> list[Event]:
@@ -148,47 +236,6 @@ class History(FeeIndex):
                     if log["args"]["buyer"] == self.buyer:
                         raise Incomplete("a payment is missing among the events")
                     found.add("0x" + bytes(log["args"]["orderId"]).hex())
-        return found
-
-    # -- the folder ---------------------------------------------------------------------------------
-    def _look_up(self, kind: str, order_id: str) -> Note | str | None:
-        try:
-            now = (self.home / WHERE[kind] / f"{order_id}.json").stat()
-        except FileNotFoundError:
-            return None
-        except OSError:
-            return DAMAGED
-        if not stat.S_ISREG(now.st_mode):
-            return DAMAGED
-        mark = now.st_ino, now.st_mtime_ns, now.st_size  # before it is read: what is written meanwhile is read next time
-        # `read_private` waits for seconds for a file that Windows does not give out. Once is enough: else no look at the folder is
-        # over before the next block comes, and one such file hides the whole bill.
-        if self._unread.get((kind, order_id)) == mark:
-            return DAMAGED
-        if (known := self._notes.get((kind, order_id))) and known[0] == mark:
-            return known[1]
-        try:
-            note = _note(self.home, kind, order_id)
-        except UnusableRecord as error:
-            if isinstance(error.__context__, OSError):  # perhaps only for a moment, so the next bill tries again
-                self._unread[kind, order_id] = mark
-                return DAMAGED
-            note = DAMAGED
-        if note is not None:
-            self._notes[kind, order_id] = mark, note
-        return note
-
-    def _records(self) -> dict[str, dict[str, Note | str]]:
-        """By number and kind. A file that is gone since the folder was listed counts as none."""
-        try:
-            names = {(kind, order_id) for kind, ids in on_record(self.home).items() for order_id in ids}
-        except OSError:
-            raise Problem("no_records", "本机的订单文件夹读不了，所以没有列出账单。订单和款项没有改动。请检查文件夹后重新载入。", 503) from None
-        self._notes = {name: said for name, said in self._notes.items() if name in names}
-        found = {}
-        for kind, order_id in sorted(names):
-            if (note := self._look_up(kind, order_id)) is not None:
-                found.setdefault(order_id, {})[kind] = note
         return found
 
     # -- one order ----------------------------------------------------------------------------------
@@ -288,7 +335,7 @@ class History(FeeIndex):
             self._unread.clear()
             self.chain.require_same_chain()
             self._found = self._found or places(self.chain)
-            return self._steady(self._look)
+            found = self._steady(self._look)
         except Incomplete:
             raise Problem("incomplete", "测试链节点给出的记录不完整或自相矛盾，所以没有列出账单，不会用一部分数据凑数。请稍后重新载入。", 503) from None
         except ChainError as error:
@@ -299,32 +346,6 @@ class History(FeeIndex):
             raise Problem("unreachable", "连不上测试链，所以没有列出账单，不会用一部分数据凑数。请稍后重新载入。", 503) from None
         finally:
             self._lock.release()
-
-    # -- pages --------------------------------------------------------------------------------------
-    def _snapshot(self, name: str | None) -> tuple[str, Bill]:
-        if not name:
-            name, found = secrets.token_urlsafe(12), self.collect()
-            with self._shelf:
-                self._snapshots[name] = found
-                while len(self._snapshots) > SNAPSHOTS:
-                    self._snapshots.popitem(last=False)
-            return name, found
-        with self._shelf:
-            if name not in self._snapshots:
-                raise Problem("snapshot_over", "账单已经更新，请重新载入。", 410)
-            self._snapshots.move_to_end(name)  # whoever still turns its pages keeps it
-            return name, self._snapshots[name]
-
-    def open(self, state: str = "all", way: str = "all", by: str = "all", size: int = 25, page: int = 1, snapshot: str | None = None) -> dict:
-        if not SIZES[0] <= size <= SIZES[1] or page < 1:
-            raise ValueError("no such page")
-        name, whole = self._snapshot(snapshot)
-        chosen = [row for row in whole.rows if bill.fits(row, state, way, by)]
-        pages = max(1, -(-len(chosen) // size))
-        page = min(page, pages)
-        start = (page - 1) * size
-        shown = chosen[start:start + size]
-        return {"snapshot": name, "block": whole.block, "as_of": whole.as_of, "address": self.buyer, "other_wallets": whole.others,
-                "filter": {"state": state, "way": way, "by": by},
-                "page": {"number": page, "pages": pages, "size": size, "from": start + 1 if shown else 0, "to": start + len(shown)},
-                "sums": {"page": bill.sums(shown), "filter": bill.sums(chosen), "all": whole.all}, "orders": shown}
+        if self.keep:
+            self.keep(found)
+        return found

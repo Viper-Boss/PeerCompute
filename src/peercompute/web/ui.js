@@ -23,7 +23,8 @@ const SHARED = {number_taken: ["另一个程序同时用了这个模拟钱包，
   displaced: ["另一个程序同时用了这个模拟钱包，它的交易用同一个序号入了块，取代了这一单的交易。", "Another program used this simulated wallet at the same moment. Its transaction got into a block with the same number, in place of this one."],
   wallet_busy: ["另一个程序正在用这个模拟钱包，或刚刚改动了它的授权。", "Another program was using this simulated wallet, or had just changed its allowance."]};
 // What is added to the words of the program where the reason is another program or another folder with the same wallet.
-const inEnglish = code => SHARED[code] ? " " + SHARED[code][1] + " This had no effect, and the price was not the reason." : ALSO[code] ? " " + ALSO[code] : "";
+const inEnglish = code => SHARED[code] ? " " + SHARED[code][1] + " This had no effect, and the price was not the reason." : ALSO[code] ? " " + ALSO[code] : code === "interrupted" ? BEFORE_THE_CUT : "";
+const BEFORE_THE_CUT = " It was begun before the connection was lost and has stopped. Nothing was signed, sent or paid by it. Look at the order or the bill first, and press again if you still want it.";
 const ALSO = {older_records: "This wallet has paid orders that are not recorded in this folder: an old backup, or another folder or program with the same wallet. No new order, nothing was paid now. Run buyer reconcile to see which. Then close the programs of this folder and run buyer reconcile --accept to order again.",
   folder_taken: "Another program already works on the orders by use of this folder, one program at a time. Nothing was done here. Use that program, or close it first. Fixed prices are not affected."};
 let pressed = null;  // a button at work is disabled, which takes the keyboard away from it
@@ -143,7 +144,21 @@ const recovered = root => root.querySelectorAll(":scope>.failed,:scope>.ghosts")
 class Trouble extends Error {
   constructor(code, message, unsure, order) { super(message); this.code = code; this.unsure = Boolean(unsure); this.order = order || null; }  // order: the one it is about, if the program names one
 }
+// Whether the program is connected to the test chain and checked, as the header of its answers says: online, lost, or offline if it was
+// started without the chain. offline.js shows it, and gives the two others. The seller's console has no such door: always online there.
+let link = "online", linkTurn = 0, linkKnown = null, linkHeard = null;
+const linkClosed = () => link !== "online";
+function needLink(looking) {  // before anything is sent
+  if (looking ? link === "offline" : linkClosed()) throw new Trouble("read_only", looking ? "现在是离线只读，这里只能看账单。这不表示没有数据。 Offline: only the bill can be seen here. This does not mean that there is no data."
+    : "现在是只读，这次操作没有执行，也不会自动重试。请先点“重新连接并核对”。 Read only: this was not done and will not be tried again by itself. Press “Connect and check” first.");
+}
 async function api(path, body) {
+  const about = path.split("?")[0], asks = ["link", "link/check"].includes(about);
+  if (!asks) {
+    await linkKnown;
+    if (body !== undefined || about !== "bill") needLink(body === undefined);
+  }
+  const turn = linkTurn;
   const options = {headers: {"x-peercompute-key": key}, cache: "no-store"};
   if (body !== undefined) {
     options.method = "POST";
@@ -154,6 +169,8 @@ async function api(path, body) {
   try {
     response = await fetch("/api/" + path, options);
     said = await response.json();
+    const heard = response.headers && response.headers.get("x-peercompute-link");
+    if (heard && linkHeard && !asks && turn === linkTurn) linkHeard(heard);  // not one that was asked for before the last check
   } catch {
     throw new Trouble("offline", "连不上本机程序。请确认终端里的程序还在运行，然后刷新。");
   }
@@ -207,6 +224,7 @@ const STATUS = {"no appeal": ["未申诉", ""], appealed: ["已申诉，待复�
 const ENTRIES = {appeal: "卖家申诉", answer: "买家说明", review: "复核", "review-correction": "复核更正", "appeal-withdrawal": "卖家撤回申诉", "rejection-withdrawal": "买家更正拒收"};
 // With `write`, a text is asked for as well and the answer is {text, extra} instead of true.
 function ask({title, lines, warn, agree, yes, danger, write, extra}) {
+  needLink();
   return new Promise(resolve => {
     const box = el("dialog", "stack", null, document.body);
     el("h2", "", title, box);

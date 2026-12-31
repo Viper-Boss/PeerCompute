@@ -191,9 +191,14 @@ class NoCenterRun(StreamingRun):
 
         self.until(known, "statements of both sellers")
         check("a relay that asks no seller knows both", True)
-        found = self.look("dora", first, second, third)
+
+        def all_say():  # the second one hears of alice only when it asks the first one again, which may be after the third one did
+            now = self.look("dora", first, second, third)
+            return set(now["by"]["alice"]["heard_from"]) == {first, second, third} and now
+
+        found = self.until(all_say, "all three relays to say who alice is")
         check("the other buyer sees the same", all(r["state"] == "fresh" and r["price"] == PRICE for r in found["by"].values()))
-        check("it is known who said it", set(found["by"]["alice"]["heard_from"]) == {first, second, third})
+        check("it is known who said it", True)
         used, files = self.running(), self.kept_files()
         self.results[-1] |= {"programs": used, "files": files}
         check("every program is there", {"dev chain", "provider run", "market api", "market hall", "relay run"} == {p["program"] for p in used})

@@ -227,6 +227,7 @@ async function getQuote(r, haggle) {
   $("quote").scrollIntoView({behavior: "smooth", block: "start"});
 }
 async function dropQuote(silent) {
+  needLink();  // the quote stays in sight then
   const old = draft;
   draft = null;
   clearInterval(quoteTimer);
@@ -370,6 +371,8 @@ async function loadState() {
   return said;
 }
 async function show(name) {
+  const kept = link === "offline" && name === "bill";
+  if (!kept) needLink(true);
   $("toast").hidden = true;
   for (const tab of ["market", "orders", "streams", "bill", "fees", "checks"]) {
     $(tab).hidden = tab !== name;
@@ -379,7 +382,7 @@ async function show(name) {
   clearTimeout(orderTimer);
   clearTimeout(streamTimer);
   $("own").hidden = !["market", "streams"].includes(name);
-  await Promise.all([loadState(), $("own").hidden || loadOwn(), {market: async () => rows.length ? showMarket() : loadMarket(), orders: () => loadOrders(true), streams: loadStreams, bill: () => loadBill({page: "1"}, true), fees: loadFees, checks: loadChecks}[name]()]);
+  await Promise.all([kept || loadState(), $("own").hidden || loadOwn(), {market: async () => rows.length ? showMarket() : loadMarket(), orders: () => loadOrders(true), streams: loadStreams, bill: () => loadBill({page: "1"}, true), fees: loadFees, checks: loadChecks}[name]()]);
 }
 $("limits").textContent = LIMITS;
 for (const tab of ["market", "orders", "streams", "bill", "fees", "checks"]) $("tab-" + tab).addEventListener("click", () => show(tab).catch(e => toast(e.message, true)));
@@ -393,7 +396,8 @@ document.querySelector("nav").addEventListener("keydown", event => {
 });
 for (const id of ["f-model", "f-budget", "f-wait", "f-unmeasured", "f-verified"]) $(id).addEventListener("input", wishChanged);
 button($("again"), "刷新挂牌", "plain", () => loadMarket());
-show("market").then(async () => {
+linkKnown.then(() => show(linkFirst())).then(async () => {
+  if (link === "offline") return;
   const kept = (await loadState()).drafts.find(d => d.state === "reserved" || d.state === "quoted");
   if (kept && !draft) { draft = kept; showQuote(); }
 }).catch(e => toast(e.message, true));

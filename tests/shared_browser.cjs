@@ -12,7 +12,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const {DatabaseSync} = require("node:sqlite");
 const {chromium} = require("playwright");
-const {contrast, piece} = require("./browser_help.cjs");
+const {contrast, connect, piece} = require("./browser_help.cjs");
 const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = process.argv[3], only = process.env.ONLY;  // a part of the name of one case
 const pause = ms => new Promise(go => setTimeout(go, ms));
 const pages = [];
@@ -217,6 +217,7 @@ async function main() {
     await quiet();
     assert.equal(await paid(0, "found"), order);
     await until("nothing on the page still doubts it", async () => await page.locator(".doubt").count() + await page.locator("main section:not([hidden]) .failed").count() === 0);
+    await connect(page);  // looking needed no check. Whatever has an effect does, and so do the sellers' offers
     if (kind === "use") await page.locator("#s-text").waitFor();
     await picture(page, page.locator("body"), "page-" + size);
     await article.getByRole("button", {name: k.read}).click();

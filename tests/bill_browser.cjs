@@ -8,7 +8,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const {chromium} = require("playwright");
-const {contrast} = require("./browser_help.cjs");
+const {contrast, connect} = require("./browser_help.cjs");
 const urls = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), folder = process.argv[3];
 const post = async (url, said) => (await fetch(url, {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(said)})).json();
 const rpc = async (method, ...params) => { const said = await post(urls.chain, {jsonrpc: "2.0", id: 1, method, params}); assert.ok(!said.error, method + JSON.stringify(said.error)); return said.result; };
@@ -23,7 +23,7 @@ async function main() {
     const context = await browser.newContext({viewport: {width, height}, deviceScaleFactor: 1.5, locale: "zh-CN", permissions: ["clipboard-read", "clipboard-write"]});
     const page = last = await context.newPage(), sent = [];
     page.on("pageerror", e => errors.push("error " + e.message));
-    page.on("request", r => { if (!r.url().startsWith("http://127.0.0.1:")) errors.push("outside " + r.url()); if (r.method() === "POST" && !/\/pick$/.test(r.url())) sent.push(r.url()); });
+    page.on("request", r => { if (!r.url().startsWith("http://127.0.0.1:")) errors.push("outside " + r.url()); if (r.method() === "POST" && !/\/(pick|link\/check)$/.test(r.url())) sent.push(r.url()); });
     await page.goto(urls.hall);
     const who = (await page.evaluate(() => api("state"))).address, funds = async () => [await rpc("eth_getTransactionCount", who, "latest"), (await page.evaluate(() => api("state"))).balance], before = await funds();
     const fine = async what => {
@@ -162,6 +162,8 @@ async function main() {
     await failed.getByRole("button").click();
     await failed.waitFor({state: "detached", timeout: 60000});
 
+    await connect(page);
+
     // -- opened anew, while the chain is silent from the start; and the same figures as before after a reload
     await page.reload();
     await page.locator(".offer").first().waitFor({timeout: 30000});
@@ -175,6 +177,9 @@ async function main() {
     b = await said();
     assert.deepEqual(b.sums.all, first.sums.all);
     await compare(b);
+    await connect(page);
+    b = await said();
+    await page.locator("#link-close").click();
     await fine("first page");
     if (folder) {
       await page.locator("#toast").waitFor({state: "hidden", timeout: 15000});
