@@ -64,7 +64,7 @@ class World(SCRIPT["Run"]):
 
 def compare(world, history, kept):
     """`kept`: what the contracts still have for the buyer now, order by order, as the test itself brought it about."""
-    rows, _ = history.collect()
+    rows = history.collect().rows
     chain, me = world.chains["buyer"], world.buyer.address
     books = settlement.check(chain)
     assert books["agrees"], books["problems"]
@@ -209,3 +209,48 @@ def test_what_others_bought_and_what_the_buyer_sold_is_no_part_of_the_bill(world
     chain.collect(me)
     world.sold = 4_950
     compare(world, history, {})
+
+
+@pytest.mark.parametrize("field", ["market", "staged"])
+def test_the_same_reader_follows_an_order_from_its_payment_to_its_end(world, tmp_path, field):
+    history = History(world.chains["buyer"], world.buyer.address, tmp_path)
+    quote, number, _ = world.pay(field)
+    world.opened[number] = "Funded"
+    compare(world, history, {})
+    world.answer(field, quote, number)
+    world.opened[number] = "Delivered"
+    compare(world, history, {})
+    world.at("buyer", field).close("reject", number)
+    del world.opened[number]
+    world.ends[number] = "Rejected"
+    compare(world, history, {})
+
+
+def test_pages_of_a_real_history_add_up_and_a_replaced_chain_leaves_nothing_behind(world, tmp_path):
+    history, w3 = History(world.chains["buyer"], world.buyer.address, tmp_path), world.chains["buyer"].w3
+    amounts = [1 + 7 * n for n in range(13)]
+    for n, amount in enumerate(amounts):
+        world.order(("escrow", "market")[n % 2], ("settled", "disputed", "given back")[n % 3], amount=amount)
+    first = history.open(size=10)
+    rest = history.open(size=10, page=2, snapshot=first["snapshot"])
+    assert [len(first["orders"]), len(rest["orders"])] == [10, 3] and first["sums"]["all"] == first["sums"]["filter"] == rest["sums"]["all"]
+    assert [r["locked"] for r in first["orders"] + rest["orders"]] == [str(a) for a in reversed(amounts)]  # the newest first
+    for part in ("settled", "market", "direct"):
+        for name, value in first["sums"]["all"][part].items():
+            assert int(value) == int(first["sums"]["page"][part][name]) + int(rest["sums"]["page"][part][name]), (part, name)
+
+    here, before = w3.provider.make_request("evm_snapshot", [])["result"], dict(world.ends)
+    kept = {}
+    _, number, amount = world.pay("market", amount=777)
+    world.issuer_does("blacklist", world.buyer.address)
+    seller = world.at("seller", "market")
+    seller._send(seller.escrow.functions.refund(number))
+    world.ends[number], kept[number] = "Refunded", amount
+    compare(world, history, kept)
+    assert w3.provider.make_request("evm_revert", [here])["result"] is True
+    world.ends = before
+    world.order("market", "settled", amount=555)  # other blocks with the same numbers
+    world.order("staged_market", "disputed")
+    rows = compare(world, history, {})
+    assert "777" not in {row["locked"] for row in rows}
+    assert history.open(size=10, page=2, snapshot=first["snapshot"])["orders"] == rest["orders"]  # that bill stays as it was
