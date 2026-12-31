@@ -764,7 +764,8 @@ class Earlier(WalletRun):
         result["met"], self.first = meeting.met, first
         check("both had the same number", meeting.met)
         check("the earlier one is paid", first.id in self.seen()["payments"])
-        self.certainly_not(check, "the one of this version", second, two, ("number_taken",))
+        # The node says no at once, or takes it just as the block with the other one is made: then it is displaced. Both are certain.
+        self.certainly_not(check, "the one of this version", second, two, ("number_taken", "displaced"))
         self.known_to_all()
         [again], [said], _ = self.ordered(result, (bea, "fixed", 1))
         check("ordered again: paid", said["state"] == "confirmed")
