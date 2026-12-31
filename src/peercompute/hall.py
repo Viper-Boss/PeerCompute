@@ -474,6 +474,7 @@ class Hall:
 
     def _require_certain(self) -> None:
         """No price is asked for and no slot is taken for an order that would be refused at the end, see payment.py."""
+        self.streams.require_list()
         payment.require_certain(self.chain, self.home, failover.Blocked)
 
     def reserve(self, draft_id: str) -> dict:

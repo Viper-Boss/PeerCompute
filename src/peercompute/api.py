@@ -49,6 +49,10 @@ TRY = 3  # sellers that are asked in turn, as long as nothing was paid
 GO_ON = {"busy", "unconfirmed", "paused", "full", "too_many_reservations", "rate_limited", "seller_loss_limit"}
 ANY_STEP = -1
 OVER = ("Settled", "Rejected", "Refunded")
+LIST_MISSING = ("本机的请求清单（requests.sqlite）不见了，而这个文件夹用过 market api。没有它，就不知道哪些请求付过款，也算不出总额度用了多少，"
+                "所以现在不接新单，也不重发请求。这次没有签名，也没有付款；这个请求以前是否付过款无法判断，请在订单列表里核对。"
+                "旧订单仍可查看、确认、争议和退款。请保留这个文件夹，不要删除任何东西；关闭使用它的程序，把同一时期备份里的 requests.sqlite "
+                "放回去，再重新启动。较早的备份会漏掉之后的订单。")
 
 
 @dataclass(frozen=True)
@@ -133,7 +137,10 @@ class Requests:
         self._pool = ThreadPoolExecutor(workers, thread_name_prefix="api")
         self._only, self._shown = None, Shown()
         home.mkdir(parents=True, exist_ok=True)
-        self._db = sqlite3.connect(home / "requests.sqlite", check_same_thread=False, isolation_level=None)
+        # `market api` writes its key after this list, so where the key is there was a list. An empty one in its place would look like a
+        # folder in which nothing was paid yet. Then nothing is written, and nothing new is ordered. The key is not read here.
+        self.missing = (home / "api-key").exists() and not (home / "requests.sqlite").exists()
+        self._db = sqlite3.connect(":memory:" if self.missing else home / "requests.sqlite", check_same_thread=False, isolation_level=None)
         # `cap`: the most it can cost. `cost`: what it did cost, once that is final. No question is kept here.
         self._db.execute("CREATE TABLE IF NOT EXISTS requests (key TEXT PRIMARY KEY, body TEXT NOT NULL, kind TEXT, order_id TEXT,"
                          " cap INTEGER NOT NULL, cost INTEGER, at INTEGER NOT NULL)")
@@ -144,6 +151,11 @@ class Requests:
             if self._only is not None:
                 os.close(self._only)
                 self._only = None
+
+    def require_list(self) -> None:
+        """Before anything new, and before a figure or an answer that only the list could give."""
+        if self.missing:
+            raise Problem("list_missing", LIST_MISSING, 409)
 
     def _alone(self, then: str) -> None:
         """Only one program at a time may order from this folder, or two of them could pay for the same key. It keeps the folder until it
@@ -181,6 +193,7 @@ class Requests:
 
     def used(self) -> dict:
         """Of the budget. Open orders count with the most they can still cost."""
+        self.require_list()
         spent = held = 0
         for key, kind, order_id, cap, cost in self._sql("SELECT key, kind, order_id, cap, cost FROM requests"):
             final = cost is not None
@@ -220,6 +233,7 @@ class Requests:
 
         once: no new one for a question that is still with a seller, under another key or with a fixed price. It names the order
         that is about to be paid elsewhere for this question, if there is one."""
+        self.require_list()
         if not whole(wish.prompt):
             raise Problem("bad_text", "问题里有不完整的字符，请检查后重新输入。没有付款。", 400)
         named, body = self._named(key), wish.digest()
@@ -543,7 +557,7 @@ class Requests:
                               "payment": payment.cannot_be_asked(order_id, code=explain(error).code)})
         used = None
         with suppress(ChainError, *UNREACHABLE):  # the orders are named all the same
-            used = self.used() if self.buyers else None
+            used = self.used() if self.buyers and not self.missing else None
         return {"offered": bool(self.buyers), "orders": found, "total": len(newest) - gone, "used": used,
                 "gas": self._gas() if self.buyers else None, "allowances": look.allowances(self.chain)}
 
@@ -569,6 +583,7 @@ class Requests:
         """Of a request made a moment ago, with the text so far. For the page of its owner."""
         job = self.jobs.get(self._named(key))
         if job is None:
+            self.require_list()  # the page takes "no record" for "not paid"
             for kind, order_id in self._sql("SELECT kind, order_id FROM requests WHERE key=?", self._named(key)):
                 if kind in self.buyers and (stream := self.buyers[kind].record(order_id)):  # from before a restart
                     view, paid = self._looked_at(order_id, int(stream.offer.cap))
