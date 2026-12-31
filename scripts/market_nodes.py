@@ -17,14 +17,13 @@ import time
 from pathlib import Path
 
 from demo import answers, free_port, is_open
-from two_nodes import ANSWER, CONFIG, PROMPT, START, Failed, Run, describe
+from two_nodes import ANSWER, CONFIG, PROMPT, SILENT, START, Failed, Run, describe
 
 from peercompute.chain import Chain, Deployment
 from peercompute.procs import interrupt_on_termination, kill_tree, stop
 
 PRICE, FEE, NET = 250_001, 2_500, 247_501
 SELLERS = ("alice", "bob", "direct")
-SILENT = ("provider unreachable: ReadTimeout", "provider unreachable: ConnectTimeout")
 
 
 class MarketRun(Run):
@@ -177,8 +176,7 @@ class MarketRun(Run):
     def delivered_without_decision(self, check, seller: str, new_order) -> str:
         """The buyer's program is killed while the model is busy; the result arrives when nobody waits."""
         self.model.hold()
-        buyer = self.start("buyer", *self.order(seller))
-        self.wait_for(buyer, self.model.entered.is_set, "buyer")
+        buyer = self.start_buying("buyer", *self.order(seller))
         kill_tree(buyer)
         self.model.release()
         order_id = new_order()
@@ -226,8 +224,7 @@ class MarketRun(Run):
 
     def seller_killed(self, check, new_order) -> None:
         self.model.hold()
-        buyer = self.start("buyer", *self.order("alice"))
-        self.wait_for(buyer, self.model.entered.is_set, "buyer")
+        buyer = self.start_buying("buyer", *self.order("alice"))
         kill_tree(self.programs["alice"])
         calls = self.model.calls
         self.start_program("alice")
