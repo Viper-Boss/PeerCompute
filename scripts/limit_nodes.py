@@ -16,9 +16,11 @@ should be and everything started here is gone again. About one minute.
 
 import argparse
 import http.server
+import io
 import json
 import math
 import os
+import select
 import shutil
 import socket
 import subprocess
@@ -283,6 +285,42 @@ class Own:
 
 # -- the network ----------------------------------------------------------------------------------------------
 _DISCONNECT = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
+_READ_POLL = 0.05
+
+
+class _ReadCancelled(Exception):
+    pass
+
+
+class _CancelReader(io.RawIOBase):
+    """Readable socket wrapper that wakes on cancellation even when shutdown() does not unblock recv()."""
+
+    def __init__(self, sock: socket.socket, stop):
+        self._sock = sock
+        self._stop = stop
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buf) -> int:
+        while True:
+            if self._stop():
+                raise _ReadCancelled()
+            try:
+                ready, _, failed = select.select([self._sock], [], [self._sock], _READ_POLL)
+            except (OSError, ValueError):
+                if self._stop():
+                    raise _ReadCancelled()
+                raise
+            if ready or failed:
+                if self._stop():
+                    raise _ReadCancelled()
+                try:
+                    return self._sock.recv_into(buf)
+                except OSError:
+                    if self._stop():
+                        raise _ReadCancelled()
+                    raise
 
 
 class Line:
@@ -295,15 +333,23 @@ class Line:
         self._closing = self._closed = False
         self._active = self._handled = 0
         self._active_sockets: set[socket.socket] = set()
+        self._active_threads: set[threading.Thread] = set()
         self._active_responses: set[httpx.Response] = set()
         self._close_timeout = close_timeout
         client = httpx.Client(trust_env=False, timeout=90)
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            def setup(self):
+                super().setup()
+                self.rfile.close()
+                self.rfile = io.BufferedReader(_CancelReader(self.connection, lambda: outer._closing))
+
             def handle_one_request(self):
                 self._in_dispatch = False
                 try:
                     super().handle_one_request()
+                except _ReadCancelled:
+                    self.close_connection = True
                 except _DISCONNECT:
                     if self._in_dispatch:
                         raise
@@ -323,7 +369,7 @@ class Line:
                     raise ValueError("negative content-length")
                 try:
                     body = self.rfile.read(length) if length else b""
-                except _DISCONNECT:
+                except (*_DISCONNECT, _ReadCancelled):
                     return
                 if len(body) < length:
                     return
@@ -388,18 +434,36 @@ class Line:
         class Server(http.server.ThreadingHTTPServer):
             daemon_threads = True
 
-            def process_request_thread(self, request, client_address):
+            def process_request(self, request, client_address):
                 with outer._lock:
                     if outer._closing:
                         self.shutdown_request(request)
                         return
+                    thread = threading.Thread(target=self.process_request_thread, args=(request, client_address), daemon=True)
                     outer._active += 1
                     outer._active_sockets.add(request)
+                    outer._active_threads.add(thread)
+                try:
+                    thread.start()
+                except BaseException:
+                    with outer._idle:
+                        outer._active_sockets.discard(request)
+                        outer._active_threads.discard(thread)
+                        outer._active -= 1
+                        if outer._active == 0:
+                            outer._idle.notify_all()
+                    self.shutdown_request(request)
+                    raise
+
+            def process_request_thread(self, request, client_address):
+                thread = threading.current_thread()
                 try:
                     super().process_request_thread(request, client_address)
                 finally:
                     with outer._idle:
                         outer._active_sockets.discard(request)
+                        if not outer._closing:
+                            outer._active_threads.discard(thread)
                         outer._active -= 1
                         outer._handled += 1
                         if outer._active == 0:
@@ -441,6 +505,10 @@ class Line:
         with self._idle:
             while self._active > 0 and (left := deadline - time.monotonic()) > 0:
                 self._idle.wait(timeout=left)
+            threads = list(self._active_threads)
+            self._active_threads.clear()
+        for t in threads:
+            t.join(timeout=max(0.0, deadline - time.monotonic()))
         self.client.close()
 
 

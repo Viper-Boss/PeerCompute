@@ -168,23 +168,126 @@ def test_line_close_drains_inflight_handler_without_closed_client_error_or_deadl
     # Part B: stalled client mid-body is boundedly interrupted without deadlock or forwarding.
     server2, thread2, calls2 = _make_upstream()
     line2 = Line(server2.server_port, close_timeout=0.4)
+    line2.at("/v0/stall", lose="request")
     buf2 = io.StringIO()
+    before_threads = set(threading.enumerate())
     sock = socket.create_connection(("127.0.0.1", line2.port), timeout=2)
     try:
         with contextlib.redirect_stderr(buf2):
             sock.sendall(b"POST /v0/stall HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 100\r\n\r\nabc")
             assert _wait_until(lambda: line2._active == 1)
+            new_threads: list[threading.Thread] = []
+
+            def _found_handler() -> bool:
+                found = [t for t in set(threading.enumerate()) - before_threads if t is not line2._serve_thread]
+                if len(found) == 1:
+                    new_threads[:] = found
+                    return True
+                return False
+
+            assert _wait_until(_found_handler)
+            handler_thread = new_threads[0]
             began = time.monotonic()
             line2.close()
             elapsed = time.monotonic() - began
             assert elapsed < 2.0
             assert line2._active == 0
+            assert not handler_thread.is_alive()
             assert calls2 == []
+            assert line2.seen == []
+            assert len(line2.rules) == 1
             assert buf2.getvalue() == ""
     finally:
         sock.close()
         line2.close()
         _stop_upstream(server2, thread2)
+
+
+class _NoOpShutdown:
+    """Simulates Winsock cross-thread shutdown(SD_BOTH) failing to wake a blocked reader."""
+
+    def shutdown(self, how: int) -> None:
+        pass
+
+
+@pytest.mark.parametrize(
+    ("case", "payload"),
+    [
+        ("mid-body", b"POST /v0/stall HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 100\r\n\r\nabc"),
+        ("mid-request-line", b"POST /v0/"),
+    ],
+)
+def test_line_close_cancels_blocked_read_even_when_shutdown_does_not_wake_reader(case: str, payload: bytes):
+    server, thread, calls = _make_upstream()
+    line = Line(server.server_port, close_timeout=0.4)
+    line.at("/v0/stall", lose="request")
+    buf = io.StringIO()
+    before_threads = set(threading.enumerate())
+    sock = socket.create_connection(("127.0.0.1", line.port), timeout=2)
+    try:
+        with contextlib.redirect_stderr(buf):
+            sock.sendall(payload)
+            assert _wait_until(lambda: line._active == 1 and len(line._active_sockets) == 1), case
+            new_threads: list[threading.Thread] = []
+
+            def _found_handler() -> bool:
+                found = [t for t in set(threading.enumerate()) - before_threads if t is not line._serve_thread]
+                if len(found) == 1:
+                    new_threads[:] = found
+                    return True
+                return False
+
+            assert _wait_until(_found_handler), case
+            handler_thread = new_threads[0]
+            with line._lock:
+                line._active_sockets = {_NoOpShutdown()}
+            began = time.monotonic()
+            line.close()
+            elapsed = time.monotonic() - began
+            assert elapsed < 2.0, case
+            assert line._active == 0, case
+            assert not handler_thread.is_alive(), case
+            assert calls == [], case
+            assert line.seen == [], case
+            assert len(line.rules) == 1, case
+            assert buf.getvalue() == "", case
+    finally:
+        sock.close()
+        line.close()
+        _stop_upstream(server, thread)
+
+
+def test_line_completes_slow_chunked_request_across_read_poll_intervals():
+    server, thread, calls = _make_upstream()
+    line = Line(server.server_port)
+    buf = io.StringIO()
+    parts = [
+        b"POST /v0/",
+        b"slow-ok HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 14\r\n\r\n",
+        b'{"slow":',
+        b" true}",
+    ]
+    try:
+        with contextlib.redirect_stderr(buf):
+            with socket.create_connection(("127.0.0.1", line.port), timeout=5) as sock:
+                sock.settimeout(5)
+                for idx, part in enumerate(parts):
+                    sock.sendall(part)
+                    if idx + 1 < len(parts):
+                        time.sleep(0.12)
+                chunks = []
+                while data := sock.recv(4096):
+                    chunks.append(data)
+            raw = b"".join(chunks)
+            head, _, body = raw.partition(b"\r\n\r\n")
+            assert b"200" in head.splitlines()[0]
+            assert body == b'{"ok":true}'
+            assert calls == [("POST", "/v0/slow-ok", b'{"slow": true}')]
+            assert line.seen == ["/v0/slow-ok"]
+            assert buf.getvalue() == ""
+    finally:
+        line.close()
+        _stop_upstream(server, thread)
 
 
 def test_line_unexpected_exceptions_stay_visible_on_stderr():
