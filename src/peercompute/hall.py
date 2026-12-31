@@ -668,12 +668,11 @@ class Hall:
         return payment.cannot_be_asked(order_id, code="bad_record")
 
     def order(self, order_id: str, look: payment.Look | None = None) -> dict:
-        look = look or payment.Look(self.home)
+        look, job = look or payment.Look(self.home), self.jobs.get(order_id)
         try:
             purchase, service = self._record(order_id)
         except (Problem, UnusableRecord) as error:
             if isinstance(error, Problem) and error.code == "no_record":
-                job = self.jobs.get(order_id)
                 if not job or not job.about:
                     raise
                 return {"order": order_id, "state": "unpaid", "actions": [], "answer": None, "phase": job.phase,
@@ -681,7 +680,7 @@ class Hall:
             return {"order": order_id, "state": "unusable", "actions": [], "trouble": explain(error).message,
                     "payment": self._unusable(order_id, look)}
         quote, bps = purchase.offer.quote, service.chain.fee_bps
-        answer, job = SavedAnswer.of(purchase), self.jobs.get(order_id)
+        answer = SavedAnswer.of(purchase)
         half = quote.amount // 2
         view = {
             "order": order_id, "seller": quote.seller, "model": label(purchase.offer.terms.model),
