@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 from test_api import world as by_use  # noqa: F401
-from test_order_time import COST, at_the_allowance, ended, fixed, look, money, paid_once, purses  # noqa: F401
+from test_order_time import COST, at_the_allowance, ended, fixed, look, money, paid_once, purses, seen_in  # noqa: F401
 from test_payment_states import ONE
 from test_retry_wallet import purse  # noqa: F401
 from test_stream_snapshot import LONG, signed  # noqa: F401
@@ -203,7 +203,7 @@ def test_somebody_takes_the_record_away_while_the_answer_is_fetched(purses, kind
 
 
 # -- a record that comes and goes --------------------------------------------------------------------
-@pytest.mark.parametrize("where", ["list", "order"])
+@seen_in
 @fixed
 def test_a_record_that_comes_and_goes(purses, kind, where, signed, monkeypatch):  # noqa: F811
     """Whenever it is read it is not there, and right after that it is. The look ends, and says neither that it was paid nor a zero."""
@@ -228,6 +228,34 @@ def test_a_record_that_comes_and_goes(purses, kind, where, signed, monkeypatch):
             assert found["payment"]["next"] == "look" and len(looks) == times, "read twice for each answer"
     assert signed == ["approve"] and one.funded() == 0 and one.runs == []
     signed.go.set()
+    ended(one, "received")
+    paid_once(one, signed)
+
+
+@seen_in
+@fixed
+def test_a_record_that_was_seen_and_is_gone(purses, kind, where, signed, monkeypatch):  # noqa: F811
+    """Written since the first look, and at the second one it is not there again. What it said is not known, so that is no zero."""
+    one = purses(kind)
+    at_the_allowance(one, signed)
+    path, real, looks = file_of(one, one.order), hall_mod.stored_purchase, []
+    aside = path.with_suffix(".aside")
+
+    def seen_once(home, order):
+        looks.append(order)
+        path.rename(aside)
+        found = real(home, order)
+        if len(looks) == 1:
+            aside.rename(path)
+        return found
+
+    try:
+        with monkeypatch.context() as change:
+            change.setattr(hall_mod, "stored_purchase", seen_once)
+            assert brief(look(one, where)) == ("unknown", "unknown", None) and len(looks) == 2
+    finally:
+        aside.rename(path)
+        signed.go.set()
     ended(one, "received")
     paid_once(one, signed)
 

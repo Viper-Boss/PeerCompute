@@ -714,8 +714,8 @@ class Hall:
                 if not job or not job.about:
                     raise
                 paid = self._never_paid(order_id, job, look)
-                if job.phase == "paying" and (self.home / "orders" / f"{order_id}.json").exists():
-                    if again:  # it was written since, so by now the payment may have been sent
+                if job.phase == "paying" and (not again or (self.home / "orders" / f"{order_id}.json").exists()):
+                    if again:  # it was written since, so by now the payment may have been sent. Once more, and only once
                         return self.order(order_id, again=False)
                     return {"order": order_id, "state": "unknown", "actions": [], "answer": None, "phase": job.phase, **job.about,
                             "trouble": "这一单的记录时有时无，现在不能确认付款状态。请稍后刷新，不要重复付款。",
