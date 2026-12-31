@@ -22,10 +22,11 @@ CLEAN = {"programs_left": 0, "ports_still_open": 0, "folder_removed": True}
 linux = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="looks into /proc")
 
 
-def begin(tmp_path, how: str = "", *options, tools: str = "self.node = [sys.executable, stand_ins, 'browser']"):
+def begin(tmp_path, how: str = "", *options, tools: str = "self.node = [sys.executable, stand_ins, 'browser']", reset_sighup: bool = False):
     """The command itself, with the stand-ins in place of the demo and of node."""
     (inside := tmp_path / "tmp").mkdir(exist_ok=True)
-    code = (f"import sys, browser_acceptance as a\nstand_ins = {str(STAND_INS)!r}\na.DEMO = [sys.executable, stand_ins, 'demo']\na.PATIENCE = 3\n"
+    sighup = "import signal\nif hasattr(signal, 'SIGHUP'): signal.signal(signal.SIGHUP, signal.SIG_DFL)\n" if reset_sighup else ""
+    code = (f"import sys, browser_acceptance as a\n{sighup}stand_ins = {str(STAND_INS)!r}\na.DEMO = [sys.executable, stand_ins, 'demo']\na.PATIENCE = 3\n"
             f"def tools(self, folder): {tools}\na.Acceptance.tools = tools\nsys.exit(a.main())")
     os.environ["STAND_IN"] = how
     try:
@@ -103,7 +104,7 @@ def test_a_browser_that_never_ends(tmp_path, stranger):
 
 @pytest.mark.parametrize("sign", ["SIGBREAK"] if WINDOWS else ["SIGINT", "SIGTERM", "SIGHUP"])
 def test_interrupted(tmp_path, stranger, sign):
-    process, until = begin(tmp_path, "never ends", "--width", 390), time.monotonic() + 60
+    process, until = begin(tmp_path, "never ends", "--width", 390, reset_sighup=sign == "SIGHUP"), time.monotonic() + 60
     try:
         while not any("up" in p.read_text(encoding="utf-8") for p in (tmp_path / "tmp").glob("*/width-390/browser.log")):
             assert process.poll() is None and time.monotonic() < until
@@ -199,3 +200,47 @@ def test_what_is_told_has_no_place_and_no_key():
         "0x" + "aB" * 32 + " and " + "c" * 64: "<hex> and <hex>",
         'asked "什么是\\n账本？"': 'asked "<text>"'}.items():
         assert said.clean(text) == told
+
+
+def test_asked_listen_preserves_ignored_sighup(tmp_path):
+    if WINDOWS:
+        assert not hasattr(signal, "SIGHUP")
+        return
+    code = ("import signal, browser_acceptance as a\n"
+            "signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
+            "asked = a.Asked()\n"
+            "asked.listen()\n"
+            "assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN\n"
+            "signal.raise_signal(signal.SIGHUP)\n"
+            "assert not asked.to_stop\n")
+    process = start(tmp_path, "-c", code)
+    try:
+        out, err = process.communicate(timeout=15)
+    finally:
+        if process.poll() is None:
+            kill_tree(process)
+    assert process.returncode == 0, out + err
+
+
+def test_everybody_degrades_cleanly_without_path_ps(monkeypatch):
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(acceptance.shutil, "which", lambda name: None)
+    if not sys.platform.startswith("linux") and not WINDOWS:
+        table = acceptance.everybody()
+        assert table is None or (isinstance(table, dict) and os.getpid() in table)
+    monkeypatch.setattr(acceptance.sys, "platform", "darwin")
+    monkeypatch.setattr(acceptance, "WINDOWS", False)
+    monkeypatch.setattr(acceptance.os, "access", lambda path, mode: False)
+    assert acceptance.everybody() is None
+    monkeypatch.setattr(acceptance.os, "access", lambda path, mode: path == "/bin/ps")
+
+    def fail_os(*args, **kwargs):
+        raise OSError("missing")
+
+    monkeypatch.setattr(acceptance.subprocess, "run", fail_os)
+    assert acceptance.everybody() is None
+    monkeypatch.setattr(acceptance.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=1, stdout=""))
+    assert acceptance.everybody() is None
+    sample = "bad line\nnotnum 1 S Mon Jan 1 00:00:00 2026\n20 1 Z Mon Jan 1 00:00:00 2026\n10 1 S Mon Jan 1 00:00:00 2026\n"
+    monkeypatch.setattr(acceptance.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=sample))
+    assert acceptance.everybody() == {10: (1, "Mon Jan 1 00:00:00 2026")}
