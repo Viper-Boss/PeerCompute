@@ -17,24 +17,36 @@ async function ordersAndMoney() {
     if (!apart || !left) return [said, streams, apart];
   }
 }
+// Two of these can be under way at once: the timer's, and one after a click. What was asked for later counts, so an answer that comes after a later
+// one was shown is dropped, with its error and its pace. One that comes before that is shown: so there is always something, however slow it is.
+let ordersAsked = 0, ordersShown = 0, redrawDue = false;
 async function loadOrders(force) {
   clearTimeout(orderTimer);
-  const root = $("orders");
+  const root = $("orders"), mine = ++ordersAsked, late = () => mine < ordersShown;
   let pace = 6000;
+  redrawDue ||= Boolean(force);  // whichever answer comes first, or a click would be lost with an answer that is dropped
   try {
     ghosts(root);
     const [said, streams, apart] = await ordersAndMoney(), text = JSON.stringify([apart, streams && [streams.offered, streams.used], said.allowances, said.orders.map(o =>
       ({...o, payment: still(o.payment), deliver_in: o.deliver_in && Math.ceil(o.deliver_in / 20), review_in: o.review_in && Math.ceil(o.review_in / 20)}))]);
+    if (late()) return;
+    ordersShown = mine;
     recovered(root);
-    if (force || text !== lastOrders) redraw(root, () => showOrders(said, streams, apart));
+    if (redrawDue || text !== lastOrders) redraw(root, () => showOrders(said, streams, apart));
+    redrawDue = false;
     lastOrders = text;
-    if (!linkClosed() && said.orders.some(o => o.state === UNREAD)) await readLink().catch(() => {});  // was it the connection?
     underWay = said.orders.some(o => PHASES[o.phase]);
     if (underWay || apart || said.orders.some(unclear)) pace = 1500;
+    if (!linkClosed() && said.orders.some(o => o.state === UNREAD)) await readLink().catch(() => {});  // was it the connection?
   } catch (error) {
+    if (late()) return;
+    ordersShown = mine;
     failed(root, error, () => loadOrders(true));
   } finally {
-    if (!root.hidden && !linkClosed()) orderTimer = setTimeout(() => loadOrders(), pace);
+    if (!late()) {
+      clearTimeout(orderTimer);  // of one that was asked for before
+      if (!root.hidden && !linkClosed()) orderTimer = setTimeout(() => loadOrders(), pace);
+    }
   }
 }
 // What is left of the time changes with every answer. The page counts that by itself and is not drawn anew for it.
