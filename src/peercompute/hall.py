@@ -328,7 +328,8 @@ class Hall:
                 if stream.end is None or stream.problems:
                     raise Problem("no_answer", "本机没有通过校验的结果，不能附上。")
                 output = stream.text, stream.end.output_salt
-            done = disputes.submit(self.chain, self.home, wanted.entry, order_id, wanted.text, output=output)
+            done = disputes.submit(self.chain, self.home, wanted.entry, order_id, wanted.text,
+                                   **({"output": output} if "with_answer" in wanted.model_fields_set else {}))
             return self.dispute(order_id) | {"already": done["already"]}
         purchase, service = self._record(order_id)
         if wanted.with_answer:
@@ -336,7 +337,8 @@ class Hall:
             if not (saved and saved.viewable):
                 raise Problem("no_answer", "本机没有通过校验的结果，不能附上。")
             output = purchase.delivery.output, purchase.delivery.output_salt
-        done = disputes.submit(service.chain, self.home, wanted.entry, order_id, wanted.text, output=output)
+        done = disputes.submit(service.chain, self.home, wanted.entry, order_id, wanted.text,
+                               **({"output": output} if "with_answer" in wanted.model_fields_set else {}))
         return self.dispute(order_id) | {"already": done["already"]}
 
     def stream(self, wanted: StreamWanted) -> dict:

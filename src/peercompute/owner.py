@@ -328,7 +328,8 @@ class Owner:
             elif (output := staged and staged.answer(wanted.order)) is None:
                 raise Refused(409, "erased", "the answer is no longer kept here")
         with _words():
-            return disputes.submit(self.service.chain, self.home, wanted.entry, wanted.order, wanted.text, output=output)
+            return disputes.submit(self.service.chain, self.home, wanted.entry, wanted.order, wanted.text,
+                                   **({"output": output} if "with_answer" in wanted.model_fields_set else {}))
 
     def collect(self, _wanted: Wanted) -> dict:
         """Payments to this seller that failed when an order ended. They go to its own address, and cost only gas."""

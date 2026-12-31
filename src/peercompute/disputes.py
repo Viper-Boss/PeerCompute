@@ -9,6 +9,7 @@ change is shown next to it. For orders paid by use and confirmed in steps, a rej
 
 import json
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Literal
@@ -16,7 +17,7 @@ from typing import Annotated, Literal
 from pydantic import Field, ValidationError
 from web3.exceptions import ContractLogicError
 
-from .chain import UNREACHABLE, Chain, ChainError, StagedChain, StagedOrder, load_artifact
+from .chain import UNREACHABLE, Chain, ChainError, Refused, StagedChain, StagedOrder, load_artifact
 from .local import file_lock, read_private, write_private
 from .protocol import Address, Bytes32, Message, new_salt, salted_digest, units
 
@@ -199,8 +200,11 @@ def _file(home: Path, order: str, kind: str, number: int) -> Path:
     return home / "disputes" / f"{order}-{kind}{f'-{number}' if number else ''}.json"
 
 
+_OMITTED = object()
+
+
 def submit(chain: Chain, home: Path, kind: Kind, order: str, text: str, position: int = 0, *,
-           output: tuple[str, str] | None = None) -> dict:
+           output: tuple[str, str] | None | object = _OMITTED) -> dict:
     """Keep the text here first, then put its digest on the chain.
 
     Sending again after a crash or a lost answer finds the kept text, uses its salt and makes no second entry."""
@@ -220,10 +224,18 @@ def submit(chain: Chain, home: Path, kind: Kind, order: str, text: str, position
             number -= 1  # nothing new to say: this is the last correction again
         path = _file(home, order, kind, number)
         kept = Statement.load(path) if path.exists() else None
-        same = kept and (kept.text, kept.position, kept.by, kept.escrow) == (text, position, me, contract.deployment.escrow)
+        output_specified = output is not _OMITTED
+        out_text, out_salt = (None, None) if not output_specified or output is None else output
+        base_same = bool(
+            kept
+            and (kept.order, kept.kind, kept.text, kept.position, kept.by, kept.escrow)
+            == (order, kind, text, position, me, contract.deployment.escrow)
+        )
+        output_same = bool(kept and (kept.output, kept.output_salt) == (out_text, out_salt))
+        exact_same = base_same and output_same
         entered = mine[number] if number < len(mine) else None
         if entered:
-            if same and kept.digest() == entered.digest:
+            if base_same and (output_same or not output_specified) and kept.digest() == entered.digest:
                 return _done(entered, path, already=True)
             raise DisputeError("already_entered", "there is an entry of yours for this order already; it stays as it is")
         if chain.sending():
@@ -231,16 +243,27 @@ def submit(chain: Chain, home: Path, kind: Kind, order: str, text: str, position
         _check(kind, found, case, me)
         if kind == "review-correction" and case.positions({me}).get(me, 0) == position:
             raise DisputeError("no_change", "your review says this already")
-        if not same:
+        if kept and not exact_same:
+            raise DisputeError(
+                "in_progress",
+                "an earlier statement for this order is still kept here and not visible on the chain yet;"
+                " check again or retry with the same words",
+            )
+        created = not exact_same
+        if created:
             kept = Statement(order=order, escrow=contract.deployment.escrow, by=me, kind=kind, position=position, text=text,
-                             output=output and output[0], output_salt=output and output[1], salt=new_salt())
+                             output=out_text, output_salt=out_salt, salt=new_salt())
             write_private(path, kept.model_dump_json())
         try:
             register.send(kept)
         except (ChainError, *UNREACHABLE) as error:
             # Unless the contract refused it, only the answer may be lost, and not the entry.
-            refused = isinstance(error.__cause__, ContractLogicError)
-            if not (entered := _find(register, order, kept, wait=0 if refused else 5)):
+            checked: list[bool] = []
+            refused = isinstance(error, Refused) or isinstance(error.__cause__, ContractLogicError)
+            if not (entered := _find(register, order, kept, wait=0 if refused else 5, checked=checked)):
+                if created and refused and checked:
+                    with suppress(FileNotFoundError):
+                        path.unlink()
                 raise
         entered = entered or _find(register, order, kept, wait=5)
         if entered is None:
@@ -248,15 +271,18 @@ def submit(chain: Chain, home: Path, kind: Kind, order: str, text: str, position
         return _done(entered, path, already=False)
 
 
-def _find(register: Register, order: str, said: Statement, wait: float) -> Entry | None:
+def _find(register: Register, order: str, said: Statement, wait: float, *, checked: list[bool] | None = None) -> Entry | None:
     stop = time.monotonic() + wait
     while True:
         try:
-            for e in register.case(order).entries:
-                if (e.kind, e.by, e.digest) == (said.kind, said.by, said.digest()):
-                    return e
+            entries = register.case(order).entries
         except UNREACHABLE:
             return None
+        if checked is not None:
+            checked.append(True)
+        for e in entries:
+            if (e.kind, e.by, e.digest) == (said.kind, said.by, said.digest()):
+                return e
         if time.monotonic() > stop:
             return None
         time.sleep(0.2)
