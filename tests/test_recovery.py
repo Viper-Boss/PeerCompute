@@ -1,6 +1,5 @@
 """Older folders, lost records and a chain that goes back: nothing is run, paid or given back twice, and nothing is guessed."""
 
-import contextlib
 import json
 import shutil
 
@@ -408,8 +407,15 @@ def test_old_record_does_not_promise_what_may_have_been_signed(staged, monkeypat
     stream = w.buy(buyer, most=40)
     first = copied(w.tmp / "buyer", w.tmp / "copy")
     w.backend.gate_at = 20
-    with contextlib.suppress(Exception):  # the seller waits in the middle of its answer
-        buyer.run(stream, wait=2)
+
+    class Enough(Exception):
+        pass
+
+    def all_there_is(_):
+        if len(stream.text) >= w.backend.gate_at:
+            raise Enough
+    with pytest.raises(Enough):  # the seller waits in the middle of its answer, however long it took to get there
+        buyer.run(stream, all_there_is, wait=30)
     assert stream.signed > 6
     put_back(first, w.tmp / "buyer")
     old = w.buyer().record(stream.order_id)
