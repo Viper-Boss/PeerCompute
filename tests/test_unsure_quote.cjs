@@ -11,6 +11,7 @@ const read = name => fs.readFileSync(path.join(process.argv[2], name), "utf8"), 
 assert.ok(hall.includes(START));
 const code = ["ui.js", "fees.js", "checks.js", "limit.js", "payment.js", "offline.js", "bill.js", "statement.js", "stream.js", "orders.js", "market.js", "case.js"].map(read).join("\n") + "\n" + hall.split(START)[0]
   + "\nlet questions = 0, opened_ = []; ask = async () => { needLink(); questions++; return true; }; show = async name => { opened_.push(name); };"
+  + "\nObject.assign(this, {revealed: order => open.has(order), notice: orders => { const box = document.createElement('div'); repeatedPayment(box, orders); return box.textContent; }});"
   + "\nObject.assign(this, {known: linkKnown, lay: d => { draft = d; showQuote(); }, drop: dropQuote, hears: state => linkHeard(state), questions: () => questions, opened: () => opened_.join(), quote: () => draft && draft.id});";
 const settle = async () => { for (let i = 0; i < 40; i++) await new Promise(r => setImmediate(r)); };
 const quote = n => ({id: "Q" + n, order: "0x" + String(n).repeat(64), state: "reserved", model: "made up", price: "180000", list_price: null, fee: "1800", budget: "180000", seller_net: "178200", seller: "0x" + "2".repeat(40), revision: 1,
@@ -44,6 +45,28 @@ const cases = {
   async "a payment that is answered"() {
     const w = await open(); await w.lay(1); w.answers({"quotes/Q/pay": {order: quote(1).order}}); await w.pay();
     assert.deepEqual([w.page.questions(), w.sent, w.doubts(), w.page.opened(), w.page.quote()], [1, [PAY(1)], 0, "orders", null]);
+    assert.ok(w.page.revealed(quote(1).order));
+    assert.equal(w.page.notice([]), "");
+  },
+  async "another window submitted this quote"() {
+    const w = await open(), id = quote(1).order;
+    await w.lay(1); w.answers({"quotes/Q/pay": {order: id, already: true}}); await w.pay();
+    assert.deepEqual([w.page.opened(), w.page.quote(), w.page.revealed(id), w.sent], ["orders", null, false, [PAY(1)]]);
+    const other = {order: quote(2).order, state: "Delivered", payment: {state: "confirmed"}};
+    const words = o => w.page.notice([other, {order: id, ...o}]);
+    assert.match(w.page.notice([other]), /待核实/);
+    assert.match(words({state: "None", phase: "paying"}), /没有再次锁款.*待核实/);
+    assert.match(words({state: "Funded", payment: {state: "unknown"}}), /待核实/);
+    assert.match(words({state: "unpaid", phase: "failed"}), /原单未付款/);
+    assert.match(words({state: "Delivered", payment: {state: "confirmed"}}), /原单已有锁款记录/);
+    assert.match(words({state: "Refunded"}), /原单已有锁款记录/);
+    await w.lay(3); w.answers({"quotes/Q/pay": {order: quote(3).order, already: false}}); await w.pay();
+    assert.equal(w.page.notice([other]), "");
+  },
+  async "checking an earlier payment leaves a newer draft intact"() {
+    const w = await unsure(); await w.lay(3);
+    w.answers(order("Funded", {state: "confirmed"})); await w.look();
+    assert.deepEqual([w.page.quote(), w.page.revealed(quote(1).order), w.sent], ["Q3", false, [PAY(1)]]);
   },
   async "not asked again while nobody knows"() {
     const w = await unsure();

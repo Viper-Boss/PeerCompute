@@ -352,11 +352,26 @@ function showQuote() {
         warn: "锁款后不能随意取消。卖家逾期未交付，你可以全额退款。交付后拒收，退回 " + usd(r.back_to_you) + "。",
         agree: d.instead_of ? "原单已经结束。我同意换到这个新卖家，并按新报价锁款。" : "我已核对金额和卖家，同意把测试币锁进合约。"});
       if (!yes) return;
-      const paid = () => { replacing = root.question = null; clearInterval(quoteTimer); draft = null; root.replaceChildren(); open.add(d.order); paying.add(d.order); return show("orders"); };
-      try { await change("quotes/" + d.id + "/pay", {amount: d.price, prompt: text, max_tokens: most, agreed: true, order: d.order,
+      const paid = reply => {
+        if (draft && draft.id === d.id) {
+          replacing = root.question = null;
+          clearInterval(quoteTimer);
+          draft = null;
+          root.replaceChildren();
+        }
+        // A different window may have submitted different text. Leave that result private.
+        repeatedOrder = reply && reply.already ? d.order : null;
+        if (reply && !reply.already) open.add(d.order);
+        else open.delete(d.order);  // also when the reply was lost and we only know the order was paid
+        group = "all"; folded.delete(d.order); unfolded.add(d.order);
+        paying.add(d.order);
+        return show("orders");
+      };
+      let reply;
+      try { reply = await change("quotes/" + d.id + "/pay", {amount: d.price, prompt: text, max_tokens: most, agreed: true, order: d.order,
         new_seller: d.instead_of ? d.seller : null}, {name: "锁款 " + usd(d.price), about: d.order, again: now => now ? paid() : null,
         happened: () => api("orders/" + d.order).then(o => o.payment ? wasPaid(o) : !["None", "unpaid", "unknown"].includes(o.state) || (o.under_way || o.phase === "paying" || o.state === "unknown" ? null : false), e => e.code === "no_record" ? false : null)}); } catch (error) { return refusedDraft(error); }
-      await paid();
+      await paid(reply);
     });
     button(row, "取消（不付款）", "plain", () => dropQuote());
   }
@@ -440,6 +455,7 @@ async function loadState() {
 async function show(name) {
   const kept = link === "offline" && name === "bill";
   if (!kept) needLink(true);
+  if (name !== "orders") repeatedOrder = null;
   $("toast").hidden = true;
   for (const tab of ["market", "orders", "streams", "bill", "fees", "checks"]) {
     $(tab).hidden = tab !== name;

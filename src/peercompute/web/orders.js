@@ -8,6 +8,21 @@ const ended = o => (ENDED.includes(o.state) || Boolean(o.payment) && o.payment.f
 const GROUPS = {all: ["全部", () => true], decide: ["等你决定", o => o.state === "Delivered"],
   running: ["进行中", o => !ended(o) && o.state !== "Delivered"], ended: ["已结束", ended]};
 let orderTimer = null, underWay = false, lastOrders = "", group = "all", unfolded = new Set(), folded = new Set();
+// The same quote can be open in two windows. "already" alone cannot tell us whether the chain accepted it.
+let repeatedOrder = null;
+function repeatedPayment(parent, orders) {
+  if (!repeatedOrder) return;
+  const o = orders.find(item => item.order === repeatedOrder);
+  const id = brief(repeatedOrder);
+  const confirmed = o && (o.payment ? o.payment.state === "confirmed" : LOCKED.includes(o.state));
+  const status = confirmed ? ["原单已有锁款记录。", "The original payment is on record."]
+    : o && o.state === "unpaid" && !unclear(o) && !o.under_way && o.phase !== "paying"
+      ? ["原单未付款。", "The original order was not paid."]
+      : ["原单付款状态待核实，请勿重新下单。", "Check the original payment before ordering again."];
+  both(parent, ["订单 " + id + " 已提交过。本次没有再次锁款，也没有重新发送问题。" + status[0],
+    "Order " + id + " was already submitted. No second payment or question was sent. " + status[1]],
+    "note").setAttribute("role", "status");
+}
 // The orders first and the money after them: whatever is over in the orders is paid in the sums then. The other way round an order that ends in
 // between would be missing in both. What still can differ is an order that ended after the orders were read, so they are read again.
 // While the page is read only it asks for both at once and only once, so that nothing is left to ask for when the chain is back. Then either of
@@ -201,6 +216,7 @@ function showOrders({orders, total, allowances}, streams, apart) {
   root.replaceChildren();
   const top = el("div", "panel stack", null, root);
   el("h2", "", "我的订单", top);
+  repeatedPayment(top, orders);
   buyerFigures(top, orders, total, streams, apart);
   const left = el("div", "", null, top);
   left.id = "o-allowances";

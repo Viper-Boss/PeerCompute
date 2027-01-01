@@ -6,7 +6,7 @@
 SIMULATED: a new local test chain, simulated wallets, worthless tokens, invented questions and no model. For each width it starts
 hall_demo.py and then flow_browser.cjs, which clicks through the page as a person does. What the page says in the end is compared here
 with the chain, which is read directly: transactions of the buyer, one payment per order, every amount, and where every coin went.
---more also runs the tests payment, retry, shared, offline and wallet of tests/*_browser.cjs, each with a demo of its own.
+--more also runs payment, retry, shared, offline, wallet and windows from tests/*_browser.cjs, each with a demo of its own.
 
 Exits with 0 if everything that was asked for ran and agrees, with 1 if something is wrong, and with 2 if it could not be checked:
 Node.js, Playwright or its browser is missing, or it was interrupted. It installs nothing.
@@ -43,7 +43,7 @@ DEMO = [sys.executable, str(ROOT / "scripts" / "hall_demo.py")]
 TESTS = ROOT / "tests"
 WIDTHS = (1280, 390)
 FLOW = ["--wallet", "--line"]
-MORE = {"payment": ["--line"], "retry": ["--line"], "shared": ["--line", "--wallet"], "offline": ["--history", "--line"], "wallet": ["--wallet"]}
+MORE = {"payment": ["--line"], "retry": ["--line"], "shared": ["--line", "--wallet"], "offline": ["--history", "--line"], "wallet": ["--wallet"], "windows": []}
 LEAST_STEPS, LEAST_PAYMENTS = 6, 3  # a run that did less than this did not do what it is for
 PREFIX, LOCK, MARK = "peercompute-acceptance-", "in-use.lock", "PEERCOMPUTE_ACCEPTANCE_RUN"
 LAST = 25  # lines of each program that are shown after a failure
