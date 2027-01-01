@@ -26,18 +26,26 @@ const LOOK = "查询原单 Look up this order", QUIET = 3000;  // that long noth
 let browser, last, at = "start";
 
 async function main() {
+  const hall = new URL(urls.hall);
+  assert.ok(hall.protocol === "http:" && hall.hostname === "127.0.0.1", "use the local demo only");
   browser = await chromium.launch({args: ALONE});
+  // Reject the request before any system proxy or resolver can handle it. ALONE is a second guard.
+  const isolated = async options => {
+    const context = await browser.newContext({...options, serviceWorkers: "block"});
+    await context.route(url => url.origin !== hall.origin, route => route.abort("blockedbyclient"));
+    return context;
+  };
 
   // -- first of all: would a request to the outside be noticed, and does it get nowhere? To a name that belongs to nobody
-  const apart = await browser.newContext(), noticed = watchRequests(apart, [new URL(urls.hall).origin]), probe = await apart.newPage();
+  const apart = await isolated(), noticed = watchRequests(apart, [hall.origin]), probe = await apart.newPage();
   const lost = probe.waitForEvent("requestfailed");
   await probe.evaluate(() => { new Image().src = "http://example.invalid/"; });
-  assert.equal((await lost).failure().errorText, "net::ERR_NAME_NOT_RESOLVED", "a name still leads somewhere");
+  assert.match((await lost).failure().errorText, /^net::ERR_BLOCKED_BY_CLIENT(?:\.Inspector)?$/, "the browser failed to block a foreign origin");
   assert.deepEqual(noticed, {local: 0, outside: ["example.invalid"]}, "a request to the outside was not noticed");
   await apart.close();
 
-  const context = await browser.newContext({viewport: {width, height: 900}, deviceScaleFactor: 1.5, locale: "zh-CN", serviceWorkers: "block"}), errors = [];
-  report.requests = watchRequests(context, [new URL(urls.hall).origin]);  // the page has no business with any other program, not even here
+  const context = await isolated({viewport: {width, height: 900}, deviceScaleFactor: 1.5, locale: "zh-CN"}), errors = [];
+  report.requests = watchRequests(context, [hall.origin]);  // the page has no business with any other program, not even here
   const page = last = await context.newPage(), wallet = page.locator("#wallet"), told = page.locator("#toast"), box = page.locator("#link-box"), check = page.locator("#link-check");
   let asked = [], loads = 0;  // whatever has an effect
   page.on("pageerror", e => errors.push(e.message));
@@ -166,11 +174,29 @@ async function main() {
     assert.deepEqual(await past("quotes"), [503, "lost", "read_only"]);
     await sent("unknown");
 
+    // Switch back to 我的订单 while still disconnected and wait for its forced redraw to settle,
+    // so loadOrders(true) cannot replace the card mid-click at narrow viewports.
+    await order(number).evaluate(node => { node.dataset.stale = "1"; });
+    await tab("我的订单");
+    await page.waitForFunction(id => {
+      const card = document.getElementById("order-" + id);
+      return Boolean(card && !card.dataset.stale && card.querySelector(".payment[data-state]"));
+    }, number, {timeout: 30000});
+    await sent("unknown before mend");
+
     await line("mend");
     asked = [];
-    await tab("我的订单");
-    await order(number).getByRole("button", {name: LOOK}).click();
-    await order(number).locator(".payment[data-state=confirmed]").waitFor({timeout: 30000});
+    const paymentState = await order(number).locator(".payment").getAttribute("data-state");
+    if (paymentState === "unknown") {
+      await order(number).getByRole("button", {name: LOOK}).click();
+      await order(number).locator(".payment[data-state=confirmed]").waitFor({timeout: 30000});
+      report.recovery_path = "manual_lookup";
+      console.log("   recovery: manual LOOK click confirmed the order");
+    } else {
+      assert.equal(paymentState, "confirmed", "unexpected payment state after mend: " + paymentState);
+      report.recovery_path = "auto_confirmed";
+      console.log("   recovery: order already confirmed before LOOK click");
+    }
     await nothing("found");
     await connect(page);
     assert.equal(await pending(), null, "the wallet asks again");
