@@ -16,16 +16,21 @@ should be and everything started here is gone again. About one minute.
 
 import argparse
 import http.server
+import io
 import json
+import math
 import os
 import re
+import select
 import shutil
+import socket
 import subprocess
 import sys
 import threading
 import time
 from contextlib import suppress
 from pathlib import Path
+from weakref import WeakSet
 
 import httpx
 from demo import free_port, is_open
@@ -49,6 +54,57 @@ LONGEST = 200  # characters of a question that the sellers take
 HOLD = 20  # seconds that a place is kept
 CONFIRM = 15  # seconds for a confirmation. A buyer whose last one comes later pays less, so a slow computer must not be taken for one
 HOME = ".peercompute/buyer"
+
+
+# -- the public answer before and after the seller changes a private limit ------------------------------------
+def public_info_hides_limit(before: object, after: object, limit: int, expected_addresses: dict[tuple[str, ...], str]) -> bool:
+    """Only a known public address in its own field may contain the digits by chance."""
+    if type(limit) is not int or limit < 0 or not isinstance(before, dict) or not before or not isinstance(expected_addresses, dict):
+        return False
+    fields = {("seller",), ("token",), ("escrow",), ("metered", "escrow"), ("staged", "escrow")}
+    if not expected_addresses.keys() <= fields:
+        return False
+    matched = set()
+    digits = str(limit)
+
+    def clean(left, right, path: tuple[str, ...]) -> bool:
+        if type(left) is not type(right):  # in particular True and 1 are different
+            return False
+        if path in expected_addresses:
+            matched.add(path)
+            return isinstance(left, str) and left == right == expected_addresses[path] and bool(re.fullmatch(r"0x[0-9a-fA-F]{40}", left))
+        if isinstance(left, dict):
+            return left.keys() == right.keys() and all(
+                isinstance(key, str) and "loss" not in key.lower() and digits not in key
+                and clean(value, right[key], (*path, key)) for key, value in left.items())
+        if isinstance(left, list):
+            return len(left) == len(right) and all(clean(a, b, (*path, "[]")) for a, b in zip(left, right, strict=True))
+        if left != right:
+            return False
+        if left is None or isinstance(left, bool):
+            return True
+        if isinstance(left, float) and not math.isfinite(left):
+            return False
+        return isinstance(left, (str, int, float)) and "loss" not in str(left).lower() and digits not in str(left)
+
+    return clean(before, after, ()) and matched == expected_addresses.keys()
+
+
+def public_info_responses_hide_limit(before, after, limit: int, expected_addresses: dict[tuple[str, ...], str]) -> bool:
+    """An error page or a second JSON key hiding the first one is not evidence of privacy."""
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate key")
+        return obj
+
+    if getattr(before, "status_code", None) != 200 or getattr(after, "status_code", None) != 200:
+        return False
+    try:
+        first, second = (json.loads(response.text, object_pairs_hook=unique) for response in (before, after))
+        return public_info_hides_limit(first, second, limit, expected_addresses)
+    except (AttributeError, TypeError, ValueError, RecursionError):
+        return False
 
 
 # -- what an order can cost, from the contracts ---------------------------------------------------------------
@@ -172,38 +228,84 @@ class Own:
 
 
 # -- the network ----------------------------------------------------------------------------------------------
+class _LineInput(io.RawIOBase):
+    """Interrupt an incomplete request on close, even if shutdown from another thread does not wake recv on Windows."""
+
+    def __init__(self, connection: socket.socket, line: "Line"):
+        self.connection, self.line = connection, line
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buf) -> int:
+        while not self.line._closing:
+            ready, _, failed = select.select([self.connection], [], [self.connection], 0.05)
+            if ready or failed:
+                return self.connection.recv_into(buf)
+        raise ConnectionAbortedError("line closed")
+
+
 class Line:
     """Stands between the buyers and one seller. It can lose a request or its answer, or do something at just that moment."""
 
-    def __init__(self, port: int):
+    def __init__(self, port: int, *, close_timeout: float = 5.0):
         self.rules, self.seen, outer = [], [], self
+        self._lock = threading.Lock()
+        self._closing, self._close_timeout, self._handled = False, close_timeout, 0
+        self._active_sockets: set[socket.socket] = set()
+        self._workers: set[threading.Thread] = set()
+        self._outgoing: WeakSet[socket.socket] | None = WeakSet()
         client = httpx.Client(trust_env=False, timeout=90)
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            def setup(self):
+                super().setup()
+                self.rfile.close()
+                self.rfile = io.BufferedReader(_LineInput(self.connection, outer))
+
+            def handle_one_request(self):
+                self.callback = False
+                try:
+                    super().handle_one_request()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, httpx.HTTPError):
+                    if self.callback:  # a broken drill must still fail visibly
+                        raise
+                    self.close_connection = True
+
             def do_GET(self):
-                body = self.rfile.read(int(self.headers.get("content-length") or 0))
-                outer.seen.append(self.path)
-                rule = next((r for r in outer.rules if self.path.endswith(r["path"]) and r["skip"] <= 0), None)
-                for r in outer.rules:
-                    r["skip"] -= self.path.endswith(r["path"])
-                if rule:
-                    outer.rules.remove(rule)
                 self.close_connection = True
+                length = int(self.headers.get("content-length") or 0)
+                if length < 0:
+                    raise ValueError("negative content-length")
+                body = self.rfile.read(length)
+                if len(body) != length:
+                    return  # a stopped buyer did not finish asking: keep the rule for the next one
+                with outer._lock:
+                    if outer._closing:
+                        return
+                    outer.seen.append(self.path)
+                    rule = next((r for r in outer.rules if self.path.endswith(r["path"]) and r["skip"] <= 0), None)
+                    for r in outer.rules:
+                        r["skip"] -= self.path.endswith(r["path"])
+                    if rule:
+                        outer.rules.remove(rule)
                 if rule and rule["lose"] == "request":
                     return
-                with suppress(OSError, httpx.HTTPError), client.stream(
+                with client.stream(
                         self.command, f"http://127.0.0.1:{port}{self.path}", content=body,
+                        extensions={"trace": outer._connection},
                         headers={"content-type": self.headers.get("content-type") or "application/json"}) as got:
-                    if rule:
-                        if rule["act"]:
-                            got.read()
-                            rule["act"]()
-                        if rule["lose"] == "answer":
-                            return
+                    if rule and rule["act"]:
+                        got.read()
+                        self.callback = True
+                        rule["act"]()
+                        self.callback = False
+                    if rule and rule["lose"] == "answer":
+                        return
                     self.send_response(got.status_code)
                     self.send_header("content-type", got.headers.get("content-type", "application/json"))
                     self.end_headers()
-                    for piece in [got.content] if rule else got.iter_bytes():
+                    for piece in got.iter_bytes():
                         self.wfile.write(piece)
                         self.wfile.flush()
 
@@ -213,21 +315,72 @@ class Line:
                 pass
 
         class Server(http.server.ThreadingHTTPServer):
-            daemon_threads = True
+            def process_request_thread(self, request, client_address):
+                worker = threading.current_thread()
+                with outer._lock:
+                    if outer._closing:
+                        self.shutdown_request(request)
+                        return
+                    outer._active_sockets.add(request)
+                    outer._workers.add(worker)
+                try:
+                    super().process_request_thread(request, client_address)
+                finally:
+                    with outer._lock:
+                        outer._active_sockets.discard(request)
+                        outer._workers.discard(worker)
+                        outer._handled += 1
 
         self.server = Server(("127.0.0.1", 0), Handler)
         self.port, self.client = self.server.server_port, client
         self.url = f"http://127.0.0.1:{self.port}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self._serve_thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        self._serve_thread.start()
+
+    @property
+    def _active(self):
+        return len(self._workers)
+
+    def _connection(self, event, info):
+        """Track pooled sockets from connect, since a stalled seller may not have sent even the response headers."""
+        if event != "connection.connect_tcp.complete":
+            return
+        sock = info["return_value"].get_extra_info("socket")
+        with self._lock:
+            if self._outgoing is not None:
+                self._outgoing.add(sock)
+                return
+        with suppress(OSError):
+            sock.shutdown(socket.SHUT_RDWR)
 
     def at(self, path: str, act=None, lose: str | None = None, skip: int = 0) -> None:
         """At the next request to this path, or the one after so many: do this before its answer goes on, or lose it."""
-        self.rules.append({"path": path, "act": act, "lose": lose, "skip": skip})
+        with self._lock:
+            self.rules.append({"path": path, "act": act, "lose": lose, "skip": skip})
 
     def close(self) -> None:
+        with self._lock:
+            if self._closing:
+                return
+            self._closing = True
+            workers = list(self._workers)
+        deadline = time.monotonic() + self._close_timeout
         self.server.shutdown()
+        self._serve_thread.join()
         self.server.server_close()
+        # Give replies in progress a chance to finish before closing either side of their connections.
+        polite = time.monotonic() + min(1, max(0, deadline - time.monotonic()) / 2)
+        for worker in workers:
+            worker.join(max(0, polite - time.monotonic()))
+        with self._lock:
+            sockets = [*self._active_sockets, *self._outgoing]
+            self._outgoing = None
+        for sock in sockets:
+            with suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
         self.client.close()
+        for worker in workers:
+            worker.join(max(0, deadline - time.monotonic()))
 
 
 # -- the drill --------------------------------------------------------------------------------------------------
@@ -654,6 +807,8 @@ quote_ttl = 20
         def sellers_limit(check, result):
             self.max_loss("bob", cost["seller"])
             self.goes_through(check, result, "limit of the seller equal", "ben", "bob", buys("confirm"), whole, "Settled")
+            info = f"{self.lines['bob'].url}/v0/info"
+            before = httpx.get(info, trust_env=False)
             self.max_loss("bob", cost["seller"] - 1)
             said = self.refused(check, "one unit lower", "ben", "bob", lambda: self.ask_api(f"limit-{next(numbers)}"), "seller_loss_limit")
             check("status 409", said["status"] == 409)
@@ -661,7 +816,12 @@ quote_ttl = 20
             check("the answer does not tell the limit", said["status"] == 409 and str(cost["seller"] - 1) not in said["words"])
             said = httpx.post(f"{self.lines['bob'].url}/v0/quotes/{self.parties['ben']}", trust_env=False)
             check("the same for a fixed price", (said.status_code, said.json()["error"]) == (409, "seller_loss_limit"))
-            public = httpx.get(f"{self.lines['bob'].url}/v0/info", trust_env=False).text
+            after = httpx.get(info, trust_env=False)
+            addresses = {("escrow",): self.market.deployment.escrow, ("token",): self.market.deployment.token,
+                         ("seller",): self.parties["bob"], ("metered", "escrow"): self.market.metered().deployment.escrow,
+                         ("staged", "escrow"): self.market.staged().deployment.escrow}
+            check("the public answer stays the same", public_info_responses_hide_limit(before, after, cost["seller"] - 1, addresses))
+            public = after.text
             # As a number of its own: the four digits also turn up by chance within an address or a digest.
             check("nothing public tells of the limit", "loss" not in public and not re.search(rf"(?<![0-9a-fA-F]){cost['seller'] - 1}(?![0-9a-fA-F])", public))
             seen, largest = self.owner("bob", "GET", "/owner").json(), LONGEST
