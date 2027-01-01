@@ -161,7 +161,9 @@ async function main() {
       await page.locator(".doubt").getByText("待核实").waitFor();
       await page.evaluate(() => { const real = Date.now; Date.now = () => real() + 600000; });
       await page.locator("#quote").getByText("报价或预留已过期").waitFor();
-      assert.match(await page.locator("#quote .note", {hasText: "报价或预留已过期"}).innerText(), /是否已经付款还不知道/);
+      const expired = await page.locator("#quote .note", {hasText: "报价或预留已过期"}).innerText();
+      assert.match(expired, /付款状态待核实.*查看原单.*不要重新下单/);
+      assert.doesNotMatch(expired, /没有付款|已经付款|重新获取报价/);
       await page.unroute(where);
       await page.waitForFunction(() => api("orders").then(s => s.orders[0].state === "Delivered"), null, {timeout: 30000});
       await page.locator(".doubt").getByRole("button", {name: "去核实"}).click();

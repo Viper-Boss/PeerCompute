@@ -205,6 +205,33 @@ class CardPool(Pool):
         except UNREADABLE:
             return self.limit, 0, None
 
+    def pool_snapshot(self, max_entries: int | None = None) -> dict | None:
+        """Read-only snapshot of card and pool state without writing or pruning files.
+
+        Returns None when either `state.json` or `card.json` is unreadable or corrupt.
+        """
+        try:
+            with self._look() as (free, holds, runs):
+                card = self._tidy(self._card(), holds, free)
+                running = self.limit - len(free)
+                if max_entries is not None and len(holds) > max_entries:
+                    items = list(holds.items())
+                    seen_holds = dict(items[:max_entries])
+                    overflow_until = max(at for _, at in items[max_entries:])
+                else:
+                    seen_holds, overflow_until = dict(holds), None
+                now = self._clock()
+                when = self._when(card, self._taken(card, holds, runs, now), now)
+                blocked = when is None or when[0] > now
+                return {
+                    "running": running,
+                    "holds": seen_holds,
+                    "overflow_until": overflow_until,
+                    "pool_full": running + len(holds) >= self.limit or blocked,
+                }
+        except UNREADABLE:
+            return None
+
     # -- for people -------------------------------------------------------------------------------------
     def plan(self, kept: bool = False) -> dict:
         """When an order of this model could start, from now. kept: for one that has its slot already."""
@@ -338,11 +365,12 @@ class Slots(LoadReport):
         self._foresee(key, True)
         return True
 
-    def cancel(self, key: str) -> None:
-        super().cancel(key)
+    def cancel(self, key: str) -> bool:
+        done = super().cancel(key)
         with self._notes:
             self._foreseen.pop(key, None)
             self._first.pop(key, None)
+        return done
 
     def acquire(self, maximum=None, profile=None, key=None, waited=0.0):
         now = self._clock()

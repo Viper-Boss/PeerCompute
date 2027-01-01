@@ -1777,11 +1777,13 @@ def market_collect(
 TextFile = Annotated[Path, typer.Option(help="Your words. They stay in your folder; only a salted digest becomes public.")]
 
 
-def _enter(kind: str, order: str, text_file: Path, rpc: str, deployment: Path, home: Path, position: int = 0, output=None) -> None:
+def _enter(kind: str, order: str, text_file: Path, rpc: str, deployment: Path, home: Path, position: int = 0,
+           output=disputes._OMITTED) -> None:
     if text_file.stat().st_size > 4 * disputes.MAX_TEXT + 3:
         raise BuyerError(f"a text of at most {disputes.MAX_TEXT} characters is needed")
-    show(disputes.submit(_market(rpc, deployment, home, key=True), home, kind, order, text_file.read_text(encoding="utf-8-sig"),
-                         position, output=output))
+    extra = {} if output is disputes._OMITTED else {"output": output}
+    show(disputes.submit(_market(rpc, deployment, home, key=True), home, kind, order,
+                         text_file.read_text(encoding="utf-8-sig"), position, **extra))
 
 
 @dispute_cli.command("appeal")
@@ -1792,17 +1794,21 @@ def dispute_appeal(order: str, text_file: TextFile, rpc: Rpc = RPC, deployment: 
 
 @dispute_cli.command("answer")
 def dispute_answer(
+    ctx: typer.Context,
     order: str, text_file: TextFile,
     with_answer: Annotated[bool, typer.Option(help="Keep the received answer in the same file, for a reviewer.")] = False,
     rpc: Rpc = RPC, deployment: Deployed = DEPLOYMENT, home: Home = BUYER_HOME,
 ):
     """As the buyer: your side of an appeal. Voluntary; silence is not an admission."""
-    output = None
     if with_answer:
         saved = SavedAnswer.of(purchase := stored_purchase(home, order))
         if not (saved and saved.viewable):
             raise BuyerError("there is no answer here that passed the checks")
         output = purchase.delivery.output, purchase.delivery.output_salt
+    elif (source := ctx.get_parameter_source("with_answer")) is not None and source.name == "DEFAULT":
+        output = disputes._OMITTED
+    else:
+        output = None
     _enter("answer", order, text_file, rpc, deployment, home, output=output)
 
 

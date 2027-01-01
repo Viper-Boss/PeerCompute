@@ -75,9 +75,21 @@ async function main() {
     for (const said of direct) assert.deepEqual(said, [503, "lost", "read_only"]);
     await fine("lost");
     await tab("流式按量").click();
+    const streams = page.waitForRequest(r => new URL(r.url()).pathname === "/api/streams");
     await tab("我的订单").click();
-    await page.waitForTimeout(500);
-    if (/未知/.test(await figures.innerText())) assert.doesNotMatch(await figures.innerText(), /^0/m, "what cannot be read is no 0");
+    // Damaged fixed-price records hide the combined total, but the independent
+    // metered ledger can still report that nothing is reserved.
+    const response = await (await streams).response();
+    assert.ok(response && response.ok());
+    const usage = await response.json();
+    await figures.locator(".num").filter({hasText: /^未知$/}).first().waitFor({timeout: 45000});
+    const values = await figures.locator(".tile").evaluateAll(tiles =>
+      Object.fromEntries(tiles.map(t => [t.firstElementChild.textContent, t.querySelector(".num").textContent])));
+    for (const label of ["等你决定", "固定价锁定中", "已付出"]) assert.equal(values[label], "未知", label);
+    if (values["按量最多还会花"] !== "未知") {
+      assert.equal(usage.used?.by_use?.held, "0", "a metered zero needs an independent record");
+      assert.equal(values["按量最多还会花"], "0");
+    }
 
     // -- a check while it is still cut, by the keyboard; then nothing happens by itself although the chain is back
     await check.focus(); await page.keyboard.press("Enter");
