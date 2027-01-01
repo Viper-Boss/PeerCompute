@@ -97,6 +97,23 @@ def test_unrelated_folder_is_left_alone(tmp_path):
     assert tmp_path.stat().st_mode == before and [p.name for p in tmp_path.iterdir()] == ["thesis.txt"]
 
 
+def test_replacing_a_private_order_needs_no_extra_path_length(tmp_path, monkeypatch):
+    order = tmp_path / "orders" / ("0x" + "a" * 64 + ".json")
+    write_private(order, "old", exclusive=True)
+    replace = os.replace
+
+    def check(temporary, destination):
+        assert destination == order and temporary.parent == order.parent
+        assert len(temporary.name) <= len(order.name)  # Windows may have no room left for a suffix.
+        assert list(order.parent.glob("*.json")) == [order]
+        assert read_private(order) == "old" and read_private(temporary) == "new"
+        replace(temporary, destination)
+
+    monkeypatch.setattr(os, "replace", check)
+    write_private(order, "new")
+    assert read_private(order) == "new" and list(order.parent.iterdir()) == [order]
+
+
 def test_lock_between_programs_ends_with_its_holder(tmp_path):
     path = tmp_path / "x/.lock"
     code = ("import sys, time, pathlib; from peercompute.local import file_lock\n"
