@@ -463,6 +463,7 @@ async function show(name) {
     $("tab-" + tab).tabIndex = tab === name ? 0 : -1;
   }
   clearTimeout(orderTimer);
+  followBalance();
   clearTimeout(streamTimer);
   $("own").hidden = !["market", "streams"].includes(name);
   await Promise.all([kept || loadState(), $("own").hidden || loadOwn(), {market: async () => rows.length ? showMarket() : loadMarket(), orders: () => loadOrders(true), streams: loadStreams, bill: () => loadBill({page: "1"}, true), fees: loadFees, checks: loadChecks}[name]()]);

@@ -51,6 +51,40 @@ function balanceAfter(orders) {
     else if (state !== UNREAD) paying.delete(order);
   }
   if (paid) readBalance();
+  followBalance();  // the first list may have arrived after the buyer left the tab
+}
+// Away from "my orders", look only for payments that were still in doubt. Share one bounded
+// series of reads across tabs. Going back or losing the connection retires even an answer in flight.
+let balanceWatch = null;
+function followBalance() {
+  if (!paying.size || linkClosed() || !$("orders").hidden) {
+    if (balanceWatch) {
+      clearTimeout(balanceWatch.timer);
+      if (balanceWatch.note) balanceWatch.note.remove();
+      balanceWatch = null;
+    }
+    return;
+  }
+  if (balanceWatch) return;
+  const watch = balanceWatch = {}, delays = [1500, 3000, 6000, 12000, 24000, 48000, 96000];
+  const active = () => balanceWatch === watch && !linkClosed() && $("orders").hidden;
+  const check = async () => {
+    if (!active()) return;
+    let orders;
+    try {
+      orders = paying.size === 1 ? [await api("orders/" + paying.values().next().value)] : (await api("orders")).orders;
+    } catch { /* no answer yet: keep the payment in doubt */ }
+    if (!active()) return;
+    if (Array.isArray(orders)) balanceAfter(orders.filter(o => o && paying.has(o.order) && typeof o.state === "string"));
+    if (!active()) return;
+    if (delays.length) watch.timer = setTimeout(check, delays.shift());
+    else {
+      watch.note = el("p", "note amber", "有付款待核实，顶部余额可能已变。请到“我的订单”查看原单，不要重复付款。");
+      watch.note.setAttribute("role", "status");
+      $("main").prepend(watch.note);
+    }
+  };
+  watch.timer = setTimeout(check, delays.shift());
 }
 async function readBalance() {
   paidSeen++;
@@ -189,6 +223,7 @@ const partWords = () => linkClosed() ? "现在只读，金额待核对，不是 
 let partHints = [];
 const statementMoved = linkMoved;
 linkMoved = () => {
+  if (linkClosed()) followBalance();
   if (statementMoved) statementMoved();
   for (const hint of partHints) hint.textContent = partWords();
 };
