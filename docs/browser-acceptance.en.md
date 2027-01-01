@@ -19,7 +19,7 @@ It needs Node.js, Playwright and its Chromium. The program looks for them itself
 | Option | What it does |
 |---|---|
 | `--width 1280 --width 390` | Only these widths. Both by default |
-| `--more` | Also runs five existing tests one after the other: payment, retry, shared wallet, offline, wallet |
+| `--more` | Adds six suites covering payment, retry, a shared wallet, offline use, wallet decisions and two windows using one quote |
 | `--pictures FOLDER` | Saves pictures in this new or empty folder, with order numbers and addresses covered |
 | `--json` | Prints the report as JSON |
 | `--timeout SECONDS` | The longest it may run |
@@ -74,6 +74,7 @@ This command checks that the whole way fits together. The details of single case
 | Losses and restarts with the wallet, two programs with one wallet | `shared_browser.cjs` · `--more` (only the cases with one program) |
 | A long bill while the line is cut or the hall starts offline, no kept bill or a damaged one | `offline_browser.cjs` · `--more` |
 | The wallet: refusing, another account, another chain, a pause by the issuer, collecting a refund | `wallet_browser.cjs` · `--more` |
+| Two windows with different questions confirm one quote. The first reply is lost, both windows submit together, or the page reloads with or without a payment on record | `windows_browser.cjs` · `--more` |
 | Pages, filters and keyboard of the whole bill | `bill_browser.cjs` |
 | Market, payment by use, budget, a look at the first part, loss limit, dispute | `market`, `streams`, `budget`, `preview`, `limits`, `case` |
 | Desks, buttons whose answer is lost, listings passed on, a shared card, rating, sampling | `workspaces`, `unsure`, `relay`, `card`, `rating`, `checks` |

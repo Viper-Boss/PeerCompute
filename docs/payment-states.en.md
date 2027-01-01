@@ -10,6 +10,18 @@ No. **While the result is unknown, the program only looks up the first order.** 
 
 Every order has a card in Chinese and English: order number, what was really taken, the allowance left, the next step and a countdown.
 
+### One fixed-price quote in two windows
+
+If both windows confirm, the hall submits only the first accepted request to the seller. The other window reports that it sent no second payment or question. Check the original order and select **View result** to reveal its question and answer.
+
+| What you see | What to do |
+|---|---|
+| No reply after payment | Select **去核实** to check. After a reload, use **查看原单** to find the original order. Neither action signs or pays again. |
+| An expired quote or a missing order | Return to the original hall. Neither condition proves the order was unpaid. A missing payment record leaves affected totals **unknown**. |
+| Another tab of the hall is open | The hall checks pending payments for a limited time. Return to **我的订单** for the latest status. |
+
+The current browser tab can remember up to four pending fixed-price order numbers across reloads. This feature stores no questions, answers, amounts or wallet details. If the reminder is gone after closing the tab, look up the original order in **我的订单**.
+
 Related: [loss limit per order](loss-limits.en.md). In Chinese: [trading hall](hall.zh-CN.md) · [streaming and paying by use](streaming.zh-CN.md) · [recovery and reconciliation](recovery.zh-CN.md) · [buyer's budget](budget.zh-CN.md)
 
 ![With an unknown payment the card names the order, says "unknown" for the amount taken, and leads to the first order](images/payment-unknown-wide.png)

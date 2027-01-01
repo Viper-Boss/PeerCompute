@@ -1,5 +1,4 @@
 import contextlib
-import socket
 from types import SimpleNamespace
 
 import pytest
@@ -67,14 +66,27 @@ def wallets(tmp_path_factory):
         yield
 
 
+@contextlib.contextmanager
+def running_chain(port=None):
+    process = devchain.start_anvil(port)
+    try:
+        yield process.rpc_url
+    finally:
+        devchain.stop_anvil(process)
+
+
 @pytest.fixture
 def rpc():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    process = devchain.start_anvil(port)
-    yield f"http://127.0.0.1:{port}"
-    devchain.stop_anvil(process)
+    with running_chain() as url:
+        yield url
+
+
+@pytest.fixture
+def empty_chain(world):
+    """The same contracts at the same addresses, without any order."""
+    with running_chain() as url:
+        assert devchain.deploy(url, deployer=DEPLOYER) == world.deployment
+        yield url
 
 
 @pytest.fixture

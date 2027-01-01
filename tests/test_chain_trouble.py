@@ -3,12 +3,11 @@
 `pytest -rP` prints one line per step. State and balances always come from the buyer's connection.
 """
 
-import socket
 import threading
 from dataclasses import replace
 
 import pytest
-from conftest import DEPLOYER, PRICE, START, URL
+from conftest import PRICE, START, URL
 from fastapi.testclient import TestClient
 from test_capacity import BUSY, LOCKED, OK, UNPAID, places
 from test_capacity import ask as quote_status
@@ -16,24 +15,11 @@ from test_deadlines import PAID, buy_at, clock, deadline_of, one, order_id_of, r
 from test_reliability import Barrier, in_background
 from web3.exceptions import BadFunctionCallOutput, Web3RPCError
 
-from peercompute import devchain
 from peercompute.chain import Chain, explain
 from peercompute.provider import admin_app
 
 SECRET = "access-key-7f3a"
 RPC_ERROR = Web3RPCError(f"cannot serve http://node.invalid/{SECRET}")
-
-
-@pytest.fixture
-def empty_chain(world):
-    """The same contracts at the same addresses, without any order."""
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    process = devchain.start_anvil(port)
-    assert devchain.deploy(f"http://127.0.0.1:{port}", deployer=DEPLOYER) == world.deployment
-    yield f"http://127.0.0.1:{port}"
-    devchain.stop_anvil(process)
 
 
 @pytest.fixture(params=["other chain", "one answer"])

@@ -22,10 +22,11 @@ CLEAN = {"programs_left": 0, "ports_still_open": 0, "folder_removed": True}
 linux = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="looks into /proc")
 
 
-def begin(tmp_path, how: str = "", *options, tools: str = "self.node = [sys.executable, stand_ins, 'browser']"):
+def begin(tmp_path, how: str = "", *options, tools: str = "self.node = [sys.executable, stand_ins, 'browser']", reset_sighup: bool = False):
     """The command itself, with the stand-ins in place of the demo and of node."""
     (inside := tmp_path / "tmp").mkdir(exist_ok=True)
-    code = (f"import sys, browser_acceptance as a\nstand_ins = {str(STAND_INS)!r}\na.DEMO = [sys.executable, stand_ins, 'demo']\na.PATIENCE = 3\n"
+    sighup = "import signal\nif hasattr(signal, 'SIGHUP'): signal.signal(signal.SIGHUP, signal.SIG_DFL)\n" if reset_sighup else ""
+    code = (f"import sys, browser_acceptance as a\n{sighup}stand_ins = {str(STAND_INS)!r}\na.DEMO = [sys.executable, stand_ins, 'demo']\na.PATIENCE = 3\n"
             f"def tools(self, folder): {tools}\na.Acceptance.tools = tools\nsys.exit(a.main())")
     os.environ["STAND_IN"] = how
     try:
@@ -79,7 +80,72 @@ def test_a_run_that_agrees_with_the_chain(tmp_path, stranger):
         assert part["chain"]["maintenance_got"] == sum(int(o["fee"]) for o in over) > 0
         assert part["chain"]["sellers_got"] == sum(int(o["seller_net"]) for o in over)
         assert part["sockets"] == {"looked_at": sys.platform.startswith("linux"), "looks": part["sockets"]["looks"], "to_other_computers": {}}
+        assert part["recovery_path"] == "manual_lookup"
         assert not any("id" in o for o in part["orders"])
+
+
+@pytest.mark.parametrize(("how", "expected"), [("recovery auto", "auto_confirmed"), ("recovery omitted", None)])
+def test_recovery_path_valid_and_legacy(tmp_path, how, expected):
+    report = end(begin(tmp_path, how, "--width", 390), tmp_path, 0)
+    assert report["parts"][0]["recovery_path"] == expected
+
+
+@pytest.mark.parametrize("how", ["recovery unknown", "recovery null", "recovery non-string"])
+def test_recovery_path_invalid_fails_without_echo(tmp_path, how):
+    process = begin(tmp_path, how, "--width", 390)
+    try:
+        out, err = process.communicate(timeout=100)
+    finally:
+        if process.poll() is None:
+            kill_tree(process)
+    assert process.returncode == 1, out + err
+    report = json.loads(out)
+    assert (report["passed"], report["result"]) == (False, "failed")
+    assert report["cleanup"].pop("programs_killed") == 0
+    assert report["cleanup"] == CLEAN
+    assert not list((tmp_path / "tmp").iterdir()), "something of it was left behind"
+    assert report["error"]["step"] == "the report of the browser"
+    assert report["error"]["expected"] == "a known recovery path"
+    assert report["error"]["came"] == "unknown recovery path"
+    assert report["error"]["at"] == "390"
+    for sentinel in ("SENTINEL_BAD_RECOVERY", "SENTINEL_PROMPT", "/fake/secret/path"):
+        assert sentinel not in out and sentinel not in err
+    assert not re.search(r"0x[0-9a-fA-F]{40}", out) and not re.search(r"0x[0-9a-fA-F]{40}", err)
+    assert "123" not in json.dumps({k: v for k, v in report["error"].items() if k != "last_lines"})
+    assert str(tmp_path) not in out and str(tmp_path) not in err
+
+
+@pytest.mark.parametrize(
+    ("how", "expected_step"),
+    [
+        ("early fails", "4. check: <hex> of <hex> in …/a.json"),
+        ("early fails null", "4. check: <hex> of <hex> in …/a.json"),
+        ("early fails unknown", "4. check: <hex> of <hex> in …/a.json"),
+        ("asks outside null", "requests of the browser"),
+        ("asks outside unknown", "requests of the browser"),
+    ],
+)
+def test_failure_precedence_over_recovery_path(tmp_path, how, expected_step):
+    process = begin(tmp_path, how, "--width", 390)
+    try:
+        out, err = process.communicate(timeout=100)
+    finally:
+        if process.poll() is None:
+            kill_tree(process)
+    assert process.returncode == 1, out + err
+    report = json.loads(out)
+    assert (report["passed"], report["result"]) == (False, "failed")
+    assert report["cleanup"].pop("programs_killed") == 0
+    assert report["cleanup"] == CLEAN
+    assert not list((tmp_path / "tmp").iterdir()), "something of it was left behind"
+    assert report["error"]["step"] == expected_step
+    assert report["error"]["step"] != "the report of the browser"
+    assert report["error"]["at"] == "390"
+    assert "recovery_path" not in report["parts"][0]
+    for sentinel in ("SENTINEL_BAD_RECOVERY", "SENTINEL_PROMPT", "/fake/secret/path"):
+        assert sentinel not in out and sentinel not in err
+    assert not re.search(r"0x[0-9a-fA-F]{40}", out) and not re.search(r"0x[0-9a-fA-F]{40}", err)
+    assert str(tmp_path) not in out and str(tmp_path) not in err
 
 
 WRONG = {"fails": "4. check: <hex> of <hex> in …/a.json", "crashes": "the report of the browser", "asks outside": "requests of the browser",
@@ -103,7 +169,7 @@ def test_a_browser_that_never_ends(tmp_path, stranger):
 
 @pytest.mark.parametrize("sign", ["SIGBREAK"] if WINDOWS else ["SIGINT", "SIGTERM", "SIGHUP"])
 def test_interrupted(tmp_path, stranger, sign):
-    process, until = begin(tmp_path, "never ends", "--width", 390), time.monotonic() + 60
+    process, until = begin(tmp_path, "never ends", "--width", 390, reset_sighup=sign == "SIGHUP"), time.monotonic() + 60
     try:
         while not any("up" in p.read_text(encoding="utf-8") for p in (tmp_path / "tmp").glob("*/width-390/browser.log")):
             assert process.poll() is None and time.monotonic() < until
@@ -199,3 +265,47 @@ def test_what_is_told_has_no_place_and_no_key():
         "0x" + "aB" * 32 + " and " + "c" * 64: "<hex> and <hex>",
         'asked "什么是\\n账本？"': 'asked "<text>"'}.items():
         assert said.clean(text) == told
+
+
+def test_asked_listen_preserves_ignored_sighup(tmp_path):
+    if WINDOWS:
+        assert not hasattr(signal, "SIGHUP")
+        return
+    code = ("import signal, browser_acceptance as a\n"
+            "signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
+            "asked = a.Asked()\n"
+            "asked.listen()\n"
+            "assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN\n"
+            "signal.raise_signal(signal.SIGHUP)\n"
+            "assert not asked.to_stop\n")
+    process = start(tmp_path, "-c", code)
+    try:
+        out, err = process.communicate(timeout=15)
+    finally:
+        if process.poll() is None:
+            kill_tree(process)
+    assert process.returncode == 0, out + err
+
+
+def test_everybody_degrades_cleanly_without_path_ps(monkeypatch):
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(acceptance.shutil, "which", lambda name: None)
+    if not sys.platform.startswith("linux") and not WINDOWS:
+        table = acceptance.everybody()
+        assert table is None or (isinstance(table, dict) and os.getpid() in table)
+    monkeypatch.setattr(acceptance.sys, "platform", "darwin")
+    monkeypatch.setattr(acceptance, "WINDOWS", False)
+    monkeypatch.setattr(acceptance.os, "access", lambda path, mode: False)
+    assert acceptance.everybody() is None
+    monkeypatch.setattr(acceptance.os, "access", lambda path, mode: path == "/bin/ps")
+
+    def fail_os(*args, **kwargs):
+        raise OSError("missing")
+
+    monkeypatch.setattr(acceptance.subprocess, "run", fail_os)
+    assert acceptance.everybody() is None
+    monkeypatch.setattr(acceptance.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=1, stdout=""))
+    assert acceptance.everybody() is None
+    sample = "bad line\nnotnum 1 S Mon Jan 1 00:00:00 2026\n20 1 Z Mon Jan 1 00:00:00 2026\n10 1 S Mon Jan 1 00:00:00 2026\n"
+    monkeypatch.setattr(acceptance.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=sample))
+    assert acceptance.everybody() == {10: (1, "Mon Jan 1 00:00:00 2026")}

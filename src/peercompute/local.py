@@ -82,7 +82,8 @@ def write_private(path: Path, text: str, exclusive: bool = False) -> None:
             file.flush()
             os.fsync(file.fileno())
         return
-    temporary = path.with_name(f".{path.name}.{secrets.token_hex(4)}")
+    # A full order ID can fit on Windows while a second copy with a suffix cannot.
+    temporary = path.with_name(f".{secrets.token_urlsafe(12)}")
     write_private(temporary, text, exclusive=True)
     _patiently(lambda: os.replace(temporary, path))
 

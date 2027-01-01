@@ -513,6 +513,8 @@ class Hall:
         draft = self._draft(draft_id)
         quote, terms = draft.offer.quote, draft.offer.terms
         with draft.lock:
+            if wanted.order is not None and wanted.order != draft.order_id:
+                raise Problem("other_order", "订单号与这份报价不一致。本次没有提交付款，请先核对原单。")
             if draft.state in ("paying", "paid"):
                 return {"order": draft.order_id, "already": True}
             if draft.state != "reserved":

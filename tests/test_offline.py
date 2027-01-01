@@ -4,10 +4,11 @@ import json
 import secrets
 import threading
 import time
+from urllib.parse import urlsplit
 
 import pytest
 from chain_line import ChainLine
-from demo import free_port
+from conftest import running_chain
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from test_history import CAP, SECRET, Past
@@ -289,14 +290,11 @@ def test_another_chain_is_not_opened(house, tmp_path):
     house.stop()
     house.line.cut()
     house.start()
-    port = free_port()
     while time.time() < past.chain.w3.eth.get_block(0)["timestamp"] + 2:  # the first block is as old as the chain, in seconds
         time.sleep(0.1)
-    other = devchain.start_anvil(port)
-    try:
-        url = f"http://127.0.0.1:{port}"
+    with running_chain() as url:
         assert devchain.deploy(url, deployer=house.deployer) == past.deployment, "the same number, the same addresses, the same contracts"
-        real, house.line.target = house.line.target, f"127.0.0.1:{port}"
+        real, house.line.target = house.line.target, urlsplit(url).netloc
         house.line.mend()
         said = house.check()
         assert (said["state"], said["why"]["code"], said["checked"]["passed"]) == ("offline", "other_chain", False) and house.door.hall is None
@@ -304,13 +302,11 @@ def test_another_chain_is_not_opened(house, tmp_path):
         # While running it is noticed before anything is sent.
         house.line.target = real
         assert house.check()["state"] == "online"
-        house.line.target = f"127.0.0.1:{port}"
+        house.line.target = urlsplit(url).netloc
         assert house.post("pick", 503)["error"] == "read_only" and house.door.view()["why"]["code"] == "other_chain"
         assert house.check()["why"]["code"] == "other_chain"
         house.line.target = real
         assert house.check()["state"] == "online"
-    finally:
-        devchain.stop_anvil(other)
 
 
 def test_the_bill_of_another_wallet_chain_or_contract_is_never_shown(house, rpc, tmp_path):

@@ -6,6 +6,8 @@ The wallet paid once. So what is shown is compared with the wallet here, after e
 import sqlite3
 
 import httpx
+from conftest import PRICE
+from metered_world import make_world
 from test_api import START, Desk, Page
 from test_missing_list_orders import copied, leave
 from test_paid_out_ui import LIST, NOT_READ, answers, behind, coins, missing, shown
@@ -105,6 +107,75 @@ def test_what_the_wallet_paid(staged, tmp_path, monkeypatch):  # noqa: F811
               {**last, "name": "not said", "orders": {**last["orders"], "orders": [{**o, "counted": None} for o in rows]}, "says": "未知", "hint": NOT_READ}]
     done = shown(tmp_path, cases)
     assert done.returncode == 0 and int(done.stdout) == len(cases) == 13, done.stderr
+
+
+def test_equal_prices_on_the_market_and_a_free_direct_route(staged, tmp_path):  # noqa: F811
+    """Only one of two equal payments has a row in requests. Neither its price nor its fee identifies it."""
+    w, cases = staged, []
+    other = make_world(w.rpc, tmp_path / "direct", w.deployment, market=False)
+    page = Page(w)  # fund one wallet once, then reuse it for both routes
+    desk = Desk(w)
+    direct, home = desk.chain.direct(), tmp_path / "buyer"
+
+    def look(name, spent, *, damaged=False):
+        orders, streams = page.said("GET", "orders"), page.said("GET", "streams")
+        assert desk.spent() == spent
+        cases.append({"name": name, "says": "未知" if damaged else coins(spent), "hint": "1 单读不到，不是 0" if damaged else "已扣除退款",
+                      "orders": orders, "streams": streams})
+        return {o["order"]: o for o in orders["orders"]}
+
+    try:
+        market = desk.ask("fixed", "on the market", **FIXED).json()["peercompute"]["order"]
+        desk.chain.close("confirm", market)
+        assert w.fees() == PRICE // 100
+        with httpx.Client(trust_env=False) as client:
+            buyer = BuyerService(direct, home, client=client)
+
+            def buy(decision):
+                purchase = buyer.fund(other.url, buyer.request_offer(other.url, PRICE), decision, 32)
+                if decision == "refund":
+                    w.advance(300)
+                else:
+                    buyer.collect(purchase, wait=30)
+                direct.close(decision, purchase.order_id)
+                return purchase.order_id
+
+            local = buy("confirm")
+            rows = look("same price, different orders", 2 * PRICE)
+            assert {i: (o["way"], o["amount"], o["counted"]) for i, o in rows.items()} == {
+                market: ("market", str(PRICE), True), local: ("direct", str(PRICE), False)}
+            assert desk.requests.counted() == {market} and w.fees() == PRICE // 100
+
+            stream = desk.ask("by use", "metered").json()["peercompute"]["order"]
+            assert desk.http.post(f"/v1/orders/{stream}/confirm").json()["state"] == "Settled"
+            metered, fees = desk.spent() - 2 * PRICE, w.fees()
+            assert metered > 0
+            look("including the stream", 2 * PRICE + metered)
+            used = cases[-1]["streams"]["used"]
+            assert (used["spent"], used["by_use"]["spent"]) == (str(PRICE + metered), str(metered))
+
+            total = 2 * PRICE + metered + PRICE // 2
+            for decision in ("reject", "refund"):
+                buy(decision)
+                look(decision, total)
+                assert w.fees() == fees and direct.balance(other.seller) == PRICE + PRICE // 2
+
+        # A damaged record is still on the chain. It must not silently disappear from the sum.
+        path = home / "orders" / f"{local}.json"
+        saved = path.read_bytes()
+        path.write_text("{", encoding="utf-8")
+        damaged = look("damaged direct order", total, damaged=True)[local]
+        assert damaged["state"] == "unusable" and damaged["payment"]["charged"] == str(PRICE)
+        cases[-1]["metered"] = coins(metered) + " 模拟 USDC"
+        path.write_bytes(saved)
+        look("restored", total)
+    finally:
+        leave(desk)
+        page.hall.close()
+        page.hall.streams._db.close()
+        other.close()
+    done = shown(tmp_path, cases)
+    assert done.returncode == 0 and int(done.stdout) == len(cases), done.stderr
 
 
 def test_a_list_that_fails_does_not_hide_the_orders(staged, monkeypatch):  # noqa: F811

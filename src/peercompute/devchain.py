@@ -1,10 +1,11 @@
 """Start Anvil, deploy the contracts and hand out test money. Uses Anvil's unlocked accounts, so no
 deployer key exists anywhere in this project."""
 
+import re
 import secrets
 import shutil
 import subprocess
-import time
+import threading
 from pathlib import Path
 
 from eth_utils import to_checksum_address
@@ -24,40 +25,77 @@ def find_anvil() -> str:
     raise ChainError("anvil not found: run `npm ci` in contracts/")
 
 
-def start_anvil(port: int) -> subprocess.Popen:
-    """Transactions are mined at once, and an empty block follows every second.
+class Anvil(subprocess.Popen):
+    rpc_url: str = ""
+    reader: threading.Thread | None = None
+
+    def read_output(self, ready: threading.Event) -> None:
+        # Never print or store Anvil's banner (it contains test keys). Keep draining the pipe
+        # after startup, otherwise a busy node can block when the pipe fills with RPC logs.
+        with self.stdout as lines:
+            for line in lines:
+                if match := re.fullmatch(rb"Listening on 127\.0\.0\.1:(\d{1,5})", line.strip()):
+                    port = int(match[1])
+                    if 1 <= port <= 65535:
+                        self.rpc_url = f"http://127.0.0.1:{port}"
+                    break
+            ready.set()  # also on EOF, e.g. when the requested port is already taken
+            while lines.read(65536):
+                pass
+
+
+def start_anvil(port: int | None = None) -> Anvil:
+    """Let Anvil bind a free port itself unless a particular one was requested. Read process.rpc_url.
+
+    Transactions are mined at once, and an empty block follows every second.
 
     Without the empty blocks an idle chain's clock stands still: Anvil judges a transaction by the latest
     block, so refunds and claims would be refused as too early until something else happened to be mined.
     Old states are dropped instead of piling up on disk. `--prune-history` would do that too, but keeps only
     the newest state, so any read that coincides with a new block fails with BlockOutOfRangeError.
     """
-    process = subprocess.Popen(
-        [find_anvil(), "--host", "127.0.0.1", "--port", str(port), "--chain-id", str(CHAIN_ID), "--silent",
-         "--block-time", "1", "--mixed-mining", "--max-persisted-states", "1"]
+    if port is not None and not 1 <= port <= 65535:
+        raise ChainError("invalid anvil port")
+    ready = threading.Event()
+    process = Anvil(
+        [find_anvil(), "--host", "127.0.0.1", "--port", str(port or 0), "--chain-id", str(CHAIN_ID),
+         "--color", "never", "--block-time", "1", "--mixed-mining", "--max-persisted-states", "1"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,  # keep test keys and RPC logs out of captured output
     )
     try:
-        for _ in range(100):
-            if process.poll() is not None:
-                raise ChainError(f"anvil exited with code {process.returncode} (is port {port} in use?)")
+        # A successful RPC probe alone can come from another node already on that port.
+        process.reader = threading.Thread(target=process.read_output, args=(ready,), daemon=True)
+        process.reader.start()
+        if not ready.wait(10):
+            raise ChainError("anvil did not announce its listening port")
+        if not process.rpc_url or process.poll() is not None:
             try:
-                connect(f"http://127.0.0.1:{port}")
-                return process
-            except ChainError:
-                time.sleep(0.1)
-        raise ChainError("anvil did not start")
+                code = process.wait(1)  # EOF can just precede process exit
+            except subprocess.TimeoutExpired:
+                raise ChainError("anvil did not report a valid listening port") from None
+            raise ChainError(f"anvil exited with code {code} before listening on port {port or 'auto'}")
+        if port is not None and process.rpc_url != f"http://127.0.0.1:{port}":
+            raise ChainError("anvil did not bind the requested port")
+        connect(process.rpc_url)
+        if process.poll() is not None:
+            raise ChainError(f"anvil exited with code {process.returncode}")
+        return process
     except BaseException:  # Ctrl+C included: never leave it running unattended
         stop_anvil(process)
         raise
 
 
-def stop_anvil(process: subprocess.Popen) -> None:
+def stop_anvil(process: Anvil) -> None:
     process.terminate()
     try:
         process.wait(5)
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait()
+    if process.reader and process.reader.ident is not None:
+        process.reader.join()
+    else:
+        process.stdout.close()
 
 
 def deploy(rpc_url: str, maintenance: str | None = None, deployer: str | None = None) -> Deployment:

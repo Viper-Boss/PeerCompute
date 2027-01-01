@@ -101,6 +101,7 @@ def test_looking_quoting_reserving_and_cancelling_cost_nothing(page, fair):
 
 
 @pytest.mark.parametrize("changes, status, error", [
+    ({"order": "0x" + "a" * 64}, 409, "other_order"),
     ({"amount": str(PRICE - 1)}, 409, "other_amount"), ({"agreed": False}, 422, "invalid"), ({"agreed": 1}, 422, "invalid"),
     ({"prompt": ""}, 422, "invalid"), ({"prompt": "x" * 101}, 409, "too_long"), ({"max_tokens": 65}, 409, "too_long"),
     ({"max_tokens": True}, 422, "invalid"), ({"amount": PRICE}, 422, "invalid"), ({"more": 1}, 422, "invalid")])
@@ -164,12 +165,13 @@ def test_many_clicks_pay_once(page, fair):
 
     def click(_):
         start.wait()
-        return page.post(f"quotes/{draft['id']}/pay", page.wanted())
+        return page.post(f"quotes/{draft['id']}/pay", page.wanted(order=draft["order"]))
 
     with ThreadPoolExecutor(8) as pool:
         said = list(pool.map(click, range(8)))
-    assert len({s["order"] for s in said}) == 1 and sum(not s["already"] for s in said) == 1
+    assert {s["order"] for s in said} == {draft["order"]} and sum(not s["already"] for s in said) == 1
     page.wait(draft["order"])
+    assert page.post(f"quotes/{draft['id']}/pay", page.wanted(order="0x" + "b" * 64), 409)["error"] == "other_order"
     assert page.post(f"quotes/{draft['id']}/pay", page.wanted())["already"] is True
     assert payments(fair) == 1 and fair.chain.balance(fair.address) == START - PRICE and fair.alice.backend.calls == 1
     assert page.post(f"quotes/{draft['id']}/cancel", status=409)["error"] == "too_late_to_cancel"
