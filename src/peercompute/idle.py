@@ -31,6 +31,23 @@ Number = Annotated[float, Field(ge=0, lt=1e9, allow_inf_nan=False)]
 CONSENT = "idle-consent.json"
 AHEAD = 5  # seconds a signal may seem to come from the future
 DAY = 86400
+_REASON_CODES = {
+    "the owner has not allowed it, or changed the configuration since": "not_allowed",
+    "no fresh signal": "no_fresh_signal",
+    "owner is active": "owner_active",
+    "not idle for long enough": "not_idle_long_enough",
+    "other work on this computer": "other_work",
+    "too little graphics memory": "low_vram",
+    "too much power": "high_power",
+    "too hot": "high_temperature",
+    "outside the hours": "outside_hours",
+    "waiting for a steady state": "settling",
+    "releasing previous reservations": "releasing",
+    "the shared hardware is in use": "shared_hardware_in_use",
+    "paused by the owner": "manual_pause",
+    "the chain cannot be reached": "chain_unreachable",
+    "the admin port has ended": "owner_unreachable",
+}
 
 
 class Signals(Message):
@@ -152,7 +169,7 @@ class IdleGuard:
         return obstacles(self.rules, read_signals(self.rules.signals_file), self._wall(), self._minute(),
                          is_open=self.service.open_by_guard)
 
-    def ready(self) -> bool:
+    def ready(self, *, retry_release: bool = False) -> bool:
         """May anything be promised or started right now? Closes the provider if not."""
         with self._lock:
             self.reasons = self._look()
@@ -162,20 +179,60 @@ class IdleGuard:
             if self.service.open_by_guard:
                 log.info("closed: this computer is needed or its state is unknown")  # no details, not even here
                 self._closed_since = self._clock()
-            self.service.close_for_owner()
-            return False
+        self.service.close_for_owner(retry=retry_release)
+        return False
+
+    def _clear_guard_error(self) -> None:
+        clear = getattr(self.service, "clear_guard_error", None)
+        if callable(clear):
+            clear()
+
+    def _pool_diagnosis(self) -> tuple[bool, bool]:
+        """Return (pool_unavailable, other_in_use) without mutating pool state."""
+        check = getattr(self.service, "pool_diagnosis", None)
+        if callable(check):
+            diag = check()
+            return bool(diag.unavailable), bool(diag.other_in_use)
+        check_other = getattr(self.service, "other_pool_in_use", None)
+        if callable(check_other):
+            return False, bool(check_other())
+        return False, not self.service.pool_free()
+
+    def _other_pool_in_use(self) -> bool:
+        return self._pool_diagnosis()[1]
+
+    def _guard_open_reasons(self) -> list[str]:
+        paused_by_owner = getattr(self.service, "paused_by_owner", None)
+        last_error = getattr(self.service, "last_guard_error", None)
+        if paused_by_owner is True or last_error == "owner_paused":
+            return ["paused by the owner"]
+        if last_error == "owner_unreachable":
+            return ["the admin port has ended"]
+        if last_error == "releasing":
+            return ["the shared hardware is in use"]
+        if last_error == "chain_unavailable":
+            return ["the chain cannot be reached"]
+        return ["paused by the owner, or the chain cannot be reached"]
 
     def tick(self) -> None:
         """Once a second, from one thread. The chain may be slow, so it is never waited for under the lock: others
         must be able to close the provider meanwhile."""
-        if self.ready() and not self.service.open_by_guard and self._steady():
-            if not self.service.pool_free():
-                self.reasons = ["the shared hardware is in use"]
-            elif not self.service.open_for_guard():
-                self.reasons = ["paused by the owner, or the chain cannot be reached"]
-            elif self.ready():  # the owner may have come back while the chain was asked
-                self._closed_since = None
-                log.info("open: this computer is idle")
+        if not self.ready(retry_release=True):
+            self._clear_guard_error()
+        elif not self.service.open_by_guard:
+            if getattr(self.service, "releasing_reservations", False):
+                self.service.close_for_owner(retry=True)
+            if self._steady():
+                if getattr(self.service, "releasing_reservations", False) or not self.service.pool_free():
+                    self._clear_guard_error()
+                    self.reasons = ["the shared hardware is in use"]
+                elif not self.service.open_for_guard():
+                    self.reasons = self._guard_open_reasons()
+                elif self.ready():  # the owner may have come back while the chain was asked
+                    self._closed_since = None
+                    log.info("open: this computer is idle")
+            else:
+                self._clear_guard_error()
         if self._closed_since is None and not self.service.open_by_guard:  # paused by hand
             self._closed_since = self._clock()
         self._list()
@@ -217,7 +274,18 @@ class IdleGuard:
                 store.put("idle_listed_until", 0)
                 log.info("withdrawn")
         except (ChainError, market.BuyerError, *UNREACHABLE) as error:
-            log.warning("listing not changed: %s", type(error).__name__)
+            # The transaction may already be mined. Check once without spending another daily
+            # change, so a restart neither republishes an active listing nor assumes a withdrawn one.
+            log.warning("listing change unconfirmed: %s", type(error).__name__)
+            try:
+                current = market.own_listing(chain, rules.listing)
+            except (ChainError, market.BuyerError, *UNREACHABLE):
+                return
+            if opened and current.state == "active" and current.listing == self._listing:
+                store.put("idle_listed_until", current.expires_at)
+                store.put("idle_listed_as", self._version())
+            elif not opened and current.state == "withdrawn":
+                store.put("idle_listed_until", 0)
 
     def _version(self) -> int:
         """Changes with everything a listing says."""
@@ -238,9 +306,63 @@ class IdleGuard:
             store.put(name, value)
         return True
 
+    def _listing_budget_used(self, now: int) -> int:
+        store = self.service.store
+        day = now // DAY
+        return (store.setting("idle_changes") or 0) if store.setting("idle_day") == day else 0
+
+    def _status_reasons(self, *, is_open: bool, budget_exhausted: bool) -> list[str]:
+        codes: list[str] = []
+
+        def add(code: str) -> None:
+            if code not in codes:
+                codes.append(code)
+
+        paused_by_owner = bool(getattr(self.service, "paused_by_owner", False))
+        if paused_by_owner:
+            add("manual_pause")
+        if not is_open:
+            last_error = getattr(self.service, "last_guard_error", None)
+            if last_error == "chain_unavailable" and not paused_by_owner:
+                add("chain_unreachable")
+            elif last_error == "owner_unreachable":
+                add("owner_unreachable")
+        releasing = bool(getattr(self.service, "releasing_reservations", False))
+        if releasing:
+            add("releasing")
+        pool_unavailable, other_in_use = self._pool_diagnosis()
+        if pool_unavailable:
+            add("shared_pool_unavailable")
+        elif other_in_use:
+            add("shared_hardware_in_use")
+        live = self._look()
+        for reason in live:
+            code = _REASON_CODES.get(reason)
+            if code is not None:
+                add(code)
+        if not is_open and not live and "waiting for a steady state" in self.reasons:
+            add("settling")
+        if budget_exhausted:
+            add("listing_budget_exhausted")
+        return codes
+
     def view(self) -> dict:
         """For the owner only, on this computer."""
+        now_f = self._wall()
+        now = int(now_f)
         until = self.service.store.setting("idle_listed_until") or 0
-        return {"open": self.service.open_by_guard, "reasons": self.reasons, "simulated_signals": True,
-                "listed_until": until if until > self._wall() else None,
-                "listing_changes_today": self.service.store.setting("idle_changes") or 0}
+        used_today = self._listing_budget_used(now)
+        is_open = self.service.open_by_guard
+        budget_exhausted = used_today >= self.rules.max_changes_per_day
+        return {
+            "open": is_open,
+            "reasons": self.reasons,
+            "simulated_signals": True,
+            "releasing": self.service.releasing_reservations,
+            "handoff_complete": self.service.handoff_complete,
+            "listed_until": until if until > now_f else None,
+            "listing_changes_today": used_today,
+            "listing_changes_limit": self.rules.max_changes_per_day,
+            "listing_budget_exhausted": budget_exhausted,
+            "status_reasons": self._status_reasons(is_open=is_open, budget_exhausted=budget_exhausted),
+        }

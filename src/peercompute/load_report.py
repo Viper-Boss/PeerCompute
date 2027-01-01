@@ -10,10 +10,21 @@ from threading import Lock
 from time import monotonic, time
 
 from .insights import forecast
+from .local import LockedError
 
 WINDOW = 60
 MIN_SAMPLES = 20
 MAX_SAMPLES = 8192
+_POOL_UNREADABLE = (LockedError, OSError, ValueError, KeyError, TypeError, AttributeError)
+
+
+@dataclass(frozen=True)
+class PoolDiagnosis:
+    """Read-only view of whether a shared pool is unreadable, used by another node, or full."""
+
+    unavailable: bool
+    other_in_use: bool
+    pool_full: bool
 
 
 @dataclass
@@ -69,6 +80,8 @@ class LoadReport:
         self.pool = pool  # hardware shared with other providers, see nodes.Pool
         self._timeout = timeout  # after which this provider gives up on a run
         self._holds: dict[str, int] = {}  # order -> end of its reservation
+        self._pending_cancels: dict[str, int] = {}  # order -> expected expiry still awaiting pool removal
+        self._unverified_until: int | None = None  # latest expiry while pool state could not be fully checked
         self._lock = Lock()
         self._clock, self._wall = clock, wall
         self._active: dict[object, _Run] = {}
@@ -89,12 +102,70 @@ class LoadReport:
         with self._lock:
             return self._reserved()
 
+    @property
+    def pending_cancels(self) -> int:
+        with self._lock:
+            self._prune_pending(self._wall())
+            return len(self._pending_cancels) + (1 if self._unverified_until is not None else 0)
+
+    def _prune_pending(self, now: float) -> None:
+        """Called under the mutex. Drop pending cancellations once their expiry has passed."""
+        for key in [k for k, until in self._pending_cancels.items() if until <= now]:
+            del self._pending_cancels[key]
+        if self._unverified_until is not None and self._unverified_until <= now:
+            self._unverified_until = None
+
+    def set_unverified(self, until: int | None) -> None:
+        """Track an upper-bound expiry while shared-pool recovery could not inspect all holds."""
+        with self._lock:
+            now = self._wall()
+            self._prune_pending(now)
+            self._unverified_until = until if (self.pool is not None and until is not None and until > now) else None
+
+    def needs_recovery(self) -> bool:
+        """True while shared-pool recovery still needs to be re-run against the pool."""
+        with self._lock:
+            self._prune_pending(self._wall())
+            return self._unverified_until is not None
+
+    def _flush_cancels_locked(self) -> bool:
+        """Called under the mutex. Bounded single pass retrying pending pool cancellations."""
+        self._prune_pending(self._wall())
+        if self.pool is None:
+            self._pending_cancels.clear()
+            self._unverified_until = None
+            return True
+        for key, until in list(self._pending_cancels.items()):
+            if self.pool.cancel(key, expected_until=until):
+                self._pending_cancels.pop(key, None)
+        return not self._pending_cancels and self._unverified_until is None
+
+    def flush_cancels(self) -> bool:
+        """Retry any pending shared-pool cancellations once. True when none remain."""
+        with self._lock:
+            return self._flush_cancels_locked()
+
+    def recover_cancel(self, key: str, expected_until: int) -> bool:
+        """Verify an ended hold is absent from the shared pool, or track it as pending without re-reserving."""
+        with self._lock:
+            now = self._wall()
+            self._prune_pending(now)
+            if self.pool is None or expected_until <= now or key in self._holds:
+                return True
+            if self.pool.cancel(key, expected_until=expected_until):
+                self._pending_cancels.pop(key, None)
+                return True
+            self._pending_cancels[key] = expected_until
+            return False
+
     def _reserved(self):
         """Called under the mutex. How many reservations keep a slot right now."""
         now = self._wall()
         for key in [k for k, until in self._holds.items() if until <= now]:
             del self._holds[key]
-        return len(self._holds)
+        self._prune_pending(now)
+        count = len(self._holds) + len(self._pending_cancels)
+        return max(count, self.limit) if self._unverified_until is not None else count
 
     def can_start(self) -> bool:
         with self._lock:
@@ -108,12 +179,89 @@ class LoadReport:
         running, reserved, _ = self.pool.state()
         return running + reserved < self.pool.limit
 
+    def pool_diagnosis(self) -> PoolDiagnosis:
+        """Read-only diagnosis distinguishing unreadable state, another node's active use, and own holds.
+
+        Never writes or prunes shared-pool files or local reservation maps.
+        """
+        with self._lock:
+            if self.pool is None:
+                return PoolDiagnosis(unavailable=False, other_in_use=False, pool_full=False)
+            now = self._wall()
+            own_active = len(self._active)
+            own_keys = {k for k, until in self._holds.items() if until > now} | {
+                k for k, until in self._pending_cancels.items() if until > now
+            }
+            cap = max(64, self.pool.limit)
+            pool_snapshot = getattr(self.pool, "pool_snapshot", None)
+            if callable(pool_snapshot):
+                snap = pool_snapshot(max_entries=cap)
+                if snap is None:
+                    return PoolDiagnosis(unavailable=True, other_in_use=False, pool_full=True)
+                holds = snap["holds"]
+                overflow_until = snap["overflow_until"]
+                running = snap["running"]
+                other_in_use = (
+                    overflow_until is not None
+                    or any(key not in own_keys for key in holds)
+                    or running > own_active
+                )
+                return PoolDiagnosis(
+                    unavailable=False,
+                    other_in_use=other_in_use,
+                    pool_full=bool(snap["pool_full"]),
+                )
+            active_holds = getattr(self.pool, "active_holds", None)
+            if callable(active_holds):
+                try:
+                    seen = active_holds(max_entries=cap)
+                except _POOL_UNREADABLE:
+                    return PoolDiagnosis(unavailable=True, other_in_use=False, pool_full=True)
+                if seen is None:
+                    return PoolDiagnosis(unavailable=True, other_in_use=False, pool_full=True)
+                holds, overflow_until = seen
+                look = getattr(self.pool, "_look", None)
+                if callable(look):
+                    try:
+                        with look() as (free, _, _):
+                            running = self.pool.limit - len(free)
+                    except _POOL_UNREADABLE:
+                        return PoolDiagnosis(unavailable=True, other_in_use=False, pool_full=True)
+                else:
+                    try:
+                        running, _, _ = self.pool.state()
+                    except _POOL_UNREADABLE:
+                        return PoolDiagnosis(unavailable=True, other_in_use=False, pool_full=True)
+                other_in_use = (
+                    overflow_until is not None
+                    or any(key not in own_keys for key in holds)
+                    or running > own_active
+                )
+                pool_full = overflow_until is not None or running + len(holds) >= self.pool.limit
+                return PoolDiagnosis(unavailable=False, other_in_use=other_in_use, pool_full=pool_full)
+            try:
+                running, reserved, _ = self.pool.state()
+            except _POOL_UNREADABLE:
+                return PoolDiagnosis(unavailable=True, other_in_use=False, pool_full=True)
+            return PoolDiagnosis(
+                unavailable=False,
+                other_in_use=running > own_active or reserved > len(own_keys),
+                pool_full=running + reserved >= self.pool.limit,
+            )
+
+    def other_pool_in_use(self) -> bool:
+        """Read-only check: True when another provider holds or runs on the shared pool."""
+        return self.pool_diagnosis().other_in_use
+
     def reserve(self, key: str, until: int) -> bool:
         """Keep a slot for one order until then, here and in the shared pool. Repeating it changes nothing."""
         with self._lock:
+            self._flush_cancels_locked()
+            if key in self._pending_cancels:
+                return False
             if self._reserved() and key in self._holds:
                 return True
-            if len(self._active) + len(self._holds) >= self.limit:
+            if len(self._active) + self._reserved() >= self.limit:
                 return False
             if self.pool and not self.pool.reserve(key, until):
                 return False
@@ -124,15 +272,35 @@ class LoadReport:
         """Keep a slot that is kept already until then instead. Gives none to who has none."""
         with self._lock:
             if self._reserved() and key in self._holds:
+                old = self._holds[key]
+                if old == until:
+                    return
+                if self.pool and not self.pool.prolong(key, old, until):
+                    return
                 self._holds[key] = until
-                if self.pool:
-                    self.pool.cancel(key)
-                    self.pool.reserve(key, until)
 
-    def cancel(self, key: str) -> None:
+    def cancel(self, key: str) -> bool:
+        """Release a local hold and remove its matching entry from the shared pool.
+
+        If the pool cannot be updated, keep the key in `_pending_cancels` so capacity stays conservative
+        until a later retry succeeds or the hold expires.
+        """
         with self._lock:
-            if self._holds.pop(key, None) and self.pool:
-                self.pool.cancel(key)
+            now = self._wall()
+            self._prune_pending(now)
+            until = self._holds.pop(key, None)
+            if until is None:
+                until = self._pending_cancels.get(key)
+                if until is None:
+                    return True
+            if until <= now or self.pool is None:
+                self._pending_cancels.pop(key, None)
+                return True
+            if self.pool.cancel(key, expected_until=until):
+                self._pending_cancels.pop(key, None)
+                return True
+            self._pending_cancels[key] = until
+            return False
 
     def next_free(self) -> int | None:
         """Seconds until a slot is free at the latest, unless somebody else takes it. None if unknown."""
@@ -142,7 +310,9 @@ class LoadReport:
     def _next_free(self):
         now, ends = self._wall(), []
         if len(self._active) + self._reserved() >= self.limit:
-            ends = list(self._holds.values())
+            ends = [*self._holds.values(), *self._pending_cancels.values()]
+            if self._unverified_until is not None:
+                ends.append(self._unverified_until)
             if self._timeout:
                 ends += [now + self._timeout - (self._clock() - run.started) for run in self._active.values()]
         elif self.pool:
@@ -175,6 +345,7 @@ class LoadReport:
         ):
             raise ValueError("expected a positive token bound and a model profile")
         with self._lock:
+            self._flush_cancels_locked()
             if len(self._active) + self._reserved() - (key in self._holds) >= self.limit:
                 return None
             end = int(self._wall() + self._timeout) + 1 if self._timeout else None

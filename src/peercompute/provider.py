@@ -11,13 +11,14 @@ from typing import Literal
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import ValidationError
 
 from . import card, compat, exposure, nodes, pace
 from .backends import Backend, BackendError
 from .chain import UNREACHABLE, Chain, ChainError, Order
 from .config import ProviderConfig
 from .fleet import Gateway, NoMajority, SeatProof
-from .load_report import MIN_SAMPLES
+from .load_report import MIN_SAMPLES, PoolDiagnosis
 from .negotiation import Desk
 from .performance import Performance, summary
 from .pricing import PriceRule
@@ -110,17 +111,22 @@ class ProviderService:
         self._service = service_of(config.terms.hash(), config.offer.delivery_window, config.offer.review_window)
         self.desk = Desk(self)
         self._pausing = threading.Lock()
+        self._releasing = 0
         # "open", "paused" or, for a moment while resuming, "switching". A pause survives a restart.
         self._mode = "paused" if store.setting("paused") else "open"
         self.owner_reachable: Callable[[], bool] = lambda: True  # whether the owner could pause this program right now
         self.guard = None  # with `idle.IdleGuard`: asked before every promise and every start
+        self._last_guard_error: str | None = None
         self._pool_id = chain.node(self.binding.node).pool if self.binding else NOWHERE
         self._reserving = threading.Lock()
         self._slots = card.slots(config)
         self.backend = card.backend(config, backend, self._slots)
+        self._unrestored_pool_holds = False
         for kept in store.held(int(time.time())):  # promised before a restart
             if not self._slots.reserve(kept["order_id"], kept["until"]):
+                self._unrestored_pool_holds = self._slots.pool is not None
                 log.warning("cannot keep the slot reserved for order=%s", kept["order_id"])
+        self._recover_pending_releases(int(time.time()))
         self.performance = Performance()
         self._asked: dict[str, float] = {}
         self._inference: dict[str, float] = {}
@@ -194,6 +200,7 @@ class ProviderService:
         """By the owner. Nothing but the owner ends it."""
         with self._pausing:
             self.store.put("paused_by_guard", 0)
+            self._last_guard_error = None
             self.paused = True
 
     # A pause made by the idle guard is an ordinary one, with the same refunds, but it remembers who made it.
@@ -201,31 +208,164 @@ class ProviderService:
     def open_by_guard(self) -> bool:
         return self.guard is not None and self._mode == "open"
 
-    def close_for_owner(self) -> None:
-        """Stop at once, without the chain. Unpaid reservations end; `sweep` refunds what was paid and not started;
-        a running answer is finished and delivered."""
-        if self.paused:
-            return
+    @property
+    def paused_by_owner(self) -> bool:
+        return bool(self.paused and not self.store.setting("paused_by_guard"))
+
+    @property
+    def last_guard_error(self) -> str | None:
+        return self._last_guard_error
+
+    @property
+    def releasing_reservations(self) -> bool:
         with self._pausing:
-            if not self.paused:
-                self.store.put("paused_by_guard", 1)
-                self.paused = True
+            active = self._releasing > 0
+        return active or self._slots.pending_cancels > 0
+
+    @property
+    def handoff_complete(self) -> bool:
+        return self.paused and not self.releasing_reservations and self._slots.reserved == 0
+
+    def _verified_ended_reservation(self, row, now: int) -> tuple[str, int] | None:
+        try:
+            signed = SignedReservation.model_validate_json(row["signed"])
+            res = signed.reservation
+            require_signer(res, self.escrow, signed.signature, self.address)
+        except (ValidationError, ValueError, ProtocolError):
+            return None
+        if (
+            res.orderId != row["order_id"]
+            or res.pool != self._pool_id
+            or type(res.expiresAt) is not int
+            or res.expiresAt <= now
+            or row["until"] >= res.expiresAt
+        ):
+            return None
+        return res.orderId, res.expiresAt
+
+    def _recover_pending_releases(self, now: int) -> None:
+        """Restore shared-pool cancellations for ended unpaid reservations matching active pool holds."""
+        pool = self._slots.pool
+        if pool is None:
+            return
+        cap = max(64, pool.limit)
+        max_ttl = max(300, self.config.offer.reservation_ttl)
+        window = max_ttl + 60
+        seen = pool.active_holds(max_entries=cap)
+        if seen is not None:
+            holds, overflow_until = seen
+            if holds:
+                for row in self.store.ended_unpaid_reservations_for(list(holds), now):
+                    verified = self._verified_ended_reservation(row, now)
+                    if verified is not None and holds.get(verified[0]) == verified[1]:
+                        self._slots.recover_cancel(verified[0], verified[1])
+            if overflow_until is None:
+                self._slots.set_unverified(None)
+                return
+            latest, _ = self.store.ended_unpaid_reservations(now, now - window, limit=1)
+            if latest:
+                bound = min(overflow_until, latest[0]["made_at"] + max_ttl)
+                self._slots.set_unverified(bound if bound > now else None)
+            else:
+                self._slots.set_unverified(None)
+            return
+        rows, truncated = self.store.ended_unpaid_reservations(now, now - window, limit=cap)
+        for row in rows:
+            verified = self._verified_ended_reservation(row, now)
+            if verified is not None:
+                self._slots.recover_cancel(verified[0], verified[1])
+        if truncated and rows:
+            cutoff_until = rows[-1]["made_at"] + max_ttl
+            self._slots.set_unverified(cutoff_until if cutoff_until > now else None)
+        else:
+            self._slots.set_unverified(None)
+
+    def _needs_handoff_release(self) -> bool:
+        return bool(self._unrestored_pool_holds or self._slots.reserved or self._slots.pending_cancels)
+
+    def _reconcile_pending_releases_locked(self) -> bool:
+        """Called under `self._reserving`. Re-check unverified startup recovery and retry pending cancels once."""
+        if self._slots.needs_recovery():
+            self._recover_pending_releases(int(time.time()))
+        return self._slots.flush_cancels()
+
+    def _reconcile_pending_releases(self) -> bool:
         with self._reserving:
-            for order_id in self.store.end_all_reservations(int(time.time())):
+            return self._reconcile_pending_releases_locked()
+
+    def _release_unpaid_reservations(self) -> None:
+        with self._reserving:
+            self._reconcile_pending_releases_locked()
+            now = int(time.time())
+            for order_id in self.store.end_all_reservations(now):
                 self._slots.cancel(order_id)
                 self._leave_seat(order_id)
-        self._slots.leave()
+            if self._unrestored_pool_holds:
+                # A live reservation lost at startup was absent from both the local slot map
+                # and the earlier scan of ended reservations. It is now eligible for verification.
+                self._recover_pending_releases(now)
+                self._unrestored_pool_holds = False
+
+    def close_for_owner(self, *, retry: bool = True) -> None:
+        """Stop at once, without the chain. Unpaid reservations end; `sweep` refunds what was paid and not started;
+        a running answer is finished and delivered."""
+        releasing = False
+        try:
+            with self._pausing:
+                self._last_guard_error = None
+                if not self.paused:
+                    self._releasing += 1
+                    releasing = True
+                    self.store.put("paused_by_guard", 1)
+                    self.paused = True
+                elif retry and self._releasing == 0 and self._needs_handoff_release():
+                    self._releasing += 1
+                    releasing = True
+                else:
+                    return
+            self._release_unpaid_reservations()
+            self._slots.leave()
+        finally:
+            if releasing:
+                with self._pausing:
+                    self._releasing -= 1
+
+    def _classify_guard_error(self, message: str) -> str | None:
+        if self.paused_by_owner:
+            return "owner_paused"
+        if not self.owner_reachable():
+            return "owner_unreachable"
+        if self.releasing_reservations or "closing previous reservations" in message:
+            return "releasing"
+        if "cannot check paid orders" in message:
+            return "chain_unavailable"
+        return None
 
     def open_for_guard(self) -> bool:
         """False if the owner has paused it, or if the end of the pause cannot be settled with the chain."""
         try:
             self.resume(guard=True)
-        except Refused:
+        except Refused as error:
+            self._last_guard_error = self._classify_guard_error(error.message)
             return False
-        return self._mode == "open"
+        if self._mode == "open":
+            self._last_guard_error = None
+            return True
+        self._last_guard_error = self._classify_guard_error("")
+        return False
+
+    def clear_guard_error(self) -> None:
+        with self._pausing:
+            self._last_guard_error = None
 
     def pool_free(self) -> bool:
         return self._slots.pool_free()
+
+    def pool_diagnosis(self) -> PoolDiagnosis:
+        return self._slots.pool_diagnosis()
+
+    def other_pool_in_use(self) -> bool:
+        return self._slots.other_pool_in_use()
 
     def may_sell(self) -> bool:
         """Asked before each promise and each start. Closes the provider if its owner could not do so any more, or if
@@ -263,19 +403,28 @@ class ProviderService:
                 raise Refused(503, "still_paused", "the admin port has ended; restart the provider first")
             if self.guard is not None and not guard:  # the owner allows it again; the guard decides when
                 self.store.put("paused_by_guard", 1)
+                self._last_guard_error = None
                 return
+            if self._releasing > 0 or not self._reconcile_pending_releases():
+                raise Refused(503, "still_paused", "closing previous reservations; retry")
             try:
                 for order_id in self.store.quoted_ids():  # the slow part, still paused
                     if self.chain.order(order_id).state == "Funded":
                         self._give_back(order_id, "quoted")
+                if not self._reconcile_pending_releases():
+                    raise Refused(503, "still_paused", "closing previous reservations; retry")
                 self._mode = "switching"
                 block = self.chain.height()
                 refunds = self.store.end_pause(block, self.chain.paid_until(block))
+            except Refused:
+                self._mode = "paused"
+                raise
             except Exception as error:
                 self._mode = "paused"
                 log.warning("still paused: cannot check paid orders: %s", type(error).__name__)
                 raise Refused(503, "still_paused", "cannot check paid orders on the test chain; retry") from None
             self._slots.back()
+            self._last_guard_error = None
             self._mode = "open"
             log.info("taking orders again, for payments after block %s", block)
             for order_id in refunds:
@@ -590,6 +739,7 @@ class ProviderService:
                     "limit": self._slots.limit,
                     "used": slots,
                     "reserved": reserved,
+                    "pending_releases": self._slots.pending_cancels,
                     "free": max(0, self._slots.limit - slots - reserved),
                     "timeout_seconds": offer.inference_timeout,
                     "note": SLOTS_NOTE,
@@ -851,6 +1001,7 @@ class ProviderService:
         """
         if self.guard is not None:
             self.guard.ready()
+        self._reconcile_pending_releases()
         now = self.chain.block_time()
         self.recovery.tick()
         self._notice_payments()

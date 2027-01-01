@@ -179,6 +179,21 @@ class Pool:
         except UNREADABLE:
             return self.limit, 0, None
 
+    def active_holds(self, max_entries: int | None = None) -> tuple[dict[str, int], int | None] | None:
+        """Unexpired holds currently in the shared pool: (holds, overflow_until), or None if unreadable.
+
+        When `max_entries` is set and more entries exist, returns the first `max_entries` entries
+        together with the latest expiry among the uninspected entries so callers stay bounded.
+        """
+        try:
+            with self._look() as (_, holds, _):
+                if max_entries is not None and len(holds) > max_entries:
+                    items = list(holds.items())
+                    return dict(items[:max_entries]), max(at for _, at in items[max_entries:])
+                return dict(holds), None
+        except UNREADABLE:
+            return None
+
     def used(self) -> int:
         return self.state()[0]
 
@@ -195,10 +210,30 @@ class Pool:
         except UNREADABLE:
             return False
 
-    def cancel(self, key: str) -> None:
-        with suppress(*UNREADABLE), self._look() as (_, holds, runs):
-            if holds.pop(key, None):
+    def prolong(self, key: str, expected_until: int, until: int) -> bool:
+        """Change only the matching hold, without freeing its seat while payment is confirming."""
+        try:
+            with self._look() as (_, holds, runs):
+                if holds.get(key) != expected_until:
+                    return False
+                holds[key] = until
                 self._write(holds, runs)
+                return True
+        except UNREADABLE:
+            return False
+
+    def cancel(self, key: str, expected_until: int | None = None) -> bool:
+        """Remove this hold from the shared pool. True once confirmed absent or superseded; False if unreadable."""
+        try:
+            with self._look() as (_, holds, runs):
+                current = holds.get(key)
+                if current is None or (expected_until is not None and current != expected_until):
+                    return True
+                holds.pop(key)
+                self._write(holds, runs)
+                return True
+        except UNREADABLE:
+            return False
 
     def acquire(self, key: str | None = None, until: int | None = None) -> int | None:
         """A slot to compute in now, using up the reservation of `key` if there is one."""
