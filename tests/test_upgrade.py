@@ -1,11 +1,10 @@
 """Moving a folder to this version and back: nothing is lost, repeated or paid twice, wherever it is interrupted."""
 
 import json
-import socket
 import sqlite3
 
 import pytest
-from conftest import CONFIG, PRICE, START, URL
+from conftest import CONFIG, PRICE, START, URL, running_chain
 from metered_world import make_world
 
 from peercompute import devchain, store, upgrade
@@ -342,14 +341,8 @@ def test_extending_a_chain_keeps_the_old_contracts(rpc, tmp_path):
 
 def test_every_test_chain_has_contracts_of_its_own(rpc):
     """Both chains are fresh, so the same account would create the same addresses in both."""
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    process = devchain.start_anvil(port)
-    try:
-        first, second = devchain.deploy(rpc), devchain.deploy(f"http://127.0.0.1:{port}")
-    finally:
-        devchain.stop_anvil(process)
+    with running_chain() as other:
+        first, second = devchain.deploy(rpc), devchain.deploy(other)
     assert not {first.escrow, first.market, first.metered_market} & {second.escrow, second.market, second.metered_market}
 
 

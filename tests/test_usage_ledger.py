@@ -2,13 +2,13 @@
 
 import json
 import re
-import socket
 from copy import deepcopy
 from itertools import product
 from pathlib import Path
 
 import pytest
 import usage_ledger
+from conftest import running_chain
 from eth_utils import keccak
 from metered_world import METERED, STEP, Writer, make_world
 from usage_ledger import EVENTS, Judge, Node, at_stake, earned, judge, price, worst
@@ -92,19 +92,14 @@ def counts_more(w, more: int):
 
 @pytest.fixture(scope="module")
 def drill(tmp_path_factory):
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    process = devchain.start_anvil(port)
-    d = None
-    try:
-        d = Drill(f"http://127.0.0.1:{port}", tmp_path_factory.mktemp("drill"))
-        play(d)
-        yield d
-    finally:
-        for w in d.worlds if d else ():
-            w.close()
-        devchain.stop_anvil(process)
+    with running_chain() as rpc:
+        d = Drill(rpc, tmp_path_factory.mktemp("drill"))
+        try:
+            play(d)
+            yield d
+        finally:
+            for w in d.worlds:
+                w.close()
 
 
 def play(d: Drill) -> None:

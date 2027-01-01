@@ -2,12 +2,12 @@
 
 import json
 import secrets
-import socket
 import time
 from dataclasses import replace
+from urllib.parse import urlsplit
 
 import pytest
-from conftest import START
+from conftest import START, running_chain
 
 from peercompute import devchain, usdc, wallet
 from peercompute.chain import Chain, ChainError, Deployment, load_artifact
@@ -108,12 +108,8 @@ def test_a_chain_of_an_earlier_version_keeps_its_coin(rpc):
 
 
 def test_another_chain_behind_the_same_address(tmp_path):
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    rpc, deployer, key = f"http://127.0.0.1:{port}", "0x" + "de" * 20, load_or_create_key(tmp_path)
-    process = devchain.start_anvil(port)
-    try:
+    deployer, key = "0x" + "de" * 20, load_or_create_key(tmp_path)
+    with running_chain() as rpc:
         d = devchain.deploy(rpc, deployer=deployer)
         devchain.faucet(rpc, d, key.address, START)
         chain = Chain(rpc, d, key)
@@ -124,18 +120,14 @@ def test_another_chain_behind_the_same_address(tmp_path):
                 send()
         with pytest.raises(ChainError, match="refusing chain id 84532"):
             Chain(rpc, d, key)
-    finally:
-        devchain.stop_anvil(process)
     time.sleep(1.1)  # the first block is as old as the chain, in seconds
-    process = devchain.start_anvil(port)
-    try:  # the same number, the same addresses, the same coin: but none of the orders
+    with running_chain(urlsplit(rpc).port) as restarted:  # same address, same coin, but none of the orders
+        assert restarted == rpc
         assert devchain.deploy(rpc, deployer=deployer) == d
         devchain.faucet(rpc, d, key.address, START)
         with pytest.raises(ChainError, match="exchanged"):
             chain.approve(6)
         assert Chain(rpc, d, key).allowance() == 0
-    finally:
-        devchain.stop_anvil(process)
 
 
 # -- transactions -----------------------------------------------------------------------------------

@@ -6,7 +6,6 @@
 import json
 import os
 import re
-import socket
 import subprocess
 import sys
 from dataclasses import replace
@@ -14,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 import requests
-from conftest import CONFIG, DEPLOYER, PRICE, START, URL
+from conftest import CONFIG, DEPLOYER, PRICE, START, URL, running_chain
 from typer.testing import CliRunner
 
 from peercompute import cli, devchain
@@ -282,15 +281,9 @@ def test_paid_order_is_not_called_unpaid_on_another_chain(world, ask):
 def test_paid_order_is_not_called_unpaid_after_a_chain_restart(world, ask):
     """A restarted test chain has the same addresses and none of the orders."""
     purchase = world.buy(PROMPT)
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    fresh = devchain.start_anvil(port)
-    try:
-        assert devchain.deploy(f"http://127.0.0.1:{port}", deployer=DEPLOYER) == world.deployment
-        view = ask(purchase.order_id, rpc=f"http://127.0.0.1:{port}")
-    finally:
-        devchain.stop_anvil(fresh)
+    with running_chain() as rpc:
+        assert devchain.deploy(rpc, deployer=DEPLOYER) == world.deployment
+        view = ask(purchase.order_id, rpc=rpc)
     assert not view["verified"] and view["state"] is None and view["record_status"] == "ok"
     assert "a payment is recorded here, but this test chain does not know it" in view["meaning"]
     assert "do not assume that it was paid, delivered or refunded" in view["notes"] and view["next_steps"] == []

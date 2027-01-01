@@ -24,8 +24,6 @@ def waits_forever() -> None:
 
 
 def demo(how: str, words: list[str]) -> int:
-    from demo import free_port
-
     from peercompute import devchain
     from peercompute.local import load_or_create_key
     from peercompute.procs import interrupt_on_termination
@@ -36,9 +34,9 @@ def demo(how: str, words: list[str]) -> int:
         return 1
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as name, socket.create_server(("127.0.0.1", 0)) as page:
         home = Path(name) / "buyer/.peercompute/buyer"
-        chain = devchain.start_anvil(port := free_port())
+        chain = devchain.start_anvil()
         try:
-            rpc = f"http://127.0.0.1:{port}"
+            rpc = chain.rpc_url
             buyer, deployment = load_or_create_key(home).address, devchain.deploy(rpc)
             deployment.save(home.parent.parent / "deployment.json")
             devchain.faucet(rpc, deployment, buyer, 5_000_000)
