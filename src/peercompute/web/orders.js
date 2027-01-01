@@ -2,6 +2,7 @@
 // The buyer's own orders: what waits for a decision, how far each one is, and the way to an objection.
 const PHASES = {paying: "正在提交付款，请勿重复下单。", working: "正在等卖家返回结果。可以关闭页面，稍后再取回。"};
 const UNREAD = "unknown";  // the chain did not say anything about it
+const unreadOrder = o => o.state === UNREAD || o.state === "unusable";  // a damaged record may also hide a paid order
 const ENDED = ["Settled", "Rejected", "Refunded", "unpaid"];
 const unclear = o => Boolean(o.payment) && o.payment.state === "unknown";  // nobody can say yet whether it was paid
 const ended = o => (ENDED.includes(o.state) || Boolean(o.payment) && o.payment.final) && !unclear(o);
@@ -230,7 +231,7 @@ linkMoved = () => {
 function buyerFigures(root, orders, total, streams, apart) {
   const sum = (list, of) => list.reduce((n, o) => n + BigInt(of(o)), 0n), decide = orders.filter(GROUPS.decide[1]), used = streams && streams.used;
   const kept = orders.filter(o => ["Funded", "Delivered"].includes(o.state)), way = {Settled: "confirm", Rejected: "reject"}, gone = orders.filter(o => way[o.state]);
-  const unread = orders.filter(o => o.state === UNREAD).length, blind = unread + " 单读不到，不是 0";  // the chain was silent: no figure can be told
+  const unread = orders.filter(unreadOrder).length, blind = unread + " 单读不到，不是 0", silent = orders.some(o => o.state === UNREAD);
   const soonest = decide.reduce((least, o) => least == null || o.review_in < least ? o.review_in : least, null), known = total <= orders.length;
   const more = gone.filter(o => !(used && o.counted));  // `spent` has those that a program asked for by `market api`
   const byUse = used ? gone.some(o => o.counted === null) ? null : used.spent : streams && !streams.offered ? 0 : null;  // null: nobody can say, which is not nothing
@@ -239,11 +240,11 @@ function buyerFigures(root, orders, total, streams, apart) {
   const box = tiles(root, [
     ["等你决定", unread ? "未知" : String(decide.length), unread ? blind : decide.length ? "最早的还剩 " + span(soonest) + "，过后卖家可自行收款" : "没有要处理的固定价订单"],
     ["固定价锁定中", unread ? "未知" : apart ? "待更新" : money(sum(kept, o => o.amount)), unread ? blind : apart ? later : COIN + "，" + kept.length + " 单"],
-    ["按量最多还会花", open != null && !unread ? money(open) : "未知", unread ? blind : never ? "这条测试链没有按量计费合约" : open != null ? COIN + (BigInt(open) ? "，按量未结订单" : "，没有按量未结订单") : "暂时读不到，不是 0"],
+    ["按量最多还会花", open != null && !silent ? money(open) : "未知", silent ? blind : never ? "这条测试链没有按量计费合约" : open != null ? COIN + (BigInt(open) ? "，按量未结订单" : "，没有按量未结订单") : "暂时读不到，不是 0"],
     ["已付出", unread || byUse == null ? "未知" : apart ? "待更新" : money(sum(more, o => BigInt(o.amount) - BigInt(o.outcomes[way[o.state]].back)) + BigInt(byUse)), unread ? blind : byUse == null ? "按量花费暂时读不到，不是 0" : apart ? later : COIN + (known ? "，已扣除退款" : "，固定价只计最近 " + orders.length + " 单")]]);
   box.id = "o-figures";
   partHints = apart ? [...box.children].map(tile => tile.lastChild).filter(hint => hint.textContent === later) : [];
-  if (used && !unread) amounts(root, [["按量订单已花费", usd(useOf(used).spent)]], used).id = "o-budget";
+  if (used && !silent) amounts(root, [["按量订单已花费", usd(useOf(used).spent)]], used).id = "o-budget";
   if (open && BigInt(open)) button(box.children[2], "去看或停止", "link", () => show("streams"));
 }
 function showOrders({orders, total, allowances}, streams, apart) {
@@ -266,7 +267,7 @@ function showOrders({orders, total, allowances}, streams, apart) {
   bar.setAttribute("role", "group");
   bar.setAttribute("aria-label", "只看");
   for (const [name, [text, fits]] of Object.entries(GROUPS)) {
-    const pick = button(bar, text + " " + (name !== "all" && orders.some(o => o.state === UNREAD) ? "未知" : orders.filter(fits).length), "chip", () => { group = name; redraw(root, () => showOrders({orders, total, allowances}, streams, apart)); });
+    const pick = button(bar, text + " " + (name !== "all" && orders.some(unreadOrder) ? "未知" : orders.filter(fits).length), "chip", () => { group = name; redraw(root, () => showOrders({orders, total, allowances}, streams, apart)); });
     pick.id = "o-" + name;
     pick.setAttribute("aria-pressed", String(group === name));
   }
