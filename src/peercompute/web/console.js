@@ -4,28 +4,93 @@ const ORDER = {quoted: ["已报价，未付款", ""], reserved: ["已预留名�
 const REASONS = {"no fresh signal": "没有新的电脑状态信号", "owner is active": "你正在使用电脑", "not idle for long enough": "空闲时间还不够",
   "other work on this computer": "有其他任务在运行", "too little graphics memory": "可用显存不足", "too much power": "功耗过高", "too hot": "温度过高",
   "outside the hours": "不在允许的时段", "waiting for a steady state": "条件已满足，正在等待稳定", "the shared hardware is in use": "共用的硬件正忙",
-  "paused by the owner, or the chain cannot be reached": "你已手动暂停，或测试链连不上", "starting": "正在启动",
+  "releasing previous reservations": "正在释放此前的预留", "paused by the owner": "你已手动暂停", "the chain cannot be reached": "测试链连不上",
+  "the admin port has ended": "管理端口已断开", "paused by the owner, or the chain cannot be reached": "你已手动暂停，或测试链连不上", "starting": "正在启动",
   "the owner has not allowed it, or changed the configuration since": "你还没有授权，或授权后改过设置"};
+const STATUS_REASONS = {
+  not_allowed: "你还没有授权，或授权后改过设置",
+  manual_pause: "你已手动暂停",
+  chain_unreachable: "测试链连不上",
+  owner_unreachable: "管理端口已断开",
+  shared_pool_unavailable: "共享硬件状态不可读取",
+  releasing: "正在释放此前的预留",
+  shared_hardware_in_use: "共用的硬件正忙",
+  outside_hours: "不在允许的时段",
+  listing_budget_exhausted: "今日自动挂牌/下架次数已达上限",
+  no_fresh_signal: "没有新的电脑状态信号",
+  owner_active: "你正在使用电脑",
+  not_idle_long_enough: "空闲时间还不够",
+  other_work: "有其他任务在运行",
+  low_vram: "可用显存不足",
+  high_power: "功耗过高",
+  high_temperature: "温度过高",
+  settling: "条件已满足，正在等待稳定"
+};
+const idleHasOwn = (table, key) => typeof key === "string" && Object.prototype.hasOwnProperty.call(table, key);
+function idleReasonLabels(idleState) {
+  const hasStatus = Array.isArray(idleState.status_reasons);
+  const budgetExhausted = idleState.listing_budget_exhausted === true || (hasStatus && idleState.status_reasons.includes("listing_budget_exhausted"));
+  const raw = hasStatus ? idleState.status_reasons.filter(code => code !== "listing_budget_exhausted") : (Array.isArray(idleState.reasons) ? idleState.reasons : []);
+  const table = hasStatus ? STATUS_REASONS : REASONS;
+  const fallback = hasStatus ? "其他未识别条件" : "条件不满足";
+  const blocking = [...new Set(raw.map(code => idleHasOwn(table, code) ? table[code] : fallback))];
+  if (!idleState.open && !blocking.length) {
+    const legacy = Array.isArray(idleState.reasons) ? [...new Set(idleState.reasons.map(r => idleHasOwn(REASONS, r) ? REASONS[r] : "条件不满足"))] : [];
+    blocking.push(...(legacy.length ? legacy : ["条件不满足"]));
+  }
+  return {blocking, budgetExhausted};
+}
+function idleHandoffText(idleState, inference) {
+  const pending = inference && Number.isInteger(inference.pending_releases) && inference.pending_releases > 0 ? inference.pending_releases : 0;
+  if (idleState.releasing === true || pending > 0) return pending > 0 ? "释放中（待释放 " + pending + " 笔，尚未交还完成）" : "释放中（尚未交还完成）";
+  if (idleState.open) return "空闲开放中";
+  if (idleState.handoff_complete === false) return "交还未完成";
+  if (idleState.handoff_complete === true) return "已停止接单，预约已释放。已付款的任务可能仍在运行。";
+  return "未知（旧版卖家程序）";
+}
+function idleBudgetText(idleState, budgetExhausted) {
+  const used = typeof idleState.listing_changes_today === "number" && Number.isFinite(idleState.listing_changes_today) && idleState.listing_changes_today >= 0 ? idleState.listing_changes_today : null;
+  const limit = typeof idleState.listing_changes_limit === "number" && Number.isFinite(idleState.listing_changes_limit) && idleState.listing_changes_limit >= 0 ? idleState.listing_changes_limit : null;
+  if (used === null) return "未知（旧版卖家程序）";
+  const exhausted = budgetExhausted || (limit !== null && used >= limit);
+  const suffix = exhausted ? "（已达上限，仅影响自动挂牌/下架）" : "（仅用于自动挂牌/下架）";
+  return limit !== null ? used + " / " + limit + " 次" + suffix : used + " 次" + suffix;
+}
+function marketListingState(o, open) {
+  if (o.market === false) return {kind: "direct", pill: "直连模式", cls: "", text: open ? "直连模式，无市场挂牌（可直连下单）" : "直连模式，无市场挂牌（暂不接单）"};
+  if (!Array.isArray(o.listings)) return {kind: "unknown", pill: "市场挂牌未知", cls: "amber", text: open ? "暂无法核实市场挂牌状态；当前仍在接单，已知直连地址仍可下单" : "暂无法核实市场挂牌状态；当前暂不接单"};
+  const active = o.listings.filter(l => l && l.state === "active");
+  if (active.length) return {kind: "listed", count: active.length, pill: "已在市场挂牌", cls: "green", text: open ? "有效挂牌 " + active.length + " 项（市场可发现，也支持直连）" : "有效挂牌 " + active.length + " 项（当前暂不接单）"};
+  return {kind: "unlisted", pill: "未在市场挂牌", cls: open ? "amber" : "", text: open ? "当前未在市场挂牌（市场列表不可见；已知直连地址仍可下单）" : "当前未在市场挂牌（当前暂不接单）"};
+}
 const METERED = {quoted: ["已报价，未付款", ""], running: ["正在回答", "green"], done: ["已写完，待结算", "green"], failed: ["处理失败，退款中", "red"],
   cancelled: ["已取消", ""], expired: ["已过期，未付款", ""], refunded: ["已全额退款", ""], closed: ["已结清", ""]};
-let version = null, shown = null, known = null, held = null, timer = null, working = false;
+let version = null, shown = null, known = null, held = null, timer = null, working = false, refreshSeq = 0, pendingForms = false;
 
 async function refresh(forms) {
+  const seq = ++refreshSeq;
+  if (forms) pendingForms = true;
   clearTimeout(timer);
+  timer = null;
   try {
     ghosts($("live"));
     const {status, owner} = await api("state");
+    if (seq !== refreshSeq) return;
+    incomeStale = false;
     recovered($("live"));
     $("who").textContent = "余额 " + usd(status.balance) + " · 卖家地址 " + brief(status.seller);
     showLive(status, owner);
     working = [status.metered, status.staged].some(k => k && k.orders.some(x => x.state === "running"));
     showListings(owner);
     if ($("cap-now")) redraw($("cap-now"), () => showCapNow(owner));  // a moving price moves these, too
-    const rejected = owner.income && owner.income.earned.rejected;
-    const open = rejected === null ? null : owner.income.waiting.orders + "/" + owner.income.working.orders;
+    const inc = readIncomeSummary(owner.income);
+    const rejected = inc ? inc.earned.rejected_orders : null;
+    const open = inc ? inc.waiting.orders + "/" + inc.working.orders : null;
     // A new rejection can be answered at once. The other orders wait while one of them is being read.
     if (rejected !== null && (rejected !== known || open !== held && !shownCase)) { known = rejected; held = open; loadCases(); }
-    if (forms || shown === null) {
+    const reloadForms = pendingForms || shown === null;
+    pendingForms = false;
+    if (reloadForms) {
       version = shown = owner.version;
       showPrice(owner);
       showIdle(owner, status);
@@ -35,9 +100,12 @@ async function refresh(forms) {
       toast("设置在别处改过。保存前请先刷新页面。", true);
     }
   } catch (error) {
+    if (seq !== refreshSeq) return;
+    pendingForms = false;
+    markIncomeStale();
     failed($("live"), error, () => refresh());
   } finally {
-    timer = setTimeout(() => refresh(), working ? 1200 : 4000);
+    if (seq === refreshSeq) timer = setTimeout(() => refresh(), working ? 1200 : 4000);
   }
 }
 // What one sees afterwards if an action took effect. [state of the page, what was sent] -> true, false, or null for not known.
@@ -62,13 +130,29 @@ function send(path, body = {}) {
   }});
 }
 
-let liveText = "";
+let liveText = "", incomeText = "";
 function showLive(s, o) {
-  const text = JSON.stringify([s.paused, s.quotes, s.recovery, s.capacity, s.fleet && {...s.fleet, as_of: Math.floor(s.fleet.as_of / 20)}, s.idle && [s.idle.open, s.idle.reasons], s.price.price, s.price.source, s.price.status, s.speed, s.queue, s.announced && s.announced.listings.map(x => ({...x, at: Math.floor(x.at / 10), valid_for_s: 0})), s.metered, s.staged, o.income && {...o.income, block: 0, as_of: 0}, o.idle, o.orders.map(x => ({...x, until: null}))]);
-  if (text === liveText) return;
-  liveText = text;
-  redraw($("live"), () => showState(s, o));
-  redraw($("income"), () => showIncome(s, o));
+  // The listing can change without a new payment. Account for this in both panels,
+  // including an old active listing that no longer applies in direct mode.
+  const open = Boolean(s.quotes.open && (!s.fleet || s.fleet.confirmed));
+  const market = marketListingState(o, open);
+  const orders = o.orders.map(x => ({...x, until: null}));
+  const text = JSON.stringify([s.paused, s.quotes, s.recovery, s.capacity,
+    s.fleet && {...s.fleet, as_of: Math.floor(s.fleet.as_of / 20)},
+    s.idle && [s.idle.open, s.idle.reasons, s.idle.status_reasons, s.idle.releasing, s.idle.handoff_complete,
+      s.idle.listing_changes_today, s.idle.listing_changes_limit, s.idle.listing_budget_exhausted],
+    s.price.price, s.price.source, s.price.status, s.speed, s.queue,
+    s.announced && s.announced.listings.map(x => ({...x, at: Math.floor(x.at / 10), valid_for_s: 0})),
+    s.metered, s.staged, o.income && {...o.income, block: 0, as_of: 0}, o.idle, market, orders]);
+  if (text !== liveText) {
+    liveText = text;
+    redraw($("live"), () => showState(s, o));
+  }
+  const incKey = JSON.stringify([o.income, s.staged, s.metered, orders, market.kind, open]);
+  if (incKey !== incomeText) {
+    incomeText = incKey;
+    redraw($("income"), () => showIncome(s, o));
+  }
 }
 function idleLine(s, i) {
   if (!i) return "只能手动接单";
@@ -81,8 +165,9 @@ function showState(s, o) {
   root.replaceChildren();
   const box = el("div", "panel stack", null, root), top = el("div", "row spread", null, box), left = el("div", "row", null, top);
   el("h2", "", "接单状态", left);
-  const alone = s.quotes.open && s.fleet && !s.fleet.confirmed, open = s.quotes.open && !alone;
+  const alone = s.quotes.open && s.fleet && !s.fleet.confirmed, open = Boolean(s.quotes.open && !alone), marketInfo = marketListingState(o, open);
   left.append(pill(open ? "正在接单" : alone ? "断网，暂不接新单" : {paused: "已暂停", resuming: "正在恢复", checking: "对账中，暂不接新单", full: "订单已满"}[s.quotes.reason] || "未接单", open ? "green" : "amber"));
+  left.append(pill(marketInfo.pill, marketInfo.cls));
   const buttons = el("div", "row", null, top);
   if (s.quotes.open || s.idle) button(buttons, "暂停接单", "danger", async () => {
     if (!await ask({title: "暂停接单", lines: [["在途订单", o.orders.filter(x => x.state !== "quoted").length + " 单"]], yes: "确认暂停", danger: true,
@@ -102,7 +187,13 @@ function showState(s, o) {
       await send("recover"); await refresh(); toast("已退回。");
     });
   }
-  if (s.idle && !s.idle.open) note(box, "闲时出售暂未开放：" + s.idle.reasons.map(r => REASONS[r] || "条件不满足").join("、") + "。", "amber");
+  const idleInfo = s.idle ? idleReasonLabels(s.idle) : null;
+  if (s.idle && !s.idle.open) {
+    note(box, "闲时出售暂未开放：" + idleInfo.blocking.join("、") + "。", "amber");
+    if (idleInfo.budgetExhausted) note(box, "今日自动挂牌/下架次数已达上限；该上限仅影响自动挂牌/下架，不决定是否暂停接单。", "amber");
+  } else if (s.idle && idleInfo.budgetExhausted) {
+    note(box, "自动接单已开放；今日自动挂牌/下架次数已达上限，仅暂停今天的自动挂牌/下架变更，不影响继续接单。", "amber");
+  }
   tiles(box, [
     ["推理名额", c.inference.used + " / " + c.inference.limit, "运行中 / 上限"],
     ["已预留", String(c.inference.reserved), "为即将付款的买家保留"],
@@ -114,7 +205,8 @@ function showState(s, o) {
   const more = el("a", "", "调整", null), idle = el("span", "", idleLine(s, o.idle) + " · ");
   more.href = "#idle";
   idle.append(more);
-  pairs(box, [["未结订单", orders.used + " / 最多 " + orders.limit + " 单"], ["闲时出售", idle]]);
+  const extraIdleRows = s.idle ? [["交还进度", idleHandoffText(s.idle, seats)], ["今日自动挂牌", idleBudgetText(s.idle, idleInfo.budgetExhausted)]] : [];
+  pairs(box, [["未结订单", orders.used + " / 最多 " + orders.limit + " 单"], ["市场挂牌", marketInfo.text], ["闲时出售", idle], ...extraIdleRows]);
   if (s.announced) {
     const a = s.announced, p = s.speed, made = timed(p.simulated), count = p.answers ? (p.simulated ? "模拟后端，" : "") + "近一天 " + p.answers + " 次" + (p.answers < 20 ? "，满 20 次才有 P95" : "") : null;
     el("h3", "", "买家看到的挂牌声明", box);
@@ -139,26 +231,164 @@ function showState(s, o) {
     if (!f.confirmed) note(box, "联系不到超过半数的机器，不能确认空位，所以拒接新单。已占好位的订单照常完成。", "amber");
   }
 }
+const INCOME_SUMMARY_FORMAT = "peercompute.seller_income_summary";
+const INCOME_SUMMARY_VERSION = 1;
+const INCOME_DECIMALS = 6;
+const MAX_UNIX_SECONDS = 8640000000000;
+const INCOME_HEADING = "收益与待结算 · Earnings & Pending";
+const INCOME_UNAVAILABLE_TEXT = "收益快照暂不可用（离线或加载失败），未知不以零替代 / Income snapshot unavailable (offline or load failed); unknown is not shown as 0.";
+const INCOME_STALE_TEXT = "旧快照（离线或刷新失败）：当前数据可能已过期，已停用下载 / Stale snapshot (offline or refresh failed): data may be outdated; export disabled.";
+const INCOME_EMPTY_TEXT = "暂无已结算收益记录 / No settled earnings yet";
+const INCOME_FEE_RULE_TEXT = "市场单按 1% 向下取整扣维护费，直连免费 / Market 1% fee (floored per order), Direct 0% fee";
+let incomeSummary = null, incomeStale = false, incomeHasSnapshot = false;
+
+function readIncomeSummary(raw) {
+  const own = (obj, k) => Object.prototype.hasOwnProperty.call(obj, k);
+  const plainObj = v => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+  const safeUint = v => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+  const unixSec = v => safeUint(v) && v <= MAX_UNIX_SECONDS;
+  const microStr = v => typeof v === "string" && /^(0|[1-9]\d*)$/.test(v);
+  if (!plainObj(raw) || !own(raw, "block") || !safeUint(raw.block) || !own(raw, "as_of") || !unixSec(raw.as_of)) return null;
+  if (!own(raw, "earned") || !plainObj(raw.earned) || !own(raw, "waiting") || !plainObj(raw.waiting) || !own(raw, "working") || !plainObj(raw.working)) return null;
+  const e = raw.earned, w = raw.waiting, k = raw.working;
+  if (!own(e, "net") || !microStr(e.net) || !own(e, "last_day") || !microStr(e.last_day) || !own(e, "fee") || !microStr(e.fee) || !own(e, "kept") || !microStr(e.kept)) return null;
+  if (!own(e, "orders") || !safeUint(e.orders) || !own(e, "rejected") || !safeUint(e.rejected) || !own(e, "refunded") || !safeUint(e.refunded)) return null;
+  if (!own(w, "net") || !microStr(w.net) || !own(w, "orders") || !safeUint(w.orders) || !own(w, "claim_from") || !(w.claim_from === null || unixSec(w.claim_from))) return null;
+  if (!own(k, "at_most") || !microStr(k.at_most) || !own(k, "orders") || !safeUint(k.orders)) return null;
+  return {
+    format: INCOME_SUMMARY_FORMAT,
+    format_version: INCOME_SUMMARY_VERSION,
+    asset: {
+      name: COIN,
+      simulated: true,
+      decimals: INCOME_DECIMALS,
+      amount_unit: "micro_unit",
+      amount_encoding: "base10_integer_string",
+    },
+    snapshot: {
+      as_of_unix: raw.as_of,
+      as_of_iso: new Date(raw.as_of * 1000).toISOString(),
+      block: raw.block,
+    },
+    earned: {
+      net_micro: e.net,
+      last_day_micro: e.last_day,
+      fee_micro: e.fee,
+      kept_owed_micro: e.kept,
+      settled_orders: e.orders,
+      rejected_orders: e.rejected,
+      refunded_orders: e.refunded,
+    },
+    waiting: {
+      net_micro: w.net,
+      orders: w.orders,
+      claim_from_unix: w.claim_from,
+      claim_from_iso: w.claim_from === null ? null : new Date(w.claim_from * 1000).toISOString(),
+    },
+    working: {
+      at_most_micro: k.at_most,
+      orders: k.orders,
+    },
+    accounting_notes: {
+      kept_owed_excluded_from_net: true,
+      waiting_and_working_excluded_from_earned: true,
+    },
+  };
+}
+function renderIncomeHeader(box, summary) {
+  const top = el("div", "row spread", null, box), head = el("div", "row", null, top);
+  el("h2", "", INCOME_HEADING, head);
+  const exportBtn = el("button", "plain", "下载收益摘要", head);
+  exportBtn.type = "button";
+  exportBtn.id = "export-income";
+  exportBtn.disabled = !summary;
+  exportBtn.addEventListener("click", downloadIncomeSummary);
+  el("span", "small dim", summary ? "截至区块 #" + summary.snapshot.block + " · " + moment(summary.snapshot.as_of_unix) + " / As of block #" + summary.snapshot.block : "", top);
+}
+function renderIncomeUnavailable(root, bannerText, noteText) {
+  incomeSummary = null;
+  incomeHasSnapshot = false;
+  root.replaceChildren();
+  const box = el("div", "panel stack", null, root);
+  renderIncomeHeader(box, null);
+  note(box, bannerText, "amber").setAttribute("role", "status");
+  el("p", "small dim", noteText || "暂无有效收益快照，暂不可下载收益摘要。 / No valid income snapshot; export disabled.", box).id = "export-income-note";
+  return box;
+}
+function markIncomeStale() {
+  incomeSummary = null;
+  incomeStale = true;
+  incomeText = "";
+  const root = $("income");
+  if (!incomeHasSnapshot) {
+    if (root) renderIncomeUnavailable(root, INCOME_UNAVAILABLE_TEXT);
+    return;
+  }
+  const btn = $("export-income");
+  if (btn) btn.disabled = true;
+  const noteNode = $("export-income-note");
+  if (noteNode) noteNode.textContent = "连接已断开，当前显示的是旧快照，已停用下载以避免导出失效数据。恢复连接并刷新后再试。 / Disconnected: showing stale snapshot; export disabled.";
+  if (root) {
+    const target = root.firstElementChild || root;
+    const first = target.firstElementChild;
+    if (!first || first.id !== "income-stale-banner") {
+      const banner = el("p", "note amber", INCOME_STALE_TEXT);
+      banner.id = "income-stale-banner";
+      banner.setAttribute("role", "status");
+      target.prepend(banner);
+    }
+  }
+}
+function downloadIncomeSummary() {
+  if (incomeStale || !incomeSummary) return;
+  const payload = JSON.stringify(incomeSummary, null, 2) + "\n";
+  const stamp = incomeSummary.snapshot.as_of_iso.replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+  const filename = "peercompute-income-summary-b" + incomeSummary.snapshot.block + "-" + stamp + ".json";
+  const url = URL.createObjectURL(new Blob([payload], {type: "application/json;charset=utf-8"}));
+  const link = el("a");
+  link.href = url;
+  link.download = filename;
+  link.rel = "noopener";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast("已下载收益摘要（含金额汇总，请妥善保管）。");
+}
+
 // Three figures that are never added up: what arrived, what waits for the buyer, and what is still being worked on.
 function showIncome(s, o) {
-  const root = $("income"), i = o.income;
-  root.replaceChildren();
-  const box = el("div", "panel stack", null, root), top = el("div", "row spread", null, box);
-  el("h2", "", "收益与待结算", top);
-  el("span", "small dim", i ? "按测试链记录统计，截至 " + moment(i.as_of) : "", top);
-  if (!i) note(box, "暂时读不到测试链上的收益记录。订单不受影响，会自动重试。", "amber").setAttribute("role", "status");
-  else {
+  const root = $("income"), raw = o.income, summary = incomeStale ? null : readIncomeSummary(raw);
+  incomeSummary = summary;
+  let box;
+  if (incomeStale) {
+    box = renderIncomeUnavailable(root, INCOME_STALE_TEXT, "连接已断开，当前显示的是旧快照，已停用下载以避免导出失效数据。恢复连接并刷新后再试。 / Disconnected: showing stale snapshot; export disabled.");
+  } else if (raw == null) {
+    box = renderIncomeUnavailable(root, "暂时读不到测试链上的收益记录。订单不受影响，会自动重试。 " + INCOME_UNAVAILABLE_TEXT);
+  } else if (!summary) {
+    box = renderIncomeUnavailable(root, "收益快照字段异常，暂不展示或下载，避免误报为零。请稍后刷新核对。 " + INCOME_UNAVAILABLE_TEXT, "当前快照字段异常，已停用收益摘要下载，不以零替代。 / Malformed snapshot; export disabled.");
+  } else {
+    incomeHasSnapshot = true;
+    root.replaceChildren();
+    box = el("div", "panel stack", null, root);
+    renderIncomeHeader(box, summary);
+    const e = summary.earned, w = summary.waiting, k = summary.working;
+    const isEmpty = e.settled_orders === 0 && e.rejected_orders === 0 && e.refunded_orders === 0
+      && w.orders === 0 && k.orders === 0
+      && e.net_micro === "0" && e.last_day_micro === "0" && e.fee_micro === "0" && e.kept_owed_micro === "0"
+      && w.net_micro === "0" && k.at_most_micro === "0";
+    if (isEmpty) note(box, INCOME_EMPTY_TEXT).setAttribute("role", "status");
     tiles(box, [
-      ["已到账（净得）", money(i.earned.net), COIN + "，已扣维护费 " + money(i.earned.fee)],
-      ["近 24 小时到账", money(i.earned.last_day), COIN],
-      ["待结算", money(i.waiting.net), COIN + "，" + i.waiting.orders + " 单等买家决定" + (i.waiting.claim_from ? "；最早 " + moment(i.waiting.claim_from) + " 后可自行收款" : "")],
-      ["处理中，最多可得", money(i.working.at_most), COIN + "，" + i.working.orders + " 单"]]);
-    const e = i.earned, line = el("p", "small dim", "已结算 " + e.orders + " 单 · 被拒收 " + e.rejected + " 单 · 已退款 " + e.refunded + " 单。待结算和处理中都不是收入：买家仍可能拒收，没交付会全额退款。", box);
-    if (BigInt(e.kept)) {
-      note(box, "有 " + usd(e.kept) + " 没能转给你（可能当时币被暂停，或账户被冻结），没有算进已到账。款项由合约替你留着，只能转到你的地址。", "amber");
+      ["累计净收益 · Cumulative net", money(e.net_micro), COIN + "，已扣维护费 " + money(e.fee_micro)],
+      ["最近 24 小时净收益 · Last 24h net", money(e.last_day_micro), COIN],
+      ["待结算 · Pending", money(w.net_micro), COIN + "，" + w.orders + " 单等买家决定" + (w.claim_from_unix !== null ? "；最早 " + moment(w.claim_from_unix) + " 后可自行收款" : "")],
+      ["处理中，最多可得 · In progress (max)", money(k.at_most_micro), COIN + "，" + k.orders + " 单"]]);
+    const line = el("p", "small dim", "已结算 " + e.settled_orders + " 单 · 被拒收 " + e.rejected_orders + " 单 · 已退款 " + e.refunded_orders + " 单。待结算和处理中都不是收入：买家仍可能拒收，没交付会全额退款。", box);
+    el("p", "small dim", INCOME_FEE_RULE_TEXT, box).id = "income-fee-rule";
+    if (BigInt(e.kept_owed_micro)) {
+      note(box, "有 " + usd(e.kept_owed_micro) + " 没能转给你（可能当时币被暂停，或账户被冻结），没有算进已到账。款项由合约替你留着，只能转到你的地址。", "amber");
       button(el("div", "row", null, box), "领取待领款项", "do", async () => { const said = await send("collect"); toast(said.collected.length ? "已领取。" : "没有待领款项，可能已经领取过。"); await refresh(); }).id = "collect";
     }
-    if (e.rejected) { const go = el("a", "", "去看拒收与申诉", null); go.href = "#cases"; line.append(" ", go); }
+    if (e.rejected_orders) { const go = el("a", "", "去看拒收与申诉", null); go.href = "#cases"; line.append(" ", go); }
+    el("p", "small dim", "收益摘要仅在本地生成 JSON，不含地址、节点、订单或提示词；文件含金额汇总，请妥善保管。", box).id = "export-income-note";
   }
   if (s.staged) {
     el("h3", "", "按量订单", box);
@@ -179,7 +409,16 @@ function showIncome(s, o) {
   el("h3", "", s.metered || s.staged ? "固定价在途订单" : "在途订单", box);
   if (o.orders.length) table(box, [{name: "订单"}, {name: "状态"}, {name: "买家"}, {name: "金额", right: true}, {name: "维护费", right: true}, {name: "预计净得", right: true}, {name: "截止时间"}],
     o.orders.map(x => [brief(x.order), pill(...(ORDER[x.state] || ["未知", ""])), x.buyer + "…", money(x.amount), money(x.fee), money(x.net), x.until ? moment(x.until) : "—"]));
-  else el("p", "empty", o.listings && !o.listings.some(l => l.state === "active") ? "没有在途订单。现在没有有效挂牌，买家看不到你。" : "没有在途订单。有买家付款后会出现在这里。", box);
+  else {
+    const alone = s.quotes.open && s.fleet && !s.fleet.confirmed, open = Boolean(s.quotes.open && !alone), marketInfo = marketListingState(o, open);
+    const emptyText = {
+      listed: open ? "没有在途订单。有买家付款后会出现在这里。" : "没有在途订单。当前暂不接新单。",
+      unlisted: open ? "没有在途订单。当前未在市场挂牌，市场列表看不到你；但本机仍在接单，已知直连地址的买家仍可下单。" : "没有在途订单。当前未在市场挂牌，且暂不接新单。",
+      unknown: open ? "没有在途订单。当前无法核实市场挂牌状态；本机仍在接单，已知直连地址的买家仍可下单。" : "没有在途订单。当前无法核实市场挂牌状态，且暂不接新单。",
+      direct: open ? "没有在途订单。直连模式无市场挂牌，有买家通过直连付款后会出现在这里。" : "没有在途订单。直连模式无市场挂牌，当前暂不接新单。"
+    }[marketInfo.kind];
+    el("p", "empty", emptyText, box);
+  }
 }
 
 function showQueue(box, q) {
