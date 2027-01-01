@@ -21,16 +21,17 @@ PROGRAM = """
 import errno, os, sqlite3, sys
 fault, place, name = sys.argv.pop(1), sys.argv.pop(1), "accepted-orders.json"
 real, ours = {n: getattr(os, n) for n in ("open", "fsync", "replace")}, set()
+writing = False  # whether it is this file that is written just now: what it is called until it is complete says nothing about that
 
 def stop(when, code):
     if fault == when:
         raise OSError(code, "the words of the system", os.path.join(place, name))
 
 def open_(path, *more, **others):
-    if name in str(path):
+    if writing:
         stop("not opened", errno.EACCES)
     handle = real["open"](path, *more, **others)
-    (ours.add if name in str(path) else ours.discard)(handle)
+    (ours.add if writing else ours.discard)(handle)
     return handle
 
 def fsync(handle):
@@ -72,7 +73,17 @@ class Requests(sqlite3.Connection):
 connect = sqlite3.connect
 sqlite3.connect = lambda *more, **others: connect(*more, **{"factory": Requests, **others})
 os.open, os.fsync, os.replace = open_, fsync, replace
-from peercompute import cli
+from peercompute import cli, reconcile
+
+def write_private(path, *more, **others):
+    global writing
+    writing = path.name == name
+    try:
+        return write(path, *more, **others)
+    finally:
+        writing = False
+
+write, reconcile.write_private = reconcile.write_private, write_private
 cli.main()
 """
 # Whether the acceptance is there afterwards. Nobody can tell from the error.
