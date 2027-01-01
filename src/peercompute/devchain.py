@@ -60,7 +60,7 @@ def start_anvil(port: int | None = None) -> Anvil:
     process = Anvil(
         [find_anvil(), "--host", "127.0.0.1", "--port", str(port or 0), "--chain-id", str(CHAIN_ID),
          "--color", "never", "--block-time", "1", "--mixed-mining", "--max-persisted-states", "1"],
-        stdout=subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,  # keep test keys and RPC logs out of captured output
     )
     try:
         # A successful RPC probe alone can come from another node already on that port.

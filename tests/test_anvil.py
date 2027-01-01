@@ -27,9 +27,8 @@ def test_anvil_chooses_its_own_port(rpc, capfd):
         devchain.stop_anvil(second)
     stopped(second)
     logs = capfd.readouterr()
-    assert len(logs.out) == 0  # the banner with test keys stays private
-    leaked = "Private Keys" in logs.err
-    assert not leaked
+    # Report only the lengths on failure. The startup banner contains ephemeral test keys.
+    assert (len(logs.out), len(logs.err)) == (0, 0)
 
 
 def test_busy_explicit_port_does_not_probe_or_reuse_another_chain(rpc, monkeypatch):
