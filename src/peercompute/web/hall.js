@@ -337,6 +337,11 @@ function showQuote() {
     size.type = "number"; size.min = 1; size.max = d.max_output_tokens; size.value = Math.min(256, d.max_output_tokens);
     const row = el("div", "row", null, form);
     button(row, "核对并锁款 " + usd(d.price), "do", async () => {
+      if (doubts.has(d.order)) {  // perhaps it is paid: not even the question whether to pay
+        needLink();
+        doubts.get(d.order).point();
+        throw new Trouble("unsure", "这一单是否已经付款还不知道，现在不能再付。请先点“去核实”查询原单。");
+      }
       const text = prompt.value, most = Number(size.value);
       if (!text.trim()) throw new Error("请先填写问题。");
       if ([...text].length > d.max_prompt_chars) throw new Error("问题太长了。");

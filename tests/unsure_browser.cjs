@@ -60,9 +60,10 @@ async function main() {
   await card.getByRole("button", {name: "获取报价"}).click();
   await hall.getByRole("button", {name: "预留名额"}).click();
   await hall.locator("#prompt").fill("示例问题");
-  const pay = async () => { await hall.getByRole("button", {name: "核对并锁款"}).click(); await agree(hall, "确认锁款"); };
+  const lock = () => hall.getByRole("button", {name: "核对并锁款"}).click(), pay = async () => { await lock(); await agree(hall, "确认锁款"); };
+  const notAsked = async () => { await lock(); await hall.locator("#toast").getByText("现在不能再付").waitFor(); assert.equal(await hall.locator("dialog").count(), 0, "asked to pay again"); };
   const before = await nonce(buyer);
-  await lost(hall, "pay", pay);
+  await lost(hall, "pay", pay, notAsked);
   const order = hall.locator("#orders article").first();
   await order.getByText("已交付，待你决定").waitFor({timeout: 30000});
   assert.equal(await nonce(buyer), before + 2, "one approval and one payment");
