@@ -21,7 +21,7 @@ import json
 import math
 import os
 import re
-import select
+import selectors
 import shutil
 import socket
 import subprocess
@@ -228,6 +228,9 @@ class Own:
 
 
 # -- the network ----------------------------------------------------------------------------------------------
+_Ready = getattr(selectors, "PollSelector", selectors.SelectSelector)  # select() takes no descriptor above 1023, and Windows has no poll()
+
+
 class _LineInput(io.RawIOBase):
     """Interrupt an incomplete request on close, even if shutdown from another thread does not wake recv on Windows."""
 
@@ -238,10 +241,11 @@ class _LineInput(io.RawIOBase):
         return True
 
     def readinto(self, buf) -> int:
-        while not self.line._closing:
-            ready, _, failed = select.select([self.connection], [], [self.connection], 0.05)
-            if ready or failed:
-                return self.connection.recv_into(buf)
+        with _Ready() as ready:
+            ready.register(self.connection, selectors.EVENT_READ)  # an error or the end is told as well
+            while not self.line._closing:
+                if ready.select(0.05):
+                    return self.connection.recv_into(buf)
         raise ConnectionAbortedError("line closed")
 
 
