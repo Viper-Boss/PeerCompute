@@ -426,9 +426,15 @@ def evidence(chain: Chain, order: str, held: Held | None, home: Path, with_answe
     """What this side can show, as files. The answer only if asked for, and the question never."""
     files, left_out = [], 0
     for proof in held.proofs if held else ():
+        # A file name or a database key can survive a restore with another order's contents.
+        if proof.order != order or proof.escrow != held.escrow or proof.said is None or proof.said.orderId != order:
+            left_out += 1
+            continue
         files.append(proof if with_answer else proof.model_copy(update={"output": None, "output_salt": None}))
     for said in _own_texts(home, order):
-        if said.output is not None and not with_answer:
+        if said.order != order or said.by != chain.account.address or (held and said.escrow != held.escrow):
+            left_out += 1
+        elif said.output is not None and not with_answer:
             left_out += 1  # its digest covers the answer, so it cannot be shown without
         else:
             files.append(said)
