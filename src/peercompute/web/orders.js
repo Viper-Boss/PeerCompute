@@ -97,12 +97,13 @@ function recoverFixed(drafts = []) {
     paying.add(order);
   }
   if (paying.size) followBalance();
-  if (checkedFixed === linkTurn || !$("orders").hidden) return;
+  if (!$("orders").hidden) return;
+  const checked = checkedFixed === linkTurn;
   const turn = checkedFixed = linkTurn;
   for (const order of fromLastPage) {
     if (!pendingFixed.has(order) || locked.has(order)) continue;
     priorPayment(order, paying.has(order));
-    if (paying.has(order)) continue;
+    if (checked || paying.has(order)) continue;
     api("orders/" + order).then(o => {
       if (linkClosed() || turn !== linkTurn || !paymentHints.has(order) || !pendingFixed.has(order) || paying.has(order)) return;
       if (!o || o.order !== order || typeof o.state !== "string") return;
@@ -306,10 +307,10 @@ linkMoved = () => {
   if (statementMoved) statementMoved();
   for (const hint of partHints) hint.textContent = partWords();
 };
-function buyerFigures(root, orders, total, streams, apart) {
+function buyerFigures(root, orders, total, streams, apart, missing = 0) {
   const sum = (list, of) => list.reduce((n, o) => n + BigInt(of(o)), 0n), decide = orders.filter(GROUPS.decide[1]), used = streams && streams.used;
   const kept = orders.filter(o => ["Funded", "Delivered"].includes(o.state)), way = {Settled: "confirm", Rejected: "reject"}, gone = orders.filter(o => way[o.state]);
-  const unread = orders.filter(unreadOrder).length, blind = unread + " 单读不到，不是 0", silent = orders.some(o => o.state === UNREAD);
+  const unread = orders.filter(unreadOrder).length + missing, blind = unread + " 单读不到，不是 0", silent = orders.some(o => o.state === UNREAD);
   const soonest = decide.reduce((least, o) => least == null || o.review_in < least ? o.review_in : least, null), known = total <= orders.length;
   const more = gone.filter(o => !(used && o.counted));  // `spent` has those that a program asked for by `market api`
   const byUse = used ? gone.some(o => o.counted === null) ? null : used.spent : streams && !streams.offered ? 0 : null;  // null: nobody can say, which is not nothing
@@ -331,11 +332,15 @@ function showOrders({orders, total, allowances}, streams, apart) {
   const top = el("div", "panel stack", null, root);
   el("h2", "", "我的订单", top);
   repeatedPayment(top, orders);
-  buyerFigures(top, orders, total, streams, apart);
+  const missing = [...pendingFixed].filter(id => !orders.some(o => o.order === id));
+  if (missing.length) both(top, ["有 " + missing.length + " 笔付款在当前列表中查不到，仍待核实。请到原大厅查看原单，不要重复付款。",
+    "An earlier payment is missing from this list. Check the original hall before paying again."], "note amber").setAttribute("role", "status");
+  buyerFigures(top, orders, total, streams, apart, missing.length);
   const left = el("div", "", null, top);
   left.id = "o-allowances";
   allowanceNote(left, allowances);
   if (!orders.length) {
+    if (missing.length) return;
     const none = el("div", "empty", null, top);
     el("p", "", "还没有固定价订单。下单前不付款，每一步都会先问你。", none);
     button(none, "去找算力", "do", () => show("market"));
@@ -345,7 +350,7 @@ function showOrders({orders, total, allowances}, streams, apart) {
   bar.setAttribute("role", "group");
   bar.setAttribute("aria-label", "只看");
   for (const [name, [text, fits]] of Object.entries(GROUPS)) {
-    const pick = button(bar, text + " " + (name !== "all" && orders.some(unreadOrder) ? "未知" : orders.filter(fits).length), "chip", () => { group = name; redraw(root, () => showOrders({orders, total, allowances}, streams, apart)); });
+    const pick = button(bar, text + " " + (name !== "all" && (missing.length || orders.some(unreadOrder)) ? "未知" : orders.filter(fits).length), "chip", () => { group = name; redraw(root, () => showOrders({orders, total, allowances}, streams, apart)); });
     pick.id = "o-" + name;
     pick.setAttribute("aria-pressed", String(group === name));
   }

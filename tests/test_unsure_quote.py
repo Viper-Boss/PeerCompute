@@ -11,9 +11,10 @@ from pathlib import Path
 
 import pytest
 
-CASES = 9
+CASES = 11
 # What is taken out of the page, and one case at least that has to notice it.
 FAULTS = {
+    "lookup trusts another order": ("hall.js", "if (!o || o.order !== order) return null;", "if (!o) return null;", "missing or unrelated evidence is not proof of nonpayment"),
     "duplicate opens a private result": ("hall.js", "if (reply && !reply.already) open.add", "if (reply) open.add", "another window submitted this quote"),
     "another order decides": ("orders.js", "orders.find(item => item.order === repeatedOrder)", "orders[0]", "another window submitted this quote"),
     "older reply clears a new draft": ("hall.js", "if (draft && draft.id === d.id) {", "if (draft) {", "checking an earlier payment leaves a newer draft intact"),

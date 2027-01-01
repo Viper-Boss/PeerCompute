@@ -39,7 +39,7 @@ async function open() {
     pay: () => press(node("quote"), "核对并锁款"), look: () => press(main, "去核实"), lost() { now = "lost"; page.hears("lost"); }};
 }
 const PAY = n => "quotes/Q" + n + "/pay", FIRST = /是否已经付款还不知道，现在不能再付。请先点“去核实”查询原单/;
-const order = (state, payment) => ({"orders/N": {state, payment, phase: null}});
+const order = (state, payment) => ({"orders/N": {order: quote(1).order, state, payment, phase: null}});
 async function unsure() {
   const w = await open(); await w.lay(1); await w.pay();
   assert.deepEqual([w.page.questions(), w.sent, w.doubts()], [1, [PAY(1)], 1]); assert.match(w.toast(), /待核实/);
@@ -88,9 +88,31 @@ const cases = {
     assert.deepEqual([w.doubts(), w.page.opened(), w.page.quote(), w.sent.length], [0, "orders", null, 1]); assert.match(w.toast(), /已经生效，没有重复操作/);
   },
   async "it was not paid, and may be"() {
-    const w = await unsure(); w.answers({"orders/N": {error: "no_record", message: "none"}, "quotes/Q/pay": {order: quote(1).order}}); await w.look(); assert.match(w.toast(), /没有生效/); assert.deepEqual([w.doubts(), w.page.quote()], [0, "Q1"]);
+    const w = await unsure(); w.answers({...order("unpaid", {state: "refused"}), "quotes/Q/pay": {order: quote(1).order}}); await w.look(); assert.match(w.toast(), /没有生效/); assert.deepEqual([w.doubts(), w.page.quote()], [0, "Q1"]);
     assert.deepEqual(w.saved(), []);
     await w.pay(); assert.deepEqual([w.page.questions(), w.sent], [2, [PAY(1), PAY(1)]]);
+  },
+  async "missing or unrelated evidence is not proof of nonpayment"() {
+    const w = await unsure(), id = quote(1).order, other = quote(2).order;
+    for (const evidence of [{error: "no_record", message: "none"}, {order: other, state: "unpaid"},
+      {order: id, payment: {order: other, state: "confirmed"}}, {order: id, payment: {state: "unrecognised"}},
+      {order: id, state: "unpaid", phase: "paying"}, {order: id, state: "unusable"}]) {
+      w.answers({"orders/N": evidence}); await w.look();
+      assert.match(w.toast(), /仍待核实/);
+      assert.deepEqual(w.saved(), [["pending-fixed", id]]);
+      await w.pay();
+      assert.deepEqual([w.doubts(), w.page.questions(), w.sent], [1, 1, [PAY(1)]]);
+    }
+    w.answers({"quotes/Q/cancel": {cancelled: true, paid: false}});
+    await w.page.drop();
+    assert.deepEqual([w.doubts(), w.saved()], [0, []]);
+  },
+  async "a quote timeout does not prove nonpayment"() {
+    const w = await unsure();
+    w.page.lay({...quote(1), held_for: 0});
+    const text = w.page.document.getElementById("quote").textContent;
+    assert.match(text, /已过期.*付款状态待核实/);
+    assert.doesNotMatch(text, /已过期.*没有付款/);
   },
   async "another quote is not in doubt"() {
     const w = await unsure(); await w.lay(3); w.answers({"quotes/Q/pay": {order: quote(3).order}}); await w.pay(); assert.deepEqual([w.page.questions(), w.sent, w.doubts()], [2, [PAY(1), PAY(3)], 1]);

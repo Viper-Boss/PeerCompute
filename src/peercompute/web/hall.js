@@ -215,6 +215,18 @@ function showReplacing() {
 
 // From the payment as the program read it: true, false or the reason once it is certain that it was not, null while nobody can say or it is still at work.
 const wasPaid = ({payment, under_way, phase, trouble}) => payment.state === "confirmed" || (payment.state === "unknown" || payment.next === "wait" || under_way || phase === "paying" ? null : trouble || false);
+async function checkFixedPayment(order) {
+  // No local record can also mean a restarted hall or an incomplete restore. The lookup
+  // keeps the doubt open on errors. Only a matching order can resolve it.
+  const o = await api("orders/" + order);
+  if (!o || o.order !== order) return null;
+  if (o.payment) {
+    if (o.payment.order && o.payment.order !== order || !Object.hasOwn(PAYMENT, o.payment.state)) return null;
+    return wasPaid(o);
+  }
+  if (LOCKED.includes(o.state)) return true;
+  return o.state === "unpaid" && !o.under_way && o.phase !== "paying" ? false : null;
+}
 
 // -- one quote, up to the payment -------------------------------------------------------------------
 async function getQuote(r, haggle) {
@@ -237,9 +249,16 @@ async function dropQuote(silent) {
   clearInterval(quoteTimer);
   $("quote").replaceChildren();
   if (!old) return;
-  try {
-    await api("quotes/" + old.id + "/cancel", {});
-  } catch (error) { if (error.code !== "no_draft") throw error; }
+  let result;
+  try { result = await api("quotes/" + old.id + "/cancel", {}); }
+  catch (error) { if (error.code !== "no_draft") throw error; }
+  if (!result || result.cancelled !== true || result.paid !== false) {
+    if (pendingFixed.has(old.order) || doubts.has(old.order)) throw new Trouble("unsure", "无法确认这份报价是否已付款，请先核实原单。");
+    if (!silent) toast("本机已找不到这份报价。如曾提交付款，请到“我的订单”核实。", true);
+    return;
+  }
+  rememberFixed(old.order, false);
+  doubts.get(old.order)?.over();
   if (!silent) toast("已取消。没有锁款，没有链上交易，也没有费用。");
 }
 // Refused because of a limit, by this program or by the seller: the draft is not worth anything any more, but the reason is.
@@ -371,7 +390,7 @@ function showQuote() {
       rememberFixed(d.order, true);
       try { reply = await change("quotes/" + d.id + "/pay", {amount: d.price, prompt: text, max_tokens: most, agreed: true, order: d.order,
         new_seller: d.instead_of ? d.seller : null}, {name: "锁款 " + usd(d.price), about: d.order, again: now => now ? paid() : rememberFixed(d.order, false),
-        happened: () => api("orders/" + d.order).then(o => o.payment ? wasPaid(o) : !["None", "unpaid", "unknown"].includes(o.state) || (o.under_way || o.phase === "paying" || o.state === "unknown" ? null : false), e => e.code === "no_record" ? false : null)}); }
+        happened: () => checkFixedPayment(d.order)}); }
       catch (error) {
         if (error.code !== "unsure") rememberFixed(d.order, false);
         return refusedDraft(error);
@@ -382,11 +401,12 @@ function showQuote() {
   }
   const tick = () => {
     const gone = (Date.now() - started) / 1000, ends = Math.min(d.expires_in, reserved ? d.held_for : Infinity) - gone;
-    timer.textContent = ends > 0 ? (reserved ? "名额保留 " : "报价有效 ") + Math.ceil(ends) + " 秒" : "已过期，请重新获取报价";
+    timer.textContent = ends > 0 ? (reserved ? "名额保留 " : "报价有效 ") + Math.ceil(ends) + " 秒" : "已过期";
     if (ends <= 0) {
       clearInterval(quoteTimer);
       box.querySelectorAll("button.do").forEach(b => { b.disabled = true; });
-      note(box, "报价或预留已过期。" + (doubts.has(d.order) ? "是否已经付款还不知道，请先点“去核实”，不要重新下单。" : "没有付款。请取消后重新获取报价。"), "amber");
+      note(box, "报价或预留已过期。" + (doubts.has(d.order) || pendingFixed.has(d.order)
+        ? "付款状态待核实，请查看原单，不要重新下单。" : "如果曾在其他窗口提交付款，请先核实原单。"), "amber");
     }
   };
   tick();
@@ -418,7 +438,7 @@ async function bringBack(drafts) {
     ended ||= now.state === "quoted" || now.state === "reserved";
   }
   quoteDue = false;
-  quoteNote(ended ? "上次的报价或预留已过期，没有付款。需要时请重新获取报价。" : null);
+  quoteNote(ended ? "上次的报价或预留已过期。如果曾提交付款，请先核实原单。" : null);
 }
 function quoteUnread() {
   if (!quoteDue || draft || linkClosed()) return;

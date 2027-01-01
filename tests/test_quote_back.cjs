@@ -43,7 +43,7 @@ async function open() {
     async check() { now = "online"; page.checkLink(); await settle(); assert.equal(page.state(), "online"); }};
   return w;
 }
-const UNREAD = /没能读到上次的报价.*重新读取报价/, ENDED = "上次的报价或预留已过期，没有付款。需要时请重新获取报价。";
+const UNREAD = /没能读到上次的报价.*重新读取报价/, ENDED = "上次的报价或预留已过期。如果曾提交付款，请先核实原单。";
 
 const cases = {
   async "it comes back, asked anew and once"() {

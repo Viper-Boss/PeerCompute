@@ -21,7 +21,8 @@ async function agree(page, name) {
   await box.getByRole("button", {name}).click();
 }
 
-async function check(browser, together) {
+async function check(browser, scenario) {
+  const together = scenario === "together";
   const faults = [], replies = [], sent = [], reads = [0, 0];
   let release;
   const bothReady = new Promise(ready => { release = ready; });
@@ -34,6 +35,7 @@ async function check(browser, together) {
       if (u.pathname.endsWith("/answer")) reads[i]++;
       if (!u.pathname.endsWith("/pay")) return route.continue();
       sent.push(i);
+      if (scenario === "not-sent") return route.abort();
       if (together) {
         if (sent.length === 2) release();
         await bothReady;  // both POSTs left the pages before either hall response
@@ -52,19 +54,45 @@ async function check(browser, together) {
   await first.locator('.offer[data-price="0.25"]').first().getByRole("button", {name: "获取报价"}).click();
   await first.getByRole("button", {name: "预留名额"}).click();
   await first.locator("#prompt").waitFor();
-  const pages = [first, await open(1)], questions = ["虚构问题甲", "虚构问题乙"];
+  const pages = [first], questions = ["虚构问题甲 " + scenario, "虚构问题乙 " + scenario];
+  if (scenario !== "not-sent") pages.push(await open(1));
   const ids = await Promise.all(pages.map(async (page, i) => {
     await page.locator("#prompt").fill(questions[i]);
     await page.getByRole("button", {name: "核对并锁款"}).click();
     return page.evaluate(() => draft.order);
   }));
-  assert.ok(ids[0] && ids[0] === ids[1], "the two windows need the same quote");
+  assert.ok(ids[0] && ids.every(id => id === ids[0]), "the two windows need the same quote");
   const card = page => page.locator("#order-" + ids[0]);
   const pay = page => agree(page, "确认锁款");
   if (together) await Promise.all(pages.map(pay));
   else {
     await pay(first);
     await first.locator(".doubt").getByText("待核实").waitFor();
+    if (scenario === "not-sent") {
+      await first.locator(".doubt").getByRole("button", {name: "去核实"}).click();
+      await first.locator("#toast").getByText(/仍待核实/).waitFor();
+      await first.reload();
+      const find = first.getByRole("button", {name: "查看原单", exact: true});
+      await find.waitFor();
+      assert.equal(await first.locator("#prompt").count(), 0, "a missing receipt cannot restore the pay button");
+      await find.click();
+      await first.locator("#toast").getByText(/无法据此判断是否付款/).waitFor();
+      const missing = first.locator("#orders").getByText(/查不到，仍待核实/);
+      await missing.waitFor();
+      assert.doesNotMatch(await first.locator("#orders").innerText(), /还没有固定价订单/);
+      assert.match(await first.locator("#o-figures").innerText(), /已付出\s+未知/);
+      await first.locator("#tab-market").click();
+      await find.waitFor();
+      await first.locator("#tab-orders").click();
+      await missing.waitFor();
+      assert.equal(await card(first).count(), 0);
+      assert.equal(await nonce(before.address), count);
+      assert.equal((await state()).balance, before.balance);
+      assert.deepEqual(sent, [0]);
+      assert.deepEqual(faults, []);
+      await first.close();
+      return;
+    }
     await first.waitForFunction(async id => (await api("orders/" + id)).state === "Delivered", ids[0]);
     await pay(pages[1]);
   }
@@ -81,7 +109,12 @@ async function check(browser, together) {
   await card(other).getByRole("button", {name: "查看结果"}).click();
   await card(other).getByText(questions[1 - duplicate], {exact: true}).waitFor();
   if (!together) {
-    await original.locator(".doubt").getByRole("button", {name: "去核实"}).click();
+    if (scenario === "reload") {
+      await original.reload();
+      await original.getByText(/已查到原单/).waitFor();
+      await original.getByRole("button", {name: "查看原单", exact: true}).click();
+      assert.equal(await original.evaluate(() => sessionStorage.getItem("pending-fixed")), null);
+    } else await original.locator(".doubt").getByRole("button", {name: "去核实"}).click();
     await card(original).getByText("已交付，待你决定").waitFor();
     assert.equal(reads[0], 0);
   }
@@ -100,7 +133,6 @@ async function check(browser, together) {
 (async () => {
   const browser = await chromium.launch({args: ALONE});
   try {
-    await check(browser, false);
-    await check(browser, true);
+    for (const scenario of ["lost", "together", "reload", "not-sent"]) await check(browser, scenario);
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

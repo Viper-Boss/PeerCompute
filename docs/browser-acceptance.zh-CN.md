@@ -19,7 +19,7 @@ uv run python scripts/browser_acceptance.py
 | 选项 | 作用 |
 |---|---|
 | `--width 1280 --width 390` | 只走这些宽度，默认两种都走 |
-| `--more` | 再依次运行已有的五组测试：付款、重试、共用钱包、离线、钱包 |
+| `--more` | 再运行六组测试，覆盖付款、重试、共用钱包、离线、钱包操作、两个窗口共用报价 |
 | `--pictures 文件夹` | 把截图存到这个新的或空的文件夹，订单号和地址已遮住 |
 | `--json` | 用 JSON 输出报告 |
 | `--timeout 秒` | 最长运行时间 |
@@ -74,6 +74,7 @@ uv run python scripts/browser_acceptance.py
 | 带钱包的丢失和重启，两个程序共用一个钱包 | `shared_browser.cjs` · `--more`（只含一个程序的情况） |
 | 长账单下的断线、离线启动、没有缓存或缓存损坏 | `offline_browser.cjs` · `--more` |
 | 钱包拒绝、换账户、换链、发行方暂停、领取退款 | `wallet_browser.cjs` · `--more` |
+| 两个窗口填写不同问题后确认同一报价，分别模拟首次回包丢失、同时提交、刷新后查到付款和请求未送达 | `windows_browser.cjs` · `--more` |
 | 完整账单的分页、筛选和键盘操作 | `bill_browser.cjs` |
 | 市场、按量、预算、先看一段、损失限额、争议 | `market`、`streams`、`budget`、`preview`、`limits`、`case` |
 | 工作台、回应丢失的按钮、挂牌转发、共用显卡、评分、抽检 | `workspaces`、`unsure`、`relay`、`card`、`rating`、`checks` |
