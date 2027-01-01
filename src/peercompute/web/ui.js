@@ -200,7 +200,8 @@ function doubt({name, about, happened, again}) {
     }
   };
   look.over = () => { doubts.delete(about); box.remove(); };
-  button(box, "去核实", "do", look);
+  const check = button(box, "去核实", "do", look);
+  look.point = () => { box.scrollIntoView({block: "center"}); check.focus({preventScroll: true}); };
   doubts.set(about, look);
   document.querySelector("main").prepend(box);
   box.scrollIntoView({block: "center"});  // the button may be far below
