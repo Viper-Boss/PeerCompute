@@ -9,29 +9,30 @@ const {Element} = require("./test_bill_ui.cjs");
 const read = name => fs.readFileSync(path.join(process.argv[2], name), "utf8"), hall = read("hall.js");
 const code = [/^const DONE = [^;]*;/m, /^let rows = [^;]*;/m].map(line => line.exec(hall)[0]).join("\n") + "\n"
   + ["ui.js", "limit.js", "payment.js", "offline.js", "bill.js", "statement.js", "stream.js", "orders.js"].map(read).join("\n")
-  + "\n" + hall.slice(hall.indexOf("const stateTurns ="), hall.indexOf('$("limits").textContent'))
-  + "\nconst bringBack = async () => {}, quoteUnread = () => {}; showOrders = () => {};"
-  + "\nObject.assign(this, {show, api, checkLink, known: linkKnown, begun: id => paying.add(id)});";
+  + "\n" + hall.slice(hall.indexOf("let quoteDue ="), hall.indexOf('$("limits").textContent'))
+  + "\nfunction showQuote() { $('quote').textContent = draft.id; } showOrders = () => {};"
+  + "\nObject.assign(this, {show, api, checkLink, rememberFixed, known: linkKnown, begun: id => paying.add(id)});";
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const id = "0x" + "1".repeat(64), detail = "orders/" + id;
 const paying = {order: id, state: "None", phase: "paying"}, paid = {order: id, state: "Funded", phase: "working"};
 const refused = {order: id, state: "unpaid", phase: "failed"}, unsure = {order: id, state: "None", payment: {state: "unknown"}};
 const balance = amount => ({balance: String(amount), address: "0x" + "b".repeat(40), drafts: []});
 
-async function open() {
-  const nodes = {}, node = id => nodes[id] ||= Object.assign(new Element("section"), {id});
+async function open(storage = new Map()) {
+  const nodes = {}, node = id => nodes[id] ||= Object.assign(new Element("section"), {id, focus() { page.document.activeElement = this; }});
   const timers = new Map(), waiting = [], calls = [];
   let timer = 0, state = "online", checks = 0;
   const page = {
     URLSearchParams, Node: Element, console, setInterval: () => 1, addEventListener() {}, loadFees() {}, loadChecks() {},
-    location: {hash: "", pathname: "/"}, sessionStorage: {getItem: () => null, removeItem() {}},
+    location: {hash: "", pathname: "/"}, sessionStorage: {
+      getItem: k => storage.get(k) || null, setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k)},
     setTimeout(f, ms) { if (ms) timers.set(++timer, f); return timer; }, clearTimeout(n) { timers.delete(n); },
     document: {getElementById: node, createElement: tag => new Element(tag), body: new Element("body"), activeElement: null,
       querySelectorAll: () => [], querySelector: () => ({id: "tab-fees"})},
     fetch: (where, options) => new Promise((give, fail) => {
       const about = where.slice(5), answer = async said => {
         const link = state;
-        give({ok: true, headers: {get: () => link}, json: async () => said});
+        give({ok: !said?.error, headers: {get: () => link}, json: async () => said});
         await settle();
       };
       calls.push((options.method || "GET") + " " + about);
@@ -48,7 +49,8 @@ async function open() {
     return waiting.splice(at, 1)[0];
   };
   const w = {page, timers, take, calls, top: () => node("who").textContent, message: () => node("main").textContent,
-    async tab(name) { page.show(name); await settle(); return take("state"); },
+    quote: () => node("quote").textContent, see: () => node("main").querySelector("button").handlers.click(),
+    async tab(name) { w.displayed = false; page.show(name).then(() => { w.displayed = true; }); await settle(); return take("state"); },
     async orders(...orders) {
       await take("orders").answer({orders});
       await take("streams").answer({offered: false});
@@ -57,7 +59,7 @@ async function open() {
       await (await w.tab("orders")).answer(balance(5000000));
       await w.orders(...orders);
     },
-    async leave() { await (await w.tab("fees")).answer(balance(5000000)); },
+    async leave(...drafts) { await (await w.tab("fees")).answer({...balance(5000000), drafts}); },
     async tick(about = detail) {
       assert.equal(timers.size, 1, "a single follow-up is due");
       const [[n, f]] = timers;
@@ -162,4 +164,88 @@ test("confirmed payment and failed balance read: say what was paid", async () =>
   const w = await open(); await w.start(paying); await w.leave();
   await (await w.tick()).answer(paid); await w.take("state").fail();
   assert.match(w.top(), /余额待更新/); assert.match(w.message(), /已付款，不用再付/); w.idle();
+});
+
+const saved = (text = id) => new Map([["pending-fixed", text]]);
+const draft = {id: "A", order: id, state: "reserved", expires_in: 100, held_for: 60};
+
+test("a fresh tab finds a payment in state or in the rechecked draft, without opening a quote", async () => {
+  for (const reply of [null, {state: "paying"}, {state: "paid"}, {state: "failed", may_be_paid: true}]) {
+    const w = await open();
+    await w.leave(reply ? draft : {...draft, state: "paying"});
+    if (reply) await w.take("quotes/A").answer({...draft, ...reply});
+    assert.match(w.message(), /查看原单/); assert.equal(w.quote(), "");
+    await (await w.tick()).answer(paid); await w.take("state").answer(balance(4820000));
+    assert.match(w.top(), /余额 4\.82 /);
+    assert.equal(w.calls.some(c => c === "GET orders" || c.endsWith("/answer")), false);
+    w.idle();
+  }
+});
+
+test("a reload after losing /pay checks only the original number, even if its old quote remains", async () => {
+  const storage = saved(), w = await open(storage);
+  await w.leave(draft);
+  assert.equal(w.displayed, true, "a pending lookup does not block the page");
+  const check = w.take(detail); await w.leave();
+  assert.equal(w.quote(), ""); assert.match(w.message(), /查看原单/);
+  await check.answer(unsure); await (await w.tick()).answer(paid);
+  await w.take("state").answer(balance(4820000)); assert.equal(storage.size, 0);
+  assert.match(w.message(), /已查到原单/); w.idle();
+  const seen = w.see(); await settle(); await w.take("state").answer(balance(4820000)); await w.orders(paid); await seen;
+  assert.equal(w.page.document.activeElement.id, "order-" + id);
+  await w.leave(); assert.equal(w.message(), ""); assert.ok(!w.calls.some(c => c.endsWith("/answer"))); w.idle();
+  const next = await open(storage); await next.leave(); next.idle();
+});
+
+test("a simultaneous draft and saved number share one check, and a later stale state cannot rearm it", async () => {
+  const storage = saved(), w = await open(storage), active = {...draft, state: "paying"};
+  await w.leave(active); await w.leave(active);
+  await (await w.tick()).answer(paid); await w.take("state").answer(balance(4820000));
+  await (await w.tab("checks")).answer({...balance(4820000), drafts: [active]});
+  assert.equal(w.calls.filter(c => c === "GET " + detail).length, 1);
+  assert.equal(storage.size, 0); w.idle();
+});
+
+test("an earlier recovery reply cannot overwrite the newer order list", async () => {
+  const storage = saved(), w = await open(storage);
+  await w.leave(); const earlier = w.take(detail);
+  await w.start(refused); await earlier.answer(paid); await w.leave();
+  assert.equal(storage.size, 0); assert.equal(w.message(), ""); w.idle();
+});
+
+test("a missing, mismatched or unreachable original is never called unpaid or repeatedly requested", async () => {
+  for (const answer of [{error: "no_record"}, {...paid, order: "0x" + "2".repeat(64)}, null]) {
+    const w = await open(saved()); await w.leave();
+    const check = w.take(detail); if (answer) await check.answer(answer); else await check.fail();
+    await w.leave(); assert.match(w.message(), /核实/); assert.doesNotMatch(w.message(), /没有付款|已付款|已查到/); w.idle();
+  }
+});
+
+test("a lost connection retires the old check, even when an answer comes after reconnecting", async () => {
+  const storage = saved(), w = await open(storage);
+  await w.leave(); const first = w.take(detail); await w.lose(); assert.equal(w.message(), ""); w.idle();
+  await w.reconnect(); await first.answer(refused); assert.equal(storage.size, 1);
+  await w.take(detail).answer(paid); await w.take("state").answer(balance(4820000));
+  assert.equal(storage.size, 0); assert.match(w.top(), /余额 4\.82 /); w.idle();
+});
+
+test("only four unique, strictly formatted numbers can be retained and checked", async () => {
+  for (const bad of ["oops", id + "/answer", id + "\n", id + ",bad", "0x" + "B".repeat(64), Array(5).fill(id).join(",")]) {
+    const w = await open(saved(bad)); await w.leave(); assert.equal(w.message(), ""); w.idle();
+  }
+  const storage = new Map(), w = await open(storage);
+  const ids = [1, 2, 3, 4, 5].map(i => "0x" + String(i).repeat(64));
+  for (const n of [...ids, ids[3], "not a number"]) w.page.rememberFixed(n, true);
+  assert.deepEqual([...storage], [["pending-fixed", ids.slice(1).join(",")]]);
+  const next = await open(storage); await next.leave();
+  for (const order of ids.slice(1)) await next.take("orders/" + order).answer({...refused, order});
+  assert.equal(storage.size, 0); next.idle();
+});
+
+test("a disabled storage slot cannot prevent following a payment reported by the hall", async () => {
+  const denied = k => { if (k === "pending-fixed") throw new Error("storage is disabled"); };
+  const w = await open({get: denied, set: denied, delete: denied});
+  w.page.rememberFixed(id, true); await w.leave({...draft, state: "paying"});
+  await (await w.tick()).answer(paid); await w.take("state").answer(balance(4820000));
+  assert.match(w.top(), /余额 4\.82 /); w.idle();
 });

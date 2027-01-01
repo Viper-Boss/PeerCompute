@@ -19,10 +19,11 @@ const quote = n => ({id: "Q" + n, order: "0x" + String(n).repeat(64), state: "re
   if_rejected: {back_to_you: "90000", seller_net: "89100", maintenance_fee: "900"}, exposure: null, limit: null, trouble: null});
 
 async function open() {
-  const nodes = {}, main = new Element("main"), sent = [], node = name => nodes[name] ||= Object.assign(new Element("section"), {id: name});
+  const nodes = {}, main = new Element("main"), sent = [], storage = new Map(), node = name => nodes[name] ||= Object.assign(new Element("section"), {id: name});
   let program = {}, now = "online";
   const page = {innerWidth: 1280, URLSearchParams, Node: Element, console, setInterval: () => 1, clearInterval() {}, addEventListener() {}, location: {hash: "#key=k", pathname: "/", reload() {}}, setTimeout: () => 1, clearTimeout() {},
-    matchMedia: () => ({matches: false, addEventListener() {}}), history: {replaceState() {}}, sessionStorage: {getItem: () => null, setItem() {}, removeItem() {}},
+    matchMedia: () => ({matches: false, addEventListener() {}}), history: {replaceState() {}},
+    sessionStorage: {getItem: k => storage.get(k) || null, setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k)},
     fetch: async (where, options) => {
       const about = where.slice(5), said = about === "link" ? {state: now, since: 0} : program[about.replace(/0x\d+/, "N").replace(/Q\d/, "Q")];
       if (options.method === "POST") sent.push(about);
@@ -33,13 +34,18 @@ async function open() {
   vm.runInNewContext(code, page, {timeout: 3000});
   await page.known; await settle();
   const press = async (root, name) => { const b = root.find(n => n.tag === "button" && n.textContent.startsWith(name))[0]; assert.ok(b, name); node("toast").textContent = ""; await b.handlers.click(); await settle(); return b; };
-  return {page, sent, main, toast: () => node("toast").textContent, doubts: () => main.children.length, answers(more) { program = more; },
+  return {page, sent, main, saved: () => [...storage].filter(([k]) => k !== "key"), toast: () => node("toast").textContent, doubts: () => main.children.length, answers(more) { program = more; },
     async lay(n) { page.lay(quote(n)); node("quote").find(n => n.id === "prompt")[0].value = "a made up question"; await settle(); },
     pay: () => press(node("quote"), "核对并锁款"), look: () => press(main, "去核实"), lost() { now = "lost"; page.hears("lost"); }};
 }
 const PAY = n => "quotes/Q" + n + "/pay", FIRST = /是否已经付款还不知道，现在不能再付。请先点“去核实”查询原单/;
 const order = (state, payment) => ({"orders/N": {state, payment, phase: null}});
-async function unsure() { const w = await open(); await w.lay(1); await w.pay(); assert.deepEqual([w.page.questions(), w.sent, w.doubts()], [1, [PAY(1)], 1]); assert.match(w.toast(), /待核实/); return w; }
+async function unsure() {
+  const w = await open(); await w.lay(1); await w.pay();
+  assert.deepEqual([w.page.questions(), w.sent, w.doubts()], [1, [PAY(1)], 1]); assert.match(w.toast(), /待核实/);
+  assert.deepEqual(w.saved(), [["pending-fixed", quote(1).order]], "only the order number, never the question");
+  return w;
+}
 
 const cases = {
   async "a payment that is answered"() {
@@ -83,6 +89,7 @@ const cases = {
   },
   async "it was not paid, and may be"() {
     const w = await unsure(); w.answers({"orders/N": {error: "no_record", message: "none"}, "quotes/Q/pay": {order: quote(1).order}}); await w.look(); assert.match(w.toast(), /没有生效/); assert.deepEqual([w.doubts(), w.page.quote()], [0, "Q1"]);
+    assert.deepEqual(w.saved(), []);
     await w.pay(); assert.deepEqual([w.page.questions(), w.sent], [2, [PAY(1), PAY(1)]]);
   },
   async "another quote is not in doubt"() {

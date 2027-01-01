@@ -42,6 +42,75 @@ async function ordersAndMoney() {
 // A payment at a fixed price goes on after "my orders" was opened, so the balance that was read with that page is from before it. Once an order
 // whose payment was not certain is seen to be paid, the balance is read, once. If that fails, the page says that it was paid all the same.
 const paying = new Set(), locked = new Set(), LOCKED = ["Funded", "Delivered", "Settled", "Rejected", "Refunded"];
+// A reload can lose the answer to /pay. Keep only the last few order numbers in this tab,
+// never the question or anything that can send it again. Storage is optional.
+const fixedKey = "pending-fixed", fixedMax = 4, fixedNumber = id => typeof id === "string" && /^0x[0-9a-f]{64}$/.test(id);
+const pendingFixed = new Set();
+try {
+  const text = sessionStorage.getItem(fixedKey);
+  if (text && text.length <= fixedMax * 67 - 1) {  // 66 characters each, separated by commas
+    const ids = text.split(",");
+    if (ids.length <= fixedMax && ids.every(fixedNumber)) for (const id of ids) pendingFixed.add(id);
+  }
+} catch { /* this tab cannot keep anything */ }
+const fromLastPage = new Set(pendingFixed);
+function rememberFixed(order, keep) {
+  if (!fixedNumber(order) || pendingFixed.has(order) === keep) return;
+  if (keep) {
+    if (pendingFixed.size === fixedMax) pendingFixed.delete(pendingFixed.values().next().value);
+    pendingFixed.add(order);
+  } else pendingFixed.delete(order);
+  try {
+    if (pendingFixed.size) sessionStorage.setItem(fixedKey, [...pendingFixed].join(","));
+    else sessionStorage.removeItem(fixedKey);
+  } catch { /* a storage error must not change the payment */ }
+}
+const paymentHints = new Map();
+function priorPayment(order, known) {
+  if (!$("orders").hidden || paymentHints.has(order)) return;
+  const box = el("div", "note amber row spread");
+  const text = el("span", "", "请在“我的订单”核实之前的付款请求" + (known ? " " + brief(order) : "") + "，不要重复付款。", box);
+  text.setAttribute("role", "status");
+  paymentHints.set(order, text);
+  button(box, "查看原单", "plain", async () => {
+    needLink();
+    group = "all"; folded.delete(order); unfolded.add(order);
+    await show("orders");
+    if ($("orders").hidden) return;
+    const card = $("order-" + order);
+    if (!card) return toast("当前列表中没找到原单，无法据此判断是否付款。请在原大厅核对。", true);
+    card.tabIndex = -1;
+    card.focus({preventScroll: true});
+    card.scrollIntoView({block: "start"});
+  });
+  $("main").prepend(box);
+}
+// A new tab can see work in progress in the hall's state. A reload can also find a payment
+// that has already left the drafts. Ask once by number, without waiting on the order history.
+let checkedFixed = null;
+function recoverFixed(drafts = []) {
+  if (linkClosed()) return;
+  for (const {state, order, may_be_paid} of drafts) {
+    if (state !== "paying" && state !== "paid" && !may_be_paid) continue;
+    if (!fixedNumber(order) || locked.has(order) || paying.has(order) || doubts.has(order)) continue;
+    priorPayment(order, true);
+    paying.add(order);
+  }
+  if (paying.size) followBalance();
+  if (checkedFixed === linkTurn || !$("orders").hidden) return;
+  const turn = checkedFixed = linkTurn;
+  for (const order of fromLastPage) {
+    if (!pendingFixed.has(order) || locked.has(order)) continue;
+    priorPayment(order, paying.has(order));
+    if (paying.has(order)) continue;
+    api("orders/" + order).then(o => {
+      if (linkClosed() || turn !== linkTurn || !paymentHints.has(order) || !pendingFixed.has(order) || paying.has(order)) return;
+      if (!o || o.order !== order || typeof o.state !== "string") return;
+      paying.add(order);
+      balanceAfter([o]);
+    }, () => {});  // a missing record is not evidence of nonpayment
+  }
+}
 let paidSeen = 0, paidCounted = 0, balanceBox = null;  // payments that became certain here, how many of them are in the balance at the top, and the notice
 const balanceOld = () => paidCounted < paidSeen;
 function balanceAfter(orders) {
@@ -50,6 +119,11 @@ function balanceAfter(orders) {
     if (phase === "paying" || unclear({payment})) { if (!locked.has(order)) paying.add(order); }  // while the chain is silent every payment is unknown, also the old ones
     else if (LOCKED.includes(state)) { locked.add(order); paid = paying.delete(order) || paid; }
     else if (state !== UNREAD) paying.delete(order);
+    if (!paying.has(order) && (locked.has(order) || state === "unpaid" || payment && payment.final)) {
+      rememberFixed(order, false);
+      const hint = paymentHints.get(order);
+      if (hint) hint.textContent = "已查到原单 " + brief(order) + "，请查看付款详情。";
+    }
   }
   if (paid) readBalance();
   followBalance();  // the first list may have arrived after the buyer left the tab
@@ -58,6 +132,10 @@ function balanceAfter(orders) {
 // series of reads across tabs. Going back or losing the connection retires even an answer in flight.
 let balanceWatch = null;
 function followBalance() {
+  if (linkClosed() || !$("orders").hidden) {
+    for (const hint of paymentHints.values()) hint.parentNode.remove();
+    paymentHints.clear();
+  }
   if (!paying.size || linkClosed() || !$("orders").hidden) {
     if (balanceWatch) {
       clearTimeout(balanceWatch.timer);
@@ -79,7 +157,7 @@ function followBalance() {
     if (Array.isArray(orders)) balanceAfter(orders.filter(o => o && paying.has(o.order) && typeof o.state === "string"));
     if (!active()) return;
     if (delays.length) watch.timer = setTimeout(check, delays.shift());
-    else {
+    else if ([...paying].some(order => !paymentHints.has(order))) {
       watch.note = el("p", "note amber", "有付款待核实，顶部余额可能已变。请到“我的订单”查看原单，不要重复付款。");
       watch.note.setAttribute("role", "status");
       $("main").prepend(watch.note);

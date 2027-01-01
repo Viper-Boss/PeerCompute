@@ -368,9 +368,14 @@ function showQuote() {
         return show("orders");
       };
       let reply;
+      rememberFixed(d.order, true);
       try { reply = await change("quotes/" + d.id + "/pay", {amount: d.price, prompt: text, max_tokens: most, agreed: true, order: d.order,
-        new_seller: d.instead_of ? d.seller : null}, {name: "锁款 " + usd(d.price), about: d.order, again: now => now ? paid() : null,
-        happened: () => api("orders/" + d.order).then(o => o.payment ? wasPaid(o) : !["None", "unpaid", "unknown"].includes(o.state) || (o.under_way || o.phase === "paying" || o.state === "unknown" ? null : false), e => e.code === "no_record" ? false : null)}); } catch (error) { return refusedDraft(error); }
+        new_seller: d.instead_of ? d.seller : null}, {name: "锁款 " + usd(d.price), about: d.order, again: now => now ? paid() : rememberFixed(d.order, false),
+        happened: () => api("orders/" + d.order).then(o => o.payment ? wasPaid(o) : !["None", "unpaid", "unknown"].includes(o.state) || (o.under_way || o.phase === "paying" || o.state === "unknown" ? null : false), e => e.code === "no_record" ? false : null)}); }
+      catch (error) {
+        if (error.code !== "unsure") rememberFixed(d.order, false);
+        return refusedDraft(error);
+      }
       await paid(reply);
     });
     button(row, "取消（不付款）", "plain", () => dropQuote());
@@ -399,6 +404,7 @@ async function bringBack(drafts) {
   const mine = quoteTurns.ask(), left = drafts.filter(d => d.state === "quoted" || d.state === "reserved");
   let ended = false;
   for (const d of left) {
+    if (fromLastPage.has(d.order)) continue;
     let now;
     try { now = await api("quotes/" + d.id); } catch (error) {
       if (!waits() || mine.late()) return;
@@ -408,6 +414,7 @@ async function bringBack(drafts) {
     }
     if (!waits() || mine.late()) return;
     if (quoteOpen(now)) { quoteDue = false; draft = now; return showQuote(); }
+    recoverFixed([now]);  // it may have been taken for payment since the state was read
     ended ||= now.state === "quoted" || now.state === "reserved";
   }
   quoteDue = false;
@@ -449,6 +456,7 @@ async function loadState() {
   $("who").textContent = "余额 " + usd(said.balance) + " · 我的测试地址 " + brief(said.address);
   balanceRead(counted);
   if (!closed && linkClosed()) linkTabs();
+  recoverFixed(said.drafts);
   await bringBack(said.drafts);
   return said;
 }
